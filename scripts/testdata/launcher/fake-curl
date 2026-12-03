@@ -1,0 +1,64 @@
+#!/bin/sh
+# 테스트용 curl 대역(네트워크 없음). 환경: FAKE_SRV(서빙 디렉터리: ca.pem, <sha> 파일), FAKE_LOG, FAKE_MODE.
+# FAKE_MODE: bigca(ca.pem 응답이 1MiB 초과) hang(--max-time 만큼 멈췄다가 exit 28) tls(exit 60) net(exit 7) disabled noca busy shabad. 없으면 FAKE_SRV 에서 서빙한다.
+maxtime=
+maxfs=
+out=
+cacert=
+insecure=
+url=
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) out=$2; shift ;;
+    --cacert) cacert=$2; shift ;;
+    -k) insecure=1 ;;
+    --max-time) maxtime=$2; shift ;;
+    --max-filesize) maxfs=$2; shift ;;
+    -w|--connect-timeout|--retry|--proto|--noproxy) shift ;;
+    -*) ;;
+    *) url=$1 ;;
+  esac
+  shift
+done
+echo "curl${insecure:+ insecure}${cacert:+ cacert} $url" >> "$FAKE_LOG"
+echo "curl maxfilesize=$maxfs url=$url" >> "$FAKE_LOG.args"
+case ${FAKE_MODE:-} in
+  hang) sleep "${maxtime:-1}"; exit 28 ;;
+  tls) exit 60 ;;
+  net) exit 7 ;;
+esac
+if [ -n "$cacert" ] && [ ! -f "$cacert" ]; then
+  exit 77
+fi
+reply() { # code body
+  printf '%s' "$2" > "$out"
+  printf '%s' "$1"
+  exit 0
+}
+p=/dist/${url##*/dist/}
+case $p in
+  /dist/ca.pem)
+    [ "${FAKE_MODE:-}" != noca ] || reply 404 '{"error":{"code":"ca_unavailable","message":"x"}}'
+    if [ "${FAKE_MODE:-}" = bigca ]; then
+      head -c 1048577 /dev/zero > "$out"
+    else
+      cp "$FAKE_SRV/ca.pem" "$out"
+    fi
+    printf 200
+    ;;
+  /dist/sha256/*)
+    case ${FAKE_MODE:-} in
+      disabled) reply 404 '{"error":{"code":"dist_disabled","message":"x"}}' ;;
+      busy) reply 429 '{"error":{"code":"busy","message":"x"}}' ;;
+      shabad) reply 200 'garbage' ;;
+    esac
+    h=${p#/dist/sha256/}
+    if [ -f "$FAKE_SRV/$h" ]; then
+      cp "$FAKE_SRV/$h" "$out"
+      printf 200
+    else
+      reply 404 '{"error":{"code":"not_found","message":"x"}}'
+    fi
+    ;;
+  *) reply 404 '{"error":{"code":"not_found","message":"x"}}' ;;
+esac

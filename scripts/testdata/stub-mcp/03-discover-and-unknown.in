@@ -1,0 +1,3 @@
+{"method":"server/discover","jsonrpc":"2.0","id":5}
+{"method":"tools/call","params":{"name":"x","arguments":{"id":1}},"jsonrpc":"2.0","id":6}
+{"method":"resources/list","jsonrpc":"2.0","id":"r-1"}

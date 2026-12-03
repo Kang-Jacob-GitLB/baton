@@ -1,0 +1,2 @@
+{ "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {} }
+{"method":"initialize","params":{"protocolVersion":"bad version!"},"jsonrpc":"2.0","id":4}

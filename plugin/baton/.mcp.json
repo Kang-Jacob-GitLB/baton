@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "mail": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/libexec/baton",
+      "args": ["bridge"],
+      "env": {
+        "BATON_SERVER": "${user_config.server_url}",
+        "BATON_TOKEN": "${user_config.token}",
+        "BATON_DATA": "${CLAUDE_PLUGIN_DATA}",
+        "BATON_CA": "${CLAUDE_PLUGIN_DATA}/ca.pem",
+        "BATON_CA_SHA256": "${user_config.ca_sha256}"
+      }
+    }
+  }
+}

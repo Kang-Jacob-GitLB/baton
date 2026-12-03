@@ -1,0 +1,50 @@
+#!/bin/sh
+# 테스트용 wget 대역. fake-curl 과 같은 환경 변수를 쓴다.
+out=
+cacert=
+insecure=
+url=
+ARGS=
+while [ $# -gt 0 ]; do
+  ARGS="$ARGS $1"
+  case $1 in
+    -O) out=$2; shift ;;
+    --ca-certificate=*) cacert=${1#*=} ;;
+    --no-check-certificate) insecure=1 ;;
+    -T|-t) shift ;;
+    -*) ;;
+    *) url=$1 ;;
+  esac
+  shift
+done
+echo "wget${insecure:+ insecure}${cacert:+ cacert} $url" >> "$FAKE_LOG"
+echo "wget args=$ARGS url=$url" >> "$FAKE_LOG.args"
+# 본문은 -O 대상(-O - 면 stdout)에 쓴다.
+put() {
+  if [ "$out" = - ]; then cat "$1"; else cp "$1" "$out"; fi
+}
+case ${FAKE_MODE:-} in
+  tls) exit 5 ;;
+  net) exit 4 ;;
+  disabled|busy|noca) exit 8 ;;
+esac
+p=/dist/${url##*/dist/}
+case $p in
+  /dist/ca.pem)
+    if [ "${FAKE_MODE:-}" = bigca ]; then
+      head -c 1048577 /dev/zero
+    else
+      put "$FAKE_SRV/ca.pem"
+    fi
+    ;;
+  /dist/sha256/*)
+    if [ "${FAKE_MODE:-}" = shabad ]; then
+      printf garbage
+      exit 0
+    fi
+    h=${p#/dist/sha256/}
+    [ -f "$FAKE_SRV/$h" ] || exit 8
+    put "$FAKE_SRV/$h"
+    ;;
+  *) exit 8 ;;
+esac

@@ -1,0 +1,425 @@
+# baton 팀 콘솔(5.13절)과 초대 링크 기반 토큰 발급 구현 계획
+
+## 0. 요약
+
+권고 구조는 다음과 같다.
+- **핸들러 위치**: `internal/server/console_*.go`. `doSend`, 발송 게이트, notifier 같은 비공개 상태를 그대로 써야 하기 때문이다.
+- **정적 자산**: `internal/console`에는 embed한 정적 파일만 둔다.
+- **스키마 v4 하나로 전부 처리한다**:
+  - `recipients`에 `person`, `read_at`, `read_via` 추가
+  - `sessions`에 `kind` 추가
+  - `console_sessions`, `invites` 테이블 신설
+- **콘솔 발신자**: 사람마다 가짜 세션 행 `<사람>.console`(kind=`console`)을 하나씩 둔다. 콘솔 답장은 기존 발송 경로(DLP, 발송 제한, hop 계산, 감사, 깨움)를 그대로 탄다.
+- **wake 억제**: `wake_cursor`는 건드리지 않는다. 수신자 행의 `read_at`으로 판정하도록 4개 쿼리를 고친다.
+
+PLAN 5.13절 500줄의 "wake_cursor 전진"은 버그다. 그대로 구현하지 말고 정정해야 한다(2.6절).
+
+## 1. 근거: 코드에서 확인한 사실
+
+모두 코드로 확인했다.
+
+- **스키마**: 현재 v3(`internal/store/store.go:141-241`).
+  - `read_via` 없음. `recipients`에는 `delivered_at`, `acked_at`, `dlq_reason`만 있다(:200-207).
+  - `sessions`에 `wake_cursor`, `last_wake_at`, `last_human_at`, `last_notified_at`(v3)이 있다.
+  - `messages`에 `origin`, `ai_hop`이 있다. `threads(ai_hop, frozen)`도 있다.
+  - 마이그레이션은 `Open`에서 자동 실행된다(:88). DB가 바이너리보다 새 버전이면 기동을 거부한다(:255).
+- **발송 경로**:
+  - `handleSend`(`internal/server/handlers.go:307-393`) 순서: 동시 실행 게이트 → 디코드 → dedup → `prepareSend`(정규화, DLP, `neutralize`) → `realTokens` → 메모리 게이트.
+  - 이어서 `doSend`(:396-657)가 한 트랜잭션에서 처리한다. 발신 세션 live 확인(:408-414) → reply 참여 확인(:448, 세션 이름 단위) → 턴 판정(:544, `LastWakeAt`이 0이면 human이고 hop=0) → 백스톱(:598-617) → 저장과 감사(:647).
+  - `doSend`는 살아 있는 `sessions` 행에 묶여 있다. `ThreadParticipants`(`store/messages.go:176-195`)와 `CanRead`(:340)는 `from_sid>0`인 발신자만 참여자로 친다.
+- **wake**:
+  - `PendingWake`(`messages.go:375-380`)는 `seq>wake_cursor AND delivered_at=0`인 행을 센다.
+  - `SetWake`(:384)는 CAS로 커서를 전진시킨다.
+- **ack**: `Tx.Ack`(:353)는 세션 이름 단위다. 감사는 `handlers.go:733`에서 한다.
+- **인증**:
+  - `authenticate`(`server.go:332-371`)는 `HashToken`과 `LookupToken`(`store/auth.go:124`)을 쓰고, 실패를 `failTracker`로 묶어 감사한다. `failTracker`는 감사 묶음일 뿐 차단기가 아니다.
+  - 차단에는 `rateCounter`(`server.go:198-246`)를 쓴다.
+  - `/wait`는 대기 중 `LookupToken`으로 토큰 회수를 재검증한다(`handlers.go:882`).
+- **기타 재사용 대상**: `clientIP`는 `server.go:312`, 오류 형식은 `writeErr`의 `{"error","message"}`(:269)다.
+- **토큰**:
+  - 사람당 활성 토큰은 2개까지다(`auth.go:99-106`).
+  - `RevokeHash`, `RevokePrefix`는 `endForRevokedToken`으로 그 토큰의 세션을 종료한다(`sessions.go:428-446`).
+  - admin CLI는 다른 프로세스에서 DB를 직접 연다(`cmd/baton/admin.go:36`).
+- **수신자 해석**:
+  - `nameRe`(`resolve.go:14`)는 `alice.console`을 받지 않는다.
+  - bridge `reply`는 원 메일의 `from.session`으로 보낸다(`internal/bridge/bridge.go:345`). 지금 그대로면 콘솔 답장에 세션이 답할 때 400이 난다.
+- **무해화**: `neutralize`(`sanitize.go:76`)가 `<`를 `‹`로 바꾼다. 그래서 API로 보낸 `<script>`는 저장 단계에서 이미 바뀐다. XSS 시험은 store에 직접 넣은 값으로 해야 한다.
+- **응답 구조**: `msgJSON.Text`는 omitempty가 아니다(`handlers.go:682`). 팀 현황에 재사용하면 `text` 키가 생긴다.
+- **클라이언트 호환**: 클라이언트 응답 디코드는 비엄격(`internal/client/client.go:134`)이라 응답에 필드를 더해도 옛 bridge가 깨지지 않는다.
+- **권장 배치(예시, 코드가 강제하지 않는다)**:
+  - systemd --user 유닛은 `~/.config/systemd/user/baton.service`, `ExecStart=%h/baton/bin/baton serve --db %h/baton/data/mail.db ...` 형태를 가정한다.
+  - 백업은 `~/baton/backup` 같은 별도 디렉터리에 둔다.
+
+## 2. 항목별 결정
+
+### 2.1 로그인과 콘솔 세션
+
+**권고: DB 테이블 `console_sessions`.**
+- 메모리 방식을 탈락시킨 이유: 토큰은 1회만 표시되므로 재시작할 때마다 전원이 토큰을 다시 찾아 붙여야 한다. 또 재발급할 때 다른 브라우저의 세션까지 지우려면 영속 저장이 필요하다.
+- **재시작 시**: 세션이 살아남는다. 속도 제한 카운터(메모리)만 초기화된다.
+
+`console_sessions` 컬럼: `id_hash`(쿠키 값의 SHA-256), `person`, `token_hash`, `csrf`, `created`, `expires`(생성 후 정확히 12시간, 연장 없음), `ip`.
+
+**인증 래퍼 `s.consoleAuth(h, csrfExempt bool)`** (`internal/server/console_auth.go`):
+1. 쿠키 값을 해시해 행을 찾고 `expires>now`인지 본다.
+2. 매 요청마다 `LookupToken(token_hash)`로 토큰을 재검증한다. 실패하면 행을 지우고 401 `console_session_invalid`를 돌려주며 쿠키도 지운다. 이 한 단계로 admin CLI 회수(다른 프로세스), DLP 자동 회수, 토큰 만료, 재발급이 모두 처리된다.
+3. CSRF 검사: `X-CSRF-Token`을 행의 `csrf`와 `subtle.ConstantTimeCompare`로 비교한다.
+4. `reqCtx{person, tokenHash, ip, console:true}`를 채운다. `server.go:322`에 필드 추가가 필요하다.
+
+**`POST /console/api/login {token}`**:
+- 본문은 4KiB 상한(`decodeMax`)이다.
+- IP별 실패 횟수가 10회/10분 이상이면 검증 전에 429를 돌려준다.
+- `HashToken` → `LookupToken`, 기존 `TouchToken` 규칙을 재사용한다. `server.go:339-349`를 `s.lookupToken(tx, hash, ip)` 헬퍼로 추출해 `authenticate`와 공용으로 쓴다.
+- 성공하면 새 세션 행을 만들고 응답 200 `{person, csrf, expires_at}`과 쿠키를 낸다.
+- 실패는 IP 카운터를 올리고 401을 돌려준다.
+
+**쿠키** (보안 리뷰 후 변경): `__Host-baton_console=<32바이트 base64url>; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Strict`, Domain 없음. 같은 호스트의 다른 포트 페이지가 Path 가 더 긴 쿠키를 심는 세션 고정을 막으려고 `__Host-` 접두어를 쓴다. 같은 이름 쿠키가 2개 이상이면 세션 무효. 쿠키 값은 토큰과 무관한 난수다.
+
+**CSRF**:
+- 세션마다 32바이트 난수를 행에 저장하고 login, redeem, `GET /console/api/me` 응답으로 전달한다.
+- 세션이 있는 모든 `/console/api/*` 요청(GET 포함)에 `X-CSRF-Token`을 요구한다. 예외는 세션이 생기기 전인 login, redeem과 CSRF 값을 되찾는 `me`뿐이다. GET도 요구하는 이유는 본문 열람 GET이 읽음 기록이라는 쓰기를 하기 때문이다. 규칙을 하나로 통일한다.
+- 모든 POST에 추가 검사를 둔다. `Content-Type: application/json`이 아니면 415다. `Origin`이 있는데 `https://`+`r.Host`와 다르거나 `Sec-Fetch-Site`가 있는데 `same-origin`이 아니면 403 `cross_origin`이다. 세션 전 단계인 login과 redeem의 CSRF는 이 검사로 막는다.
+
+**로그아웃**: `POST /console/api/logout`(CSRF 필수)은 행을 삭제하고 `Max-Age=0` 쿠키를 내며 204를 돌려준다.
+
+**스윕**: `Sweep`(`server.go:165-169`)에 `tx.SweepConsole()`을 추가한다. 만료된 세션 행을 지우고, 만료 후 30일이 지난 invites 행을 지운다.
+
+### 2.2 초대 링크와 토큰 재발급 (사용자 추가 결정 반영)
+
+**스키마** (v4): `invites(hash TEXT PK, person TEXT NOT NULL REFERENCES persons(id), created, expires, used_at DEFAULT 0, used_ip DEFAULT '', revoked_at DEFAULT 0)`, 인덱스 `(person)`.
+- 코드는 `bti_` + 32바이트 base64url(43자)이다. 엔트로피가 256비트라 느린 해시가 필요 없고 SHA-256만 저장한다.
+- 만료는 24시간이다.
+- 사람당 대기 중 초대는 1개다. 새로 발급하면 이전 미사용 초대에 `revoked_at`을 찍는다.
+
+**admin CLI** (`cmd/baton/admin.go`):
+- `person add <id> [--url URL]`: 사람을 추가하고 초대를 만들어 링크를 출력한다.
+- `invite issue <id> [--url]`: 재발행.
+- `invite revoke <id>`: 대기 중 초대 폐기.
+- `invite list`: 코드 없이 상태만 출력.
+- `--url`이 없으면 환경변수 `BATON_CONSOLE_URL`을 쓴다. 그것도 없으면 `/console/invite#<code>`만 출력하고 경고한다(admin은 `--db`만 알아서 호스트를 모르기 때문이다).
+- 하위 명령을 `invite issue`로 둔 이유: `PersonIDRe`가 `list` 같은 id를 허용하므로 `invite <id>` 형태는 모호해진다.
+- 감사 액션: `invite.create`, `invite.revoke`.
+
+**`POST /console/api/invite/redeem {code}`** (한 `Update` 트랜잭션):
+1. 속도 제한을 먼저 본다. IP별 실패 10회/10분과 전체 실패 50회/10분 중 하나라도 넘으면 검증 없이 429다.
+2. `UPDATE invites SET used_at=now, used_ip=? WHERE hash=? AND used_at=0 AND revoked_at=0 AND expires>now`. RowsAffected가 1이 아니면 400 `invite_invalid`다. 만료, 재사용, 없음, 폐기를 클라이언트에 구분해 주지 않고 감사 detail에만 사유를 남긴다. 연결이 1개라 트랜잭션이 직렬화되므로 이 조건부 UPDATE로 원자성이 확보된다.
+3. 그 사람의 활성 토큰을 전부 회수한다(신규 `RevokeAllTokens(person)`이 `RevokeHash`를 반복 호출). 이때 그 토큰들로 등록한 Claude 세션도 종료된다. 이어서 `DELETE console_sessions WHERE person=?`.
+4. `IssueToken(person)`. 회수가 먼저라 활성 2개 상한에 걸리지 않는다.
+5. 새 콘솔 세션을 만들고 감사를 남긴다: `invite.redeem`(actor=person, ip), `token.issue{via:"invite", revoked:n}`.
+6. 응답 200 `{person, token, csrf, expires_at, ca_sha256}`, 헤더 `Cache-Control: no-store`, 쿠키 발급. `ca_sha256`은 `srv.CAFingerprint()`다. 화면에 "DM으로 받은 값과 다르면 중단"이라고 대조용으로 보여 준다. 신뢰의 근거는 여전히 DM이다(DIST U-5).
+
+**프런트**:
+- `/console/invite`를 열면 JS가 `location.hash`를 읽는다. 곧바로 `history.replaceState(null,'','/console/invite')`로 fragment를 지우고, 사용자가 "토큰 발급" 버튼을 눌러야 POST한다. 메신저 링크 미리보기 같은 자동 실행을 막기 위해서다.
+- 토큰은 읽기 전용 textarea에 `textContent`로 넣고 복사 버튼(`navigator.clipboard.writeText`)을 둔다. 실패하면 수동 선택을 안내한다.
+- localStorage, sessionStorage에는 저장하지 않는다. 화면을 떠나면 DOM에서 지운다.
+- fragment는 서버로 전송되지 않으므로 서버 로그와 Referer에 남지 않는다. Referrer-Policy `no-referrer`도 함께 둔다.
+
+**`POST /console/api/token/reissue {confirm:"<person>"}`** (세션과 CSRF 필수):
+- 재확인 단계: UI 확인 대화상자에 더해, 서버가 `confirm`이 정확히 그 사람의 id인지 검사한다. 다르면 400 `confirm_mismatch`다.
+- 사람당 3회/시간 제한이 있다.
+- 처리는 초대 사용의 3~5단계와 같다. 옛 토큰 전부와 옛 콘솔 세션 전부가 무효가 된다. 현재 브라우저는 새 토큰 해시에 묶인 새 쿠키를 받는다.
+- 감사: `token.reissue{revoked, ended_sessions}`.
+
+**포기하는 것**: 초대를 쓰거나 재발급하면 그 사람의 모든 PC에서 Claude 세션이 끊긴다. 플러그인 `userConfig.token`을 바꾸고 재시작해야 한다. 기존 토큰을 남기는 방식은 탈락시켰다. 유출된 초대가 기존 토큰 옆에 공격자 토큰을 하나 더 만드는 결과가 되기 때문이다.
+
+### 2.3 콘솔 API (전부 JSON, 오류는 기존 형식)
+
+| 메서드·경로 | 내용 |
+|---|---|
+| `GET /console/api/me` | `{person, csrf, expires_at}` (CSRF 예외) |
+| `GET /console/api/team?before=<seq>&limit=50&person=` | 봉투 목록, seq 기준 keyset 내림차순, limit 최대 200, `kind<>'system'`. 응답 `{messages:[envelope], next_before}` |
+| `GET /console/api/team/summary?days=7` | 사람별 `{person, sent, received, pending, delivered, read, acked, expired, rejected, live_sessions}` |
+| `GET /console/api/mine?box=in\|out&before=&limit=` | 내 수신은 `recipients.person=me`(system 포함), 발신은 `from_person=me`. 봉투만 준다 |
+| `GET /console/api/messages/{id}` | 당사자면 200으로 봉투, `text`, 수신자별 상태. 비당사자는 403 `not_party`, 없으면 404. 내가 수신자인데 `read_at=0`인 행에 `read_at=now, read_via='console'`을 쓴다. `x.console` 행이면 `delivered_at`도 쓴다. 감사 `console.read` |
+| `GET /console/api/threads/{tid}` | 사람 단위 참여자만, 아니면 403. 메시지마다 내가 당사자일 때만 `text`를 넣는다. 3인 이상 스레드에서 남끼리 주고받은 메시지는 봉투만 준다 |
+| `POST /console/api/messages/{id}/reply {text, ack_required?}` | 아래 참조. 201이면 `sendResp`다 |
+| `POST /console/api/messages/{id}/ack` | 내 수신 행 전부에 ack한다(신규 `AckByPerson`). 감사 `ack{via:"console"}`. 수신자가 아니면 403 |
+
+**JSON 구조**:
+- `consoleEnvelope`는 Text 필드가 아예 없는 구조체다. 필드: `id, seq, thread_id, reply_to, from{person,session}, to[], kind, subject, created_at, expires_at, ack_required, ai_hop, thread_ai_hop, thread_frozen, recipients[{session,person,state,delivered_at,read_at,read_via,acked_at}], state, party`.
+- `consoleMessage`는 `consoleEnvelope`를 임베드하고 `Text string` 하나를 더한 구조체다. 당사자 경로에서만 만든다.
+- `msgJSON`은 재사용하지 않는다.
+- 당사자 = `from_person==me` 또는 내가 어느 `recipients.person`에 있음. 신규 `tx.PersonIsParty(id, person)`.
+
+**reply**:
+1. 부모 메일 P를 찾고, 사람 단위로 스레드 참여자인지 확인한다(신규 `tx.PersonParticipates(tid, person)`). 아니면 403이다.
+2. P가 system(`FromSID==0`)이면 400 `cannot_reply_system`이다.
+3. 수신자: P의 발신자가 내가 아니면 `to=[P.FromSession]`. 내가 보낸 P라면 `P.To`에서 내 이름을 뺀다. 결과가 비면 400이다.
+4. 제목은 "Re: " + P 제목을 120자로 자른다(bridge와 같은 규칙).
+5. `kind=reply, reply_to=id, MailTurn=false`로 `sendReq`를 만든다.
+6. `c.sess = EnsureConsoleSession(person)`. 없으면 생성하고, 있으면 `state='active'`로 되살린다.
+7. 추출한 공용 발송 함수 `s.runSend(w, c, req)`를 호출한다. 결과적으로 DLP, 동시 실행 게이트, 메모리 게이트, 백스톱(세션 20건/10분, 사람 40건/10분), 깨움이 세션 발송과 똑같이 적용된다.
+8. hop: 콘솔 세션은 `LastWakeAt`이 0이라 `:544`에서 human 턴으로 판정된다. 그래서 `origin=human, ai_hop=0`이 되고 `SetThread(tid,0,false)`로 스레드 동결도 풀린다. 그래도 `:544`에 `!c.console &&`를 명시해 둔다.
+
+### 2.4 `<사람>.console` 발신자 처리
+
+**권고: 가짜 세션 행.** `name='<p>.console', host='', project='console', n=0, claude_session_id=''`, `key_hash`는 아무에게도 주지 않는 난수의 해시, `token_hash='console'`, `kind='console'`.
+
+**대안 탈락 이유**:
+- `from_sid=0`: 참여자, `CanRead`, 만료 반송에서 빠지고, 결국 `doSend`를 복제해야 한다.
+- `doSend` 발신자 추상화: 수정 범위가 크다.
+
+**오염 차단** (`kind='claude'` 필터를 넣을 곳):
+- `liveCount`: `sessions.go:50`
+- `checkRoom` 축출 쿼리: `:67`
+- `LiveSessions`: `:329-343`. 사람만 지정한 수신자 해석, directory, DLP 알림, admin session list가 여기서 영향을 받는다.
+- `SweepSessions`: `:373-380`
+- `endForRevokedToken`의 `token_hash=''` 분기: `:438`
+
+**수신자 해석**:
+- `resolve.go`에 `consoleRe=^([a-z][a-z0-9]{1,15})\.console$` 분기를 추가한다. 사람이 있는지만 확인하고 그 이름을 그대로 쓴다.
+- `x.console`로 보내는 메일은 `reply_to`가 있을 때만 허용한다. `doSend :441` 근처에서 `names`에 `.console`이 있는데 `threadID==""`이면 400이다. 콘솔이 새 스레드 수신함이 되지 않게 하려는 것이다.
+- `x.console` 앞으로 온 메일은 wake 대상이 아니다. 대기자가 없기 때문이다. 콘솔 "내 메일"에서 보이고, 열면 `delivered_at`과 `read_at`이 찍힌다. 열지 않으면 TTL 7일 뒤 기존 규칙대로 만료되고 발신자에게 반송 알림이 간다.
+
+### 2.5 상태 정의
+
+수신자 행 단위로 계산하며, 순서대로 첫 번째로 맞는 것을 택한다. 순수 함수 `consoleState(rec, msgExpires, now)`다.
+
+| 상태 | 조건 |
+|---|---|
+| 확인 | `acked_at≠0` |
+| 거부 | `dlq_reason≠''` 이면서 `≠'expired'`. 현재 값은 `evicted`뿐이다(`sessions.go:81`) |
+| 만료 | `dlq_reason='expired'`, 또는 `delivered_at=0 ∧ read_at=0 ∧ expires_at≤now`(스윕 전 1분 지연 보정) |
+| 읽음 | `read_at≠0` (사람이 콘솔에서 읽음) |
+| 전달됨 | `delivered_at≠0` (세션 inbox로 모델에게 전달) |
+| 대기 | 그 밖 |
+
+- 메시지 요약 `state`는 진행 순위(대기 0 < 전달됨 1 < 읽음 2 < 확인 3)의 최솟값이다. 수신자 전원이 만료나 거부이면 그 값을 쓴다.
+- **한계**: 발송 시점에 거부된 hop_cap, dlp, rate는 저장되지 않으므로(PLAN 5.9) 콘솔의 "거부"에 나오지 않는다(열린 질문 2).
+
+### 2.6 읽음 기록과 wake: 정확한 변경점
+
+**PLAN 문구 "wake_cursor 전진"을 쓰지 않는 이유**: 커서는 최대 seq 표시다. 콘솔에서 읽은 메일의 seq S로 커서를 올리면 S보다 작은 seq의 다른 미통지 메일까지 wake가 사라진다. `delivered_at`을 찍는 방식도 탈락이다. 그러면 세션 inbox에서 빠져서 "inbox에 콘솔에서 읽음으로 남긴다"를 지킬 수 없다.
+
+**권고**: `delivered_at=0`은 유지하고 수신자 행의 `read_at`으로 판정한다. `wake_cursor`와 `SetWake`는 바꾸지 않는다.
+
+| 위치 | 변경 |
+|---|---|
+| `store/messages.go:375-380` `PendingWake` | `AND r.read_at=0` 추가. 통지 전에 콘솔에서 읽은 메일로는 깨우지 않는다 |
+| `:276-282` `UnreadCount` | `AND r.read_at=0` 추가. 다이제스트는 사람이 아직 안 본 것만 센다 |
+| `:403-405`, `:437` `ExpireSweep` | SELECT와 UPDATE 모두에 `AND r.read_at=0` 추가. 사람이 읽은 메일이 "미배달 만료"로 반송되지 않게 한다 |
+| `:494-503` `DeadLetterFor` | 문구 판정에서 `read_at≠0`도 delivered로 본다 |
+| `:296-327` `InboxSized` | 변경 없음. 계속 반환하고 `delivered_at`을 찍는다. 단 SELECT에 `r.read_via`를 더해 `Message.ReadVia`를 채운다 |
+| `:76-92` `InsertMessage` | recipients INSERT에 `person`(이름에서 첫 `.` 앞부분) 추가 |
+| `handlers.go:674-696` `msgJSON` | `ReadVia string json:"read_via,omitempty"` 추가. 옛 bridge는 이 필드를 무시한다(비엄격 디코드) |
+| `internal/bridge/frame.go` `renderBlock` | 헤더에 `read_via=console` 표시. 클라이언트 릴리스가 필요하므로 후속 갈래 F로 미룬다 |
+
+### 2.7 보안 헤더 (미들웨어 `consoleHeaders`, `/console` 전체)
+
+- `Content-Security-Policy: default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. `frame-ancestors`, `base-uri`, `form-action`은 `default-src`를 상속하지 않으므로 따로 적어야 한다.
+- `X-Content-Type-Options: nosniff`
+- `Referrer-Policy: no-referrer`
+- `X-Frame-Options: DENY`
+- `Cross-Origin-Opener-Policy: same-origin`
+- `Cache-Control: no-store`: API, HTML, 자산 전부. 파일이 작아 캐시 이득이 없다.
+- HSTS는 두지 않는다. 사설 CA 단일 호스트라 인증서 사고 때 사용자를 잠가 버릴 위험이 있다.
+
+**정적 파일**:
+- 허용 목록만 직접 서빙한다: `GET /console/{$}`와 `GET /console/invite`는 `index.html`, `GET /console/static/{file}`은 `app.js`와 `app.css`만. `GET /console`은 308로 `/console/`에 보낸다. FileServer와 디렉터리 목록은 쓰지 않는다.
+- HTML에는 인라인 script, style, `on*` 속성이 없다. 렌더링은 `createElement`와 `textContent`만 쓴다.
+- 금지 목록: `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval`, `Function(`, 데이터 기반 `href`.
+- 본문 표시는 CSS `white-space: pre-wrap`이다.
+- 서버 응답 JSON은 Go 인코더가 `<`를 `\u003c`로 이스케이프한다.
+
+### 2.8 감사
+
+- `console.login`(actor=person, detail `{via:"token"|"invite"}`)
+- `console.login_fail`(anonymous, ip): IP당 10회 차단이 있어 행 수가 상한을 가진다. 429 응답은 `rejectNoTx`처럼 1분 1행으로 묶는다.
+- `console.logout`
+- `console.read`(target=id, detail `{marked:bool}`)
+- 답장: 기존 `send` 감사에 `via:"console"`을 더한다(`handlers.go:647`).
+- `ack{via:"console"}`
+- `invite.create`, `invite.revoke`, `invite.redeem`, `invite.redeem_fail`(사유는 detail에)
+- `token.issue{via:"invite"}`, `token.reissue`
+
+### 2.9 스키마 v4
+
+`store.go:240` 뒤에 추가한다. **되돌리기 어려움**: 적용 후 옛 바이너리(serve와 admin 모두)는 기동을 거부한다(`store.go:255`). 롤백은 백업 복원뿐이다.
+
+```sql
+ALTER TABLE recipients ADD COLUMN person TEXT NOT NULL DEFAULT '';
+UPDATE recipients SET person = substr(session_name, 1, instr(session_name, '.') - 1) WHERE instr(session_name, '.') > 0;
+CREATE INDEX recipients_person ON recipients(person, message_id);
+ALTER TABLE recipients ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE recipients ADD COLUMN read_via TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'claude';
+CREATE INDEX messages_from_person ON messages(from_person, seq);
+CREATE TABLE console_sessions(id_hash TEXT PRIMARY KEY, person TEXT NOT NULL, token_hash TEXT NOT NULL, csrf TEXT NOT NULL,
+  created INTEGER NOT NULL, expires INTEGER NOT NULL, ip TEXT NOT NULL DEFAULT '');
+CREATE INDEX console_sessions_person ON console_sessions(person);
+CREATE TABLE invites(hash TEXT PRIMARY KEY, person TEXT NOT NULL REFERENCES persons(id), created INTEGER NOT NULL,
+  expires INTEGER NOT NULL, used_at INTEGER NOT NULL DEFAULT 0, used_ip TEXT NOT NULL DEFAULT '', revoked_at INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX invites_person ON invites(person);
+```
+
+## 3. 변경 대상 파일
+
+**신규**
+- `internal/console/assets.go`: `//go:embed static`, `func FS() fs.FS`. server를 import하지 않으므로 순환이 생기지 않는다.
+- `internal/console/static/index.html`, `app.js`, `app.css`
+- `internal/console/assets_test.go`
+- `internal/store/console.go`: 다음 함수들.
+  - 콘솔 세션 CRUD
+  - `CreateInvite`, `RedeemInvite`, `RevokeInvites`, `ListInvites`
+  - `RevokeAllTokens`, `EnsureConsoleSession`
+  - `MarkReadByPerson`, `AckByPerson`, `PersonIsParty`, `PersonParticipates`
+  - `TeamEnvelopes`, `MyEnvelopes`, `PersonSummary`, `SweepConsole`
+- `internal/store/console_test.go`: package store. v3 DB를 만든 뒤 v4로 올려 backfill을 검증한다.
+- `internal/server/console_auth.go`: 래퍼, login, logout, me, redeem, reissue, 속도 제한, Origin과 CSRF 검사.
+- `internal/server/console_api.go`: team, summary, mine, messages, threads, reply, ack.
+- `internal/server/console_state.go`: 상태 함수, envelope 구조체.
+- `internal/server/console_static.go`: 정적 서빙, 헤더 미들웨어.
+- `internal/server/console_test.go`: package `server_test`. `server_test.go`의 `newEnv`, `mustToken`, `register`, `send`, `mailTurn` 헬퍼를 재사용한다.
+
+**수정**
+- `internal/store/store.go:240`: v4 마이그레이션
+- `internal/store/messages.go`: 2.6절 표의 줄들, `Recipients` 스캔(:112-129)에 `read_at`, `read_via` 추가
+- `internal/store/sessions.go`: :50, :67, :329-343, :373-380, :438
+- `internal/server/server.go`:
+  - :32-55 rateCounter 필드 4개(login IP, redeem IP, redeem 전체, reissue 사람)
+  - :86 초기화
+  - :92-108 라우트
+  - :165 Sweep
+  - :322-327 `reqCtx.console`
+  - :339-349 `lookupToken` 추출
+- `internal/server/handlers.go`:
+  - :307-393 디코드 이후를 `runSend`로 추출
+  - :441-457 콘솔 참여 분기와 `.console` 수신 조건
+  - :544 human 강제
+  - :647 감사 via
+  - :674-696 ReadVia
+- `internal/server/resolve.go:14-29`: console 분기
+- `cmd/baton/admin.go:12-20, :50-59`: invite 명령과 `--url` 플래그
+- `docs/API.md`: 4줄 범위 문구, 콘솔 절 신설
+- `PLAN.md`:
+  - 458줄: console 패키지는 자산만
+  - 497~502줄: 로그인, 초대, 읽음 규칙 정정
+  - 5.7절 343줄: 발급 방식
+  - 13절 질문 3: 초대 링크와 `ca_sha256`을 DM으로 전달
+  - 현재 미커밋 수정이 있으니 그 위에 얹어야 한다.
+- (후속 F) `internal/bridge/frame.go`
+
+## 4. 실행 순서와 작업 분할
+
+파일이 겹치지 않게 나눴다.
+- **0단계 (계약, 1명)**: `docs/API.md` 콘솔 절. 엔드포인트, JSON 필드, 오류 코드, 상태 표를 확정한다. B와 C는 이 문서만 보고 진행한다.
+- **A. store** (`internal/store/*`): v4, 2.6절 쿼리, `sessions.kind` 필터, `console.go`, store 시험. 가장 먼저 시작한다.
+- **C. 프런트** (`internal/console/*`): 0단계 직후 A, B와 병렬로 진행한다.
+- **B. 서버** (`internal/server/console_*.go`와 handlers, server, resolve 수정): A의 함수 시그니처가 머지된 뒤 진행한다. `server.go`의 `Handler()`와 v4 마이그레이션은 각각 B와 A가 단독 소유한다.
+- **D. admin CLI와 문서** (`cmd/baton/admin.go`, `PLAN.md`): A 이후 B와 병렬.
+- **E. 서버 HTTP 시험** (`internal/server/console_test.go`): B 이후. 구현자와 다른 갈래가 쓴다.
+- **F. bridge `read_via` 표시**: 클라이언트 릴리스와 함께 별도로 진행한다.
+
+## 5. 위험 요소와 실패 모드
+
+1. **[되돌리기 어려움] v4 마이그레이션.** 롤백은 백업 복원뿐이다. backfill이 이름 형식에 의존하는데, 이름은 서버가 만든 값이라 형식이 보장된다.
+2. **[외부 영향] 초대 사용과 재발급은 그 사람의 모든 Claude 세션을 종료한다.** 팀 안내가 필요하다.
+3. **사설 CA 경고 상태에서 초대 링크를 여는 문제(U30).** MITM이 있으면 경고를 넘긴 순간 코드를 가로채 토큰을 받을 수 있다. 화면의 `ca_sha256`을 DM 값과 대조하면 사후에 탐지할 수는 있지만 코드는 이미 소모된 뒤다(열린 질문 1).
+4. **`kind` 필터 누락.** `LiveSessions`를 쓰는 곳에서 하나라도 빠지면 `grace` 같은 사람만 지정이 409 ambiguous로 바뀐다. 시험으로 고정한다(6절 15번).
+5. **`neutralize` 재적용.** 콘솔 답장 제목이 이미 무해화된 원 제목에 다시 `neutralize`를 거치면 `‹‹‹`가 중복된다. bridge reply에 이미 있는 동작이라 수용한다.
+6. **팀 현황 쿼리.** keyset 방식과 8명 규모라 문제가 없다. 수신자 조회는 기존 `recipientNames`의 N+1 패턴을 그대로 쓰며 limit 200이 상한이다.
+7. **`navigator.clipboard`.** 인증서 경고를 넘긴 페이지에서 동작하지 않을 수 있다(취약). 수동 선택 폴백을 둔다.
+
+## 6. 검증 방법
+
+E 갈래의 `go test ./...`로 검증한다.
+
+1. 비당사자 `GET messages/{id}`는 403이고 응답에 `text` 키가 없다. 발신자와 수신자는 200이다.
+2. team, mine, 비당사자 thread 응답을 재귀로 훑어 `text` 키가 없음을 확인한다.
+3. mail 턴으로 hop=3까지 올린 스레드에 콘솔로 답장한다.
+   - 응답 `ai_hop=0`, `threads.ai_hop=0`, `origin=human`, `from_session=b.console`, 감사 `via=console`
+   - 이어서 상대 세션이 `b.console` 앞으로 reply하면 201이다.
+   - `reply_to` 없이 `b.console`로 보내면 400이다.
+4. 참여하지 않은 스레드에 답장하면 403이다. 가짜 토큰 패턴은 422, 실제 토큰은 422에 회수까지, 21번째 답장은 429다.
+5. `<script>` 시험:
+   - store에 `<script>alert(1)</script>` 제목과 본문을 직접 INSERT한다.
+   - 응답 원문에 `<script`가 없고 `\u003cscript`가 있어야 한다.
+   - assets 정적 검사: 금지 싱크, 인라인 `<script>`, `style=`, `on\w+=`가 없어야 한다.
+6. CSRF 없음, 다른 세션의 CSRF, 교차 출처 Origin은 403이다. `text/plain` POST는 415다.
+7. 쿠키 속성(HttpOnly, Secure, SameSite=Strict, Path=/console, Max-Age=43200, Domain 없음)을 확인한다. 쿠키 값이 토큰과 다르다.
+8. `clock.Advance(12h+1s)` 후 401이고, Sweep 뒤 세션 행이 삭제된다.
+9. 같은 IP에서 로그인 실패 10회 뒤에는 올바른 토큰도 429다. 10분 진행 후 통과한다.
+10. `RevokePrefix`를 직접 호출해 admin 회수를 흉내 낸 뒤 기존 콘솔 세션은 401이다. DLP 자동 회수도 같다.
+11. 초대:
+    - 재사용은 400이다.
+    - 24시간 1초 후에는 400이다.
+    - `invites` 테이블에 평문이 없고 `hash==sha256(code)`다.
+    - 사용 후 옛 Bearer 토큰은 401, 옛 콘솔 세션은 401, 옛 Claude 세션은 ended다.
+    - IP당 10회와 전체 50회 실패 후 429다.
+    - admin이 폐기하거나 재발행한 뒤 옛 코드는 400이다.
+12. 재발급:
+    - confirm이 틀리면 400, CSRF가 없으면 403이다.
+    - 성공하면 새 토큰이 동작하고, 옛 토큰과 다른 브라우저 세션은 401이며, 현재 쿠키는 교체돼 동작한다.
+13. wake:
+    - M1(seq 작음)과 M2를 B에게 보내고 콘솔에서 M2만 읽으면 `/wait`가 `count=1`로 깨어난다. M1이 사라지지 않아야 한다.
+    - 전부 콘솔에서 읽으면 `wake=false`다.
+    - 세션 inbox는 여전히 반환하며 `read_via=console`이 붙는다.
+    - `UnreadCount`는 0이다. 만료 스윕이 DLQ로 보내지 않는다.
+14. 콘솔 ack는 내 수신 행 전부에 적용되고 감사가 남는다. 수신자가 아니면 403이다.
+15. 콘솔 세션 행이 있어도 사람만 지정한 해석, directory, 16개 상한에 영향이 없다.
+16. 보안 헤더 문자열이 정확히 일치하는지, 정적 파일 허용 목록 밖 경로가 404인지 본다.
+17. 상태 함수 표 기반 단위 시험, v3에서 v4로의 마이그레이션과 backfill 시험.
+
+## 7. 서버 교체 절차 (v4 마이그레이션 기준 예시, systemd 재시작, 무중단 불필요)
+
+스키마를 올리는 릴리스의 교체 순서를 예로 든다. 경로는 권장 배치(1절) 기준이다.
+
+1. 서버에서 새 버전을 빌드하고 `go test ./...`를 통과시킨다. 클라이언트는 바꾸지 않아도 된다(`read_via`는 옛 bridge가 무시한다).
+2. `systemctl --user stop baton`
+3. 백업: `cp -p ~/baton/data/mail.db{,-wal,-shm} ~/baton/backup/pre-v4-$(date +%Y%m%d%H%M)/`. 정지 후 세 파일을 함께 복사한다. 세 파일을 정지 없이 복사하면 일관성이 깨질 수 있다.
+4. 현재 바이너리를 `~/baton/bin/baton.prev`로 보존하고 새 바이너리를 `~/baton/bin/baton`에 놓는다.
+5. `baton admin init --db ~/baton/data/mail.db`를 실행해 마이그레이션을 미리 돌리고 "스키마 v4" 출력을 확인한다.
+6. `systemctl --user start baton`. 저널에서 listening과 오류 없음을 확인한다.
+7. 스모크:
+   - 브라우저에서 `/console/`을 열고 응답 헤더를 확인한다.
+   - `admin invite issue <id> --url https://<서버>:7443`로 초대를 만들어 사용해 본다.
+   - 기존 세션에서 send와 wake가 정상인지 확인한다.
+8. 롤백: 정지 → 백업한 세 파일 복원 → `baton.prev` 복원 → 시작. v4 DB에서 옛 바이너리는 기동하지 않으므로 바이너리만 되돌리면 안 된다.
+
+## 8. 가정 등급
+
+| 가정 | 등급 |
+|---|---|
+| 응답 필드를 추가해도 옛 bridge가 깨지지 않는다 | 확인됨(`client.go:134`) |
+| 연결 1개로 트랜잭션이 직렬화되므로 초대 조건부 UPDATE는 원자적이다 | 확인됨(`store.go:86`, `_txlock=immediate`) |
+| 사람 id에 `.`이 없어 이름 접두어로 사람을 유도할 수 있다 | 확인됨(`auth.go:18`) |
+| SameSite=Strict와 Origin 검사로 세션 전 POST의 CSRF를 충분히 막는다 | 합리적 |
+| 인증서 경고를 넘긴 페이지에서도 `navigator.clipboard`가 동작한다 | 취약 |
+| 사용자가 개인 인증서 저장소에 CA를 관리자 권한 없이 등록할 수 있다(U30) | 취약 |
+
+## 9. 열린 질문 (설계 당시 결정이 필요했던 것)
+
+1. **초대 링크를 열기 전에 `ca.pem` 설치를 필수로 할지.** 경고를 넘기고 열면 LAN MITM이 초대 코드를 가로챌 수 있다. 필수로 하면 안전하지만 첫 단계가 늘어나고 U30(관리자 권한 필요 여부)에 걸린다. 권고는 "DM에 `ca_sha256`과 CA 설치 안내를 함께 넣고, 설치는 권장으로 둔다"이다.
+2. **콘솔 상태 "거부"의 범위.** 현재 설계는 DLQ `evicted`(세션 정리로 인한 반송)만 거부로 보인다. 발송 시점에 거부된 hop_cap, dlp, rate 건은 메시지로 저장되지 않아 콘솔에 나오지 않는다. 이것까지 팀 현황에 보이려면 거부 건을 저장하는 별도 테이블이 필요하다. 권고는 "현재 범위 유지"다.
+3. **초대 사용 시 기존 토큰 전부 폐기**를 확정해도 되는지. 그 사람의 모든 PC에서 Claude 세션이 끊기고 토큰을 다시 입력해야 한다. 권고는 폐기다.
+
+## 10. 열린 질문 결정 (권고안 채택)
+1. CA 설치는 권장(필수 아님), DM 에 ca_sha256 과 설치 안내를 함께.
+2. "거부" 상태는 현재 범위(DLQ evicted) 유지.
+3. 초대 사용·재발급 시 기존 토큰 전부 폐기.
+
+## 11. 관리 기능 (스키마 v5)
+- **관리자 분리**: `persons.admin=1` 인 사람만 `/console/api/admin/*` 를 쓴다(요청마다 DB 재확인, 비관리자 시도는 `admin.denied` 감사). 관리자 id(예: `admin`)는 Claude 플러그인으로 쓰지 않는다: `/v1/sessions/register` 는 403 `admin_no_agent`, `person admin <id> on` 은 기존 Claude 세션을 종료한다. 관리 키를 따로 두는 대신 id 를 분리한다.
+- **권한 우회 차단**: 관리자 계정 관리는 CLI 전용이다(웹은 대상이 관리자이면 403 `target_admin`). 초대에 `created_by`(`cli` 또는 웹 관리자 id)를 저장해, `person admin <id> off` 가 그 사람이 발급한 대기 초대와 본인 대기 초대를 폐기한다. CLI `token revoke` 도 그 주인의 대기 초대를 폐기한다. redeem 감사에 `invite_created_by`·`invite_created_at` 이 남는다.
+- **id 규칙**: CLI 감사 actor 는 `cli`(옛 행은 `admin`). 예약 id `cli`·`system`·`anonymous` 는 사람으로 만들 수 없다.
+- **스키마 v5**(미배포이므로 한 단계로 유지): `persons.admin`, `invites.created_by`(+인덱스). 적용 뒤에는 옛 바이너리가 기동을 거부한다.
+- **조회**: 무거운 조회(`team` 의 `q`·`state`, `team/kpi`)는 사람당 동시 1건(초과 429). `GET /console/api/envelopes/{id}` 는 비당사자도 봉투(본문 없음)를 본다. 상세는 `docs/API.md`.
+
+## 12. 비밀번호 로그인과 관리 세션 (스키마 v6)
+
+**결정**
+- 사람은 **아이디+비밀번호**로 콘솔에 로그인한다. 토큰(`btk_`)은 플러그인(기계)용이다. 비밀번호는 PBKDF2-SHA256(600000회, 16바이트 salt, `pbkdf2-sha256$600000$<salt>$<hash>`, 표준 라이브러리 `crypto/pbkdf2`, 비교는 `subtle.ConstantTimeCompare`)로만 저장해 관리자도 모른다. 규칙: 10~128바이트, 아이디 미포함 → 400 `weak_password`.
+- 재설정은 **관리자가 만든 1회용 링크(`btr_`) + 본인의 플러그인 토큰**이다. 링크만으로는 안 되고(링크 유출 방어), 토큰은 그대로 유지된다. 가입(`bti_`)은 id+새 비밀번호를 받아 토큰 재발급·비밀번호 설정을 한 트랜잭션에서 한다. 이미 토큰이 있는 기존 사용자는 `login/setup`(id+토큰+새 비밀번호)으로 비밀번호를 처음 정한다(비밀번호가 있으면 409).
+- **관리자 = 고정 아이디·비밀번호, 토큰 없음, 개인 로그인과 별개의 관리 세션**(쿠키 `__Host-baton_admin` 2시간, 헤더 `X-Admin-CSRF`, 테이블 `admin_sessions`). 관리자 비밀번호는 CLI(`password set`, 표준입력 두 번)로만 정한다. 모든 `admin/*` 는 관리 세션으로만 인가하고(개인 세션의 admin 플래그 경로 제거) 요청마다 `persons.admin=1` 을 다시 읽는다. 관리자 id 는 개인 login·setup·redeem·reset 이 안 된다. 승격(`person admin on`)은 토큰·Claude 세션·개인 콘솔 세션·초대·개인 비밀번호를 모두 회수한다.
+
+**스키마 v6**(미배포이므로 한 단계): `persons.pw_hash`(빈 문자열=미설정)·`pw_set_at`, `invites.kind`(`join`|`reset`, 옛 행 `join`), `admin_sessions`. `persons.pw_set_via`, 마이그레이션이 기존 관리자의 개인 콘솔 세션·활성 토큰·대기 초대를 지운다. 적용 뒤에는 옛 바이너리가 기동을 거부한다.
+
+**구현 규칙(재검토 시 근거)**
+- **해시 계산은 DB 트랜잭션 밖에서** 한다. SQLite 연결이 1개라 0.3초 남짓의 PBKDF2 동안 트랜잭션을 잡으면 서버 전체가 멈춘다. 검증 경로는 읽기 tx 로 저장 해시를 읽고 → tx 밖에서 검증하고 → 쓰기 tx 에서 저장 해시(과 세션·토큰)가 그대로인지 다시 확인한다. 설정 경로(setup·redeem·reset)는 새 해시를 먼저 계산하고 쓰기 tx 하나에서 검증과 기록을 한다. 동시 계산은 세마포어 2건(초과 429 `rate_limited`, 실패로 세지 않음). 없는 id·미설정도 같은 비용의 더미 해시를 계산한다(타이밍으로 id 존재가 드러나지 않게). 해시 계산 자체는 코드가 유효한(소모 가능한) 때만 한다(junk 요청이 CPU 를 태우지 못하게).
+- **속도 제한**: 실패 기준 IP(/64)별 30회/15분 + (아이디, IP/64) 쌍별 10회/15분 + 아이디 전체 100회/15분(login·setup·reset·password/change·reissue 공유, admin/login 은 별도 카운터). IP 한도를 넘은 요청은 아이디 카운터를 올리지 않고 즉시 429(한 호스트가 남의 아이디를 잠그지 못하게). 개인 로그인 계열에 관리자 id 는 세지 않고 401. 맵은 10000 항목 상한. 초대 사용(redeem)은 기존 IP 10회/10분을 유지한다. 시도를 먼저 세고 성공·무관한 거절이면 되돌리는 기존 방식이다.
+- **코드 소모 순서**: 코드·id·종류(·토큰)를 소모 없이 먼저 확인하고, 모두 맞을 때만 조건부 UPDATE 로 소모한다. 틀린 id·종류·토큰·약한 비밀번호는 코드를 소모하지 않는다. setup 은 토큰 확인 뒤에만 409 를 낸다(토큰 없이 "id 존재 + 비밀번호 있음"이 새지 않게).
+- **세션–토큰 묶음**: 비밀번호 로그인 세션은 그 사람의 가장 최근 활성 토큰에 묶인다(`loginToken` 한 곳). 그래서 토큰 회수(admin·DLP·CLI)·만료가 기존처럼 콘솔 세션을 끊고, 활성 토큰이 없으면 로그인되지 않는다(회수 = 웹 접근 차단 유지, 새 가입 초대로 복구). 이 규칙을 느슨하게 하려면(토큰 없이도 로그인) `loginToken` 과 `consoleAuth` 의 토큰 재검증을 함께 바꿔야 한다.
+- 비밀번호 설정·변경·재설정은 그 사람의 다른 콘솔 세션을 지운다(변경은 현재 세션 유지).
+- 알려진 한계: 같은 IP(/64)에서 남의 id 로 10번 실패하면 그 IP 에서만 15분간 그 id 가 막힌다. 여러 IP 가 합쳐 100번 실패하면 모든 IP 에서 막힌다(무차별 대입 방어의 대가로 받아들인다). 관리자 id 는 관리 로그인 전용 카운터를 쓰고, 개인 로그인 계열의 관리자 id 시도는 세지 않는다.
+- **관리자 토큰 잔존 차단**: v6 마이그레이션이 관리자의 활성 토큰·대기 초대를 회수하고, `/v1` 인증은 관리자 토큰이면 401, CLI `token issue` 는 관리자를 거부한다.
+- **setup 직후 재발급 지연**: `persons.pw_set_via='setup'`(v6) 이고 `pw_set_at` 이 24시간 안이면 `token/reissue` 는 403 `reissue_cooldown`. 가입·재설정·CLI 경로는 표시를 지운다. 비밀번호 변경은 진행 중인 지연을 그대로 둔다.

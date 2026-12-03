@@ -1,0 +1,38 @@
+{
+  "name": "baton",
+  "version": "0.2.0",
+  "description": "팀원 간 Claude Code 세션 메일함 (baton)",
+  "author": {
+    "name": "baton"
+  },
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "baton 서버 주소",
+      "description": "baton 서버의 HTTPS 주소",
+      "default": "https://127.0.0.1:7443"
+    },
+    "token": {
+      "type": "string",
+      "title": "baton 토큰",
+      "description": "관리자가 발급한 개인 토큰(btk_...)",
+      "sensitive": true,
+      "required": true
+    },
+    "ca_sha256": {
+      "type": "string",
+      "title": "baton CA 지문",
+      "description": "관리자가 토큰과 함께 준 ca_sha256(64자 hex)",
+      "required": true
+    },
+    "wake_mode": {
+      "type": "string",
+      "title": "깨우기 방식",
+      "description": "hook(기본): asyncRewake 훅으로 유휴 세션을 깨운다. channel: 채널 모드(훅 대기자 끔)",
+      "default": "hook"
+    }
+  },
+  "engines": {
+    "claude-code": ">=2.1.323"
+  }
+}

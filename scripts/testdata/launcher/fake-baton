@@ -1,0 +1,33 @@
+#!/bin/sh
+# 테스트용 본 바이너리 대역. 인자와 런처가 더하는 env 만 출력한다(셸 내장만 쓴다: 빠른 경로 exec 횟수 측정용).
+if [ "${1:-}" = version ]; then
+  # FAKE_VERSION_SLEEP: version 이 그 초만큼 멈춘다(런처의 version 확인 시간 제한 시험용). FAKE_VERSION_RC: 그 코드로 종료한다.
+  [ -z "${FAKE_VERSION_SLEEP:-}" ] || exec sleep "$FAKE_VERSION_SLEEP"
+  [ -z "${FAKE_VERSION_RC:-}" ] || exit "$FAKE_VERSION_RC"
+  echo "baton fake 0.0.0"
+  exit 0
+fi
+# FAKE_STDERR: stderr 에 한 줄. FAKE_STDERR_FILE: 그 파일 내용을 stderr 로(공백이 든 값은 env 로 못 넘기므로). FAKE_SIG: 그 신호로 자살. FAKE_RC: 그 코드로 종료(훅 종료 코드 정규화 시험용. stdout 에는 아무것도 쓰지 않고 끝낸다).
+[ -z "${FAKE_STDERR:-}" ] || printf '%s\n' "$FAKE_STDERR" >&2
+[ -z "${FAKE_STDERR_FILE:-}" ] || cat "$FAKE_STDERR_FILE" >&2
+[ -z "${FAKE_SIG:-}" ] || kill "-$FAKE_SIG" $$
+[ -z "${FAKE_RC:-}" ] || exit "$FAKE_RC"
+# FAKE_SLEEP: FAKE_PIDFILE 에 자기 pid(FAKE_PIDFILE.lpid 에 BATON_LAUNCHER_PID)를 쓰고 그 초만큼 잔다(런처가 신호를 받으면 자식을 정리하는지 시험용).
+if [ -n "${FAKE_SLEEP:-}" ]; then
+  printf '%s\n' "$$" > "$FAKE_PIDFILE"
+  printf '%s\n' "${BATON_LAUNCHER_PID-unset}" > "$FAKE_PIDFILE.lpid"
+  exec sleep "$FAKE_SLEEP"
+fi
+printf 'args=%s\n' "$*"
+printf 'LAUNCHED=%s ABI=%s JUST=%s PARENT=%s LPID=%s\n' "${BATON_LAUNCHED-unset}" "${BATON_LAUNCHER_ABI-unset}" "${BATON_JUST_INSTALLED-unset}" "${BATON_PARENT_PID-unset}" "${BATON_LAUNCHER_PID-unset}"
+if [ -n "${FAKE_JSON:-}" ]; then
+  # 본 바이너리가 내는 훅 JSON 문서 대역(stdout JSON 문서 수 시험용)
+  printf '{"fake":"doc"}\n'
+fi
+if [ -n "${FAKE_ECHO_STDIN:-}" ]; then
+  IFS= read -r l
+  printf 'stdin=%s\n' "$l"
+fi
+case ${1:-} in
+  exit) exit "${2:-0}" ;;
+esac

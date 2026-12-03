@@ -1,0 +1,21 @@
+# 비밀·로컬 상태
+*.db
+*.db-wal
+*.db-shm
+*.key
+tls/
+secrets/
+*.token
+# 빌드 산출물
+/dist/
+/bin/
+/plugin/baton/dist/
+/plugin/baton/ca.pem
+# 경로가 바뀌어도 빠지도록 넓게 한 번 더
+*.exe
+!/plugin/baton/libexec/baton.exe
+ca.pem
+# 워크트리
+/.claude/worktrees/
+/cmd/baton-launcher/baton-launcher
+/cmd/baton/baton

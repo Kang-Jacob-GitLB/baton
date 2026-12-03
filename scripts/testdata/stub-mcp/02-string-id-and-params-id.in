@@ -1,0 +1,2 @@
+{"method":"tools/list","params":{"id":99,"cursor":"x"},"jsonrpc":"2.0","id":"req-7"}
+{"method":"ping","params":{"id":"inner"},"jsonrpc":"2.0","id":-4}

@@ -1,0 +1,464 @@
+// Package bridge 는 baton MCP stdio 서버(JSON-RPC 2.0, 줄 단위)를 구현한다.
+package bridge
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"baton/internal/client"
+)
+
+// Main 은 `baton bridge` 진입점이다.
+func Main(args []string) int {
+	cfg := client.LoadConfig()
+	s := &Server{cfg: cfg, cache: map[string]Message{}}
+	if err := s.Serve(os.Stdin, os.Stdout); err != nil && !errors.Is(err, io.EOF) {
+		fmt.Fprintln(os.Stderr, "baton bridge:", err)
+		return 1
+	}
+	return 0
+}
+
+// Server 는 브리지 한 인스턴스다. client 는 첫 도구 호출 때 만든다(설정 오류도 도구 오류로 보이게).
+type Server struct {
+	cfg Config
+	// 테스트에서 주입할 수 있다.
+	cl *client.Client
+
+	mu    sync.Mutex
+	cache map[string]Message // 이 프로세스에서 본 메시지(reply 대상 조회용)
+}
+
+// Config 는 client.Config 의 별칭이다.
+type Config = client.Config
+
+// NewServer 는 주어진 설정으로 브리지를 만든다(테스트용).
+func NewServer(cfg Config) *Server { return &Server{cfg: cfg, cache: map[string]Message{}} }
+
+type rpcReq struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcErr struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcResp struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcErr         `json:"error,omitempty"`
+}
+
+// Serve 는 r 에서 한 줄씩 요청을 읽어 w 로 응답한다. EOF 면 nil.
+func (s *Server) Serve(r io.Reader, w io.Writer) error {
+	br := bufio.NewReaderSize(r, 1<<20)
+	enc := func(v any) error {
+		b, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(append(b, '\n'))
+		return err
+	}
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			if resp := s.handle(line); resp != nil {
+				if werr := enc(resp); werr != nil {
+					return werr
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func (s *Server) handle(line []byte) *rpcResp {
+	var req rpcReq
+	if err := json.Unmarshal(line, &req); err != nil {
+		return &rpcResp{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcErr{-32700, "parse error"}}
+	}
+	if len(req.ID) == 0 { // notification: 응답하지 않는다
+		return nil
+	}
+	resp := &rpcResp{JSONRPC: "2.0", ID: req.ID}
+	switch req.Method {
+	case "initialize":
+		var p struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		resp.Result = map[string]any{
+			"protocolVersion": p.ProtocolVersion,
+			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"serverInfo":      map[string]any{"name": "baton", "version": "0.1.0"},
+		}
+	case "ping":
+		resp.Result = map[string]any{}
+	case "tools/list":
+		resp.Result = map[string]any{"tools": toolList()}
+	case "tools/call":
+		var p struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			resp.Error = &rpcErr{-32602, "invalid params"}
+			break
+		}
+		resp.Result = s.callTool(p.Name, p.Arguments)
+	default:
+		resp.Error = &rpcErr{-32601, "method not found: " + req.Method}
+	}
+	return resp
+}
+
+func textResult(text string, isErr bool) map[string]any {
+	r := map[string]any{"content": []map[string]any{{"type": "text", "text": text}}}
+	if isErr {
+		r["isError"] = true
+	}
+	return r
+}
+
+var tokenRe = regexp.MustCompile(`btk_[a-z0-9]+_[A-Za-z0-9_-]{43}`)
+
+// errText 는 오류를 사람이 읽을 메시지로 바꾼다. ambiguous_recipient 면 후보를 덧붙인다.
+func errText(err error) string {
+	var ae *client.APIError
+	if errors.As(err, &ae) {
+		msg := ae.Message
+		if msg == "" {
+			msg = ae.Code
+		}
+		out := fmt.Sprintf("baton 서버 오류 [%s]: %s", ae.Code, msg)
+		if ae.Code == "ambiguous_recipient" && len(ae.Candidates) > 0 {
+			out += "\n수신자가 모호하다. 후보 중 정확한 이름(예: 사람.호스트.프로젝트#n)으로 다시 지정하라:"
+			for _, c := range ae.Candidates {
+				var name string
+				if json.Unmarshal(c, &name) != nil {
+					var o struct {
+						Name string `json:"name"`
+					}
+					if json.Unmarshal(c, &o) == nil && o.Name != "" {
+						name = o.Name
+					} else {
+						name = string(c)
+					}
+				}
+				out += "\n- " + name
+			}
+		}
+		switch ae.Status {
+		case http.StatusUnauthorized:
+			out += "\n토큰이 거부됐다. 플러그인 token 옵션을 확인하라."
+		}
+		return out
+	}
+	return "baton 호출 실패: " + err.Error()
+}
+
+type callCtx struct {
+	st   client.SessionState
+	sid  string
+	args map[string]json.RawMessage
+}
+
+func (a callCtx) str(k string) string {
+	var v string
+	_ = json.Unmarshal(a.args[k], &v)
+	return v
+}
+
+func (a callCtx) boolean(k string) bool {
+	var v bool
+	_ = json.Unmarshal(a.args[k], &v)
+	return v
+}
+
+func (s *Server) callTool(name string, raw json.RawMessage) map[string]any {
+	known := false
+	for _, t := range toolList() {
+		if t.Name == name {
+			known = true
+		}
+	}
+	if !known {
+		return textResult("알 수 없는 도구: "+name, true)
+	}
+	args, err := client.StrictObject(raw)
+	if err != nil {
+		return textResult("인자가 올바른 JSON 객체가 아니다: "+err.Error(), true)
+	}
+	for _, t := range toolList() {
+		if t.Name != name {
+			continue
+		}
+		props, _ := t.InputSchema["properties"].(map[string]any)
+		for k := range args {
+			if _, ok := props[k]; !ok {
+				return textResult("스키마에 없는 인자: "+k, true)
+			}
+		}
+	}
+	c := callCtx{args: args}
+	c.sid = c.str("session_ref")
+	if c.sid == "" {
+		return textResult("session_ref 가 필요하다. SessionStart 컨텍스트의 session_ref 값을 넘겨라.", true)
+	}
+	st, err := client.LoadState(s.cfg.DataDir, c.sid)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return textResult("session_ref 에 해당하는 baton 세션이 없다(등록 전이거나 잘못된 값): "+c.sid, true)
+		}
+		return textResult(err.Error(), true)
+	}
+	c.st = st
+	cl, err := s.client()
+	if err != nil {
+		return textResult(err.Error(), true)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := s.dispatch(ctx, cl, name, c)
+	if err != nil {
+		return textResult(errText(err), true)
+	}
+	return textResult(out, false)
+}
+
+func (s *Server) client() (*client.Client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cl != nil {
+		return s.cl, nil
+	}
+	cl, err := client.New(s.cfg)
+	if err != nil {
+		return nil, err
+	}
+	s.cl = cl
+	return cl, nil
+}
+
+func (s *Server) remember(msgs []Message) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range msgs {
+		s.cache[m.ID] = m
+	}
+}
+
+func (s *Server) lookup(ctx context.Context, cl *client.Client, c callCtx, id string) (Message, error) {
+	s.mu.Lock()
+	m, ok := s.cache[id]
+	s.mu.Unlock()
+	if ok {
+		return m, nil
+	}
+	var got Message
+	if err := cl.Do(ctx, "GET", "/v1/messages/"+url.PathEscape(id), c.st.SessionKey, nil, &got); err != nil {
+		return Message{}, err
+	}
+	if got.ID == "" {
+		got.ID = id
+	}
+	s.remember([]Message{got})
+	return got, nil
+}
+
+func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c callCtx) (string, error) {
+	key := c.st.SessionKey
+	switch name {
+	case "whoami":
+		return fmt.Sprintf("session=%s\nsession_ref=%s\nserver=%s\n%s", c.st.Name, c.sid, s.cfg.ServerURL, binaryInfo(s.cfg.RootDir)), nil
+	case "inbox":
+		limit := 20
+		var l int
+		if json.Unmarshal(c.args["limit"], &l) == nil && l > 0 && l <= 100 {
+			limit = l
+		}
+		var resp struct {
+			Messages []Message `json:"messages"`
+		}
+		if err := cl.Do(ctx, "GET", fmt.Sprintf("/v1/inbox?limit=%d", limit), key, nil, &resp); err != nil {
+			return "", err
+		}
+		s.remember(resp.Messages)
+		return renderFrame("inbox", c.st.Name, resp.Messages), nil
+	case "get":
+		id := c.str("id")
+		if id == "" {
+			return "", errors.New("id 가 필요하다")
+		}
+		m, err := s.lookup(ctx, cl, c, id)
+		if err != nil {
+			return "", err
+		}
+		return renderFrame("get", c.st.Name, []Message{m}), nil
+	case "send":
+		var to []string
+		_ = json.Unmarshal(c.args["to"], &to)
+		kind, subject, text := c.str("kind"), c.str("subject"), c.str("text")
+		if len(to) == 0 || kind == "" || subject == "" || text == "" {
+			return "", errors.New("to, kind, subject, text 가 모두 필요하다")
+		}
+		if kind == "reply" {
+			return "", errors.New("kind=reply 는 reply 도구로 보내라")
+		}
+		return s.post(ctx, cl, key, s.withMailTurn(c.sid, map[string]any{
+			"to": to, "kind": kind, "subject": subject, "text": text,
+			"ack_required": c.boolean("ack_required"), "dedup_key": c.str("dedup_key"),
+		}))
+	case "reply":
+		id, text := c.str("id"), c.str("text")
+		if id == "" || text == "" {
+			return "", errors.New("id, text 가 필요하다")
+		}
+		orig, err := s.lookup(ctx, cl, c, id)
+		if err != nil {
+			return "", err
+		}
+		to := orig.From.Session
+		if to == "" {
+			to = orig.From.Person
+		}
+		subject := orig.Subject
+		if !strings.HasPrefix(subject, "Re: ") {
+			subject = "Re: " + subject
+		}
+		if r := []rune(subject); len(r) > 120 {
+			subject = string(r[:120])
+		}
+		return s.post(ctx, cl, key, s.withMailTurn(c.sid, map[string]any{
+			"to": []string{to}, "kind": "reply", "subject": subject, "text": text,
+			"reply_to": id, "ack_required": c.boolean("ack_required"),
+		}))
+	case "ack":
+		id := c.str("id")
+		if id == "" {
+			return "", errors.New("id 가 필요하다")
+		}
+		if err := cl.Do(ctx, "POST", "/v1/messages/"+url.PathEscape(id)+"/ack", key, nil, nil); err != nil {
+			return "", err
+		}
+		return "ack 완료: " + id, nil
+	case "thread":
+		tid := c.str("thread_id")
+		if tid == "" {
+			return "", errors.New("thread_id 가 필요하다")
+		}
+		var resp struct {
+			ThreadID string    `json:"thread_id"`
+			Messages []Message `json:"messages"`
+		}
+		if err := cl.Do(ctx, "GET", "/v1/threads/"+url.PathEscape(tid), key, nil, &resp); err != nil {
+			return "", err
+		}
+		s.remember(resp.Messages)
+		out := renderFrame("thread", c.st.Name, resp.Messages)
+		for _, m := range resp.Messages {
+			for _, r := range m.Recipients {
+				out += fmt.Sprintf("상태 id=%s to=%s delivered_at=%s acked_at=%s\n",
+					field(m.ID), field(r.Session), field(r.DeliveredAt), field(r.AckedAt))
+			}
+		}
+		return out, nil
+	case "directory":
+		var resp struct {
+			Sessions []struct {
+				Name     string `json:"name"`
+				Person   string `json:"person"`
+				State    string `json:"state"`
+				LastSeen string `json:"last_seen"`
+			} `json:"sessions"`
+		}
+		if err := cl.Do(ctx, "GET", "/v1/directory", key, nil, &resp); err != nil {
+			return "", err
+		}
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "세션 %d개\n", len(resp.Sessions))
+		for _, e := range resp.Sessions {
+			fmt.Fprintf(&sb, "- %s [%s] last_seen=%s\n", field(e.Name), field(e.State), field(e.LastSeen))
+		}
+		return sb.String(), nil
+	}
+	return "", errors.New("알 수 없는 도구: " + name)
+}
+
+// withMailTurn 은 mailturn/<session_ref> 파일이 있으면(메일로 깨어난 턴) 요청에 mail_turn:true 를 넣는다.
+// 서버의 메일 턴 판정(ai_hop·발송 상한)과 클라이언트 가드를 맞추기 위한 보고다.
+func (s *Server) withMailTurn(sid string, body map[string]any) map[string]any {
+	if _, err := os.Stat(filepath.Join(s.cfg.DataDir, "mailturn", sid)); err == nil {
+		body["mail_turn"] = true
+	}
+	return body
+}
+
+// maxTextBytes 는 서버의 본문 상한(32KiB)이다.
+const maxTextBytes = 32 * 1024
+
+// dlpNormalize 는 서버가 저장하는 형태와 같은 정규화다: 서식 문자(Cf)와 제어 문자(Cc, \n·\t 제외)를 지운다.
+// 제로폭 문자 등으로 토큰 패턴을 쪼개 DLP 를 피하는 것을 막는다.
+func dlpNormalize(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || (unicode.Is(unicode.Cc, r) && r != '\n' && r != '\t') {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func (s *Server) post(ctx context.Context, cl *client.Client, key string, body map[string]any) (string, error) {
+	if t, ok := body["text"].(string); ok && len(t) > maxTextBytes {
+		return "", fmt.Errorf("본문이 %d바이트로 상한(32KiB=%d바이트)을 넘는다. 줄여서 다시 보내라", len(t), maxTextBytes)
+	}
+	// DLP: 토큰 패턴이 본문에 있으면 보내지 않는다(PLAN 6.3). 서버 저장 형태와 같은 정규화 뒤에 검사한다.
+	if tokenRe.MatchString(dlpNormalize(fmt.Sprint(body["subject"]))) || tokenRe.MatchString(dlpNormalize(fmt.Sprint(body["text"]))) {
+		return "", errors.New("본문에 baton 토큰 패턴이 있어 보내지 않았다. 비밀값을 제거하라")
+	}
+	for k, v := range body {
+		if v == "" || v == nil {
+			delete(body, k)
+		}
+	}
+	var resp struct {
+		ID       string   `json:"id"`
+		ThreadID string   `json:"thread_id"`
+		To       []string `json:"to"`
+		Queued   []string `json:"queued"`
+		AIHop    int      `json:"ai_hop"`
+	}
+	if err := cl.Do(ctx, "POST", "/v1/messages", key, body, &resp); err != nil {
+		return "", err
+	}
+	out := fmt.Sprintf("전송 완료 id=%s thread=%s to=%s", resp.ID, resp.ThreadID, strings.Join(resp.To, ","))
+	if len(resp.Queued) > 0 {
+		out += " (오프라인 대기: " + strings.Join(resp.Queued, ",") + ")"
+	}
+	return out, nil
+}

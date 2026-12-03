@@ -1,0 +1,99 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"baton/internal/store"
+)
+
+// nameRe 는 수신자 표기다: person | person.host.project | person.host.project#n.
+var nameRe = regexp.MustCompile(`^([a-z][a-z0-9]{1,15})(?:\.([a-z0-9-]{1,20})\.([a-z0-9-]{1,20})(?:#([1-9][0-9]{0,8}))?)?$`)
+
+// consoleRe 는 사람의 콘솔 수신함 `person.console` 표기다.
+var consoleRe = regexp.MustCompile(`^([a-z][a-z0-9]{1,15})\.console$`)
+
+// maxRecipients 는 한 메시지의 수신자 상한이다.
+const maxRecipients = 4
+
+// resolveRecipients 는 PLAN 5.6 으로 수신자를 정식 세션 이름으로 푼다. 중복은 합친다.
+func resolveRecipients(tx *store.Tx, raw []string) ([]string, *apiError) {
+	var out []string
+	seen := map[string]bool{}
+	for _, in := range raw {
+		in = strings.ToLower(strings.TrimSpace(in))
+		if cm := consoleRe.FindStringSubmatch(in); cm != nil { // 사람이 있는지만 본다
+			ok, err := tx.PersonExists(cm[1])
+			if err != nil {
+				return nil, errf(http.StatusInternalServerError, "internal", err.Error())
+			}
+			if !ok {
+				return nil, errf(http.StatusNotFound, "recipient_not_found", fmt.Sprintf("없는 사람: %s", cm[1]))
+			}
+			if !seen[in] {
+				seen[in] = true
+				out = append(out, in)
+			}
+			continue
+		}
+		m := nameRe.FindStringSubmatch(in)
+		if m == nil {
+			return nil, errf(http.StatusBadRequest, "invalid_recipient", fmt.Sprintf("수신자 형식이 잘못됐다: %q", in))
+		}
+		person, host, project, nstr := m[1], m[2], m[3], m[4]
+		var name string
+		switch {
+		case host == "": // 사람만
+			ok, err := tx.PersonExists(person)
+			if err != nil {
+				return nil, errf(http.StatusInternalServerError, "internal", err.Error())
+			}
+			if !ok {
+				return nil, errf(http.StatusNotFound, "recipient_not_found", fmt.Sprintf("없는 사람: %s", person))
+			}
+			live, err := tx.LiveSessions(person, "", "")
+			if err != nil {
+				return nil, errf(http.StatusInternalServerError, "internal", err.Error())
+			}
+			switch len(live) {
+			case 0:
+				return nil, errf(http.StatusNotFound, "recipient_not_found", fmt.Sprintf("%s 의 살아 있는 세션이 없다", person))
+			case 1:
+				name = live[0].Name
+			default:
+				e := errf(http.StatusConflict, "ambiguous_recipient", fmt.Sprintf("%s 의 세션이 여럿이다. 후보 중에서 고르라", person))
+				for _, s := range live {
+					e.Candidates = append(e.Candidates, s.Name)
+				}
+				return nil, e
+			}
+		case nstr != "": // 정식 이름
+			n, _ := strconv.Atoi(nstr)
+			name = fmt.Sprintf("%s.%s.%s#%d", person, host, project, n)
+			_, ok, err := tx.SessionByName(name)
+			if err != nil {
+				return nil, errf(http.StatusInternalServerError, "internal", err.Error())
+			}
+			if !ok {
+				return nil, errf(http.StatusNotFound, "recipient_not_found", fmt.Sprintf("없는 세션: %s", name))
+			}
+		default: // person.host.project
+			live, err := tx.LiveSessions(person, host, project)
+			if err != nil {
+				return nil, errf(http.StatusInternalServerError, "internal", err.Error())
+			}
+			if len(live) == 0 {
+				return nil, errf(http.StatusNotFound, "recipient_not_found", fmt.Sprintf("살아 있는 세션이 없다: %s.%s.%s", person, host, project))
+			}
+			name = live[0].Name // n 오름차순 첫 번째(보통 #1)
+		}
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out, nil
+}
