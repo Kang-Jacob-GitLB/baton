@@ -1,6 +1,6 @@
 {
   "name": "baton",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "팀원 간 Claude Code 세션 메일함 (baton)",
   "author": {
     "name": "baton"

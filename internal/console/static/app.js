@@ -630,10 +630,29 @@
   }
 
   // ---- 토큰 표시 패널 (초대·재발급 공용) -----------------------------------
+  // 설치 뒤 재시작 안내(토큰 화면·사용 안내 공통). /reload-plugins 는 훅·도구를 켜지만 SessionStart 가 돌지 않고
+  // 이미 떠 있는 MCP 를 다시 띄우지 않아 바이너리 설치·메일 도구가 붙지 않는다 → 재시작이 필요하다.
+  // /restart 는 Claude Code 가 대화를 유지한 채 재시작한다(macOS·Linux, 버전에 따라 없을 수 있다).
+  function restartSteps() {
+    return [
+      gp('`/restart` 를 입력하세요. 지금 대화가 그대로 이어진 채 재시작됩니다.'),
+      codeBlock('/restart', '재시작 명령'),
+      gp('`/restart` 가 없으면(Windows 등) `/exit` 로 끝내고 `claude` 를 다시 실행하세요. `/reload-plugins` 로는 메일 도구가 켜지지 않으니 재시작해야 합니다.'),
+      gp('재시작하면 필요한 파일을 서버에서 받아 SHA-256 으로 검증해 설치합니다. 설치 안내가 나오면 끝난 뒤 한 번 더 `/restart` 하세요.')
+    ];
+  }
   function tokenPanel(d, afterLabel, afterFn, firstLabel) {
     var st = stepper([firstLabel || '토큰 발급', '토큰 복사', '플러그인 설정'], 2);
-    var ta = h('textarea', { class: 'token', readonly: true, rows: 3, 'aria-label': '발급된 토큰', spellcheck: 'false' });
+    var ta = h('textarea', { class: 'token', readonly: true, rows: 1, 'aria-label': '발급된 토큰', spellcheck: 'false' });
     ta.value = d.token;
+    // 한 줄에 들어가면 한 줄, 좁은 화면에서 넘치면 들어갈 만큼만 줄을 늘린다(빈 줄을 두지 않는다).
+    function fitRows() {
+      if (!ta.isConnected) { window.removeEventListener('resize', fitRows); return; }
+      ta.rows = 1;
+      for (var n = 1; n < 4 && ta.scrollHeight > ta.clientHeight + 1; n++) ta.rows = n + 1;
+    }
+    requestAnimationFrame(fitRows);
+    window.addEventListener('resize', fitRows);
     var tip = h('div');
     function copied() { st.set(3); }
     function copy() {
@@ -667,7 +686,7 @@
           setRow('server_url', '서버 주소', codeBlock(server, 'server_url')),
           setRow('token', '위 새 토큰 칸의 값', h('div', { class: 'gcb' }, [h('pre', { class: 'gcode', text: '(위 "새 토큰" 칸의 값)' }), tokCopy])),
           setRow('ca_sha256', ca ? '64자 hex 전체' : '', caBody)] },
-        { t: 'Claude Code 재시작', k: gp('Claude Code 를 다시 시작(새 세션)하면 필요한 파일을 자동으로 설치합니다. 안내가 나오면 끝난 뒤 한 번 더 재시작하세요.') },
+        { t: 'Claude Code 재시작', k: restartSteps() },
         { t: '연결 확인', k: [codeBlock('/baton:doctor', '진단 명령'), gp('모든 항목이 통과하면 준비 끝입니다.')] }
       ]));
     }
@@ -680,7 +699,7 @@
       notice('이 토큰은 지금 한 번만 표시됩니다. 이 화면을 떠나면 다시 볼 수 없습니다.', 'warn'),
       h('h2', { class: 'sec', text: '새 토큰' }),
       ta,
-      h('div', { class: 'acts' }, [btn('복사', 'go lg', copy), btn('전체 선택', 'ghost', function () { ta.focus(); ta.select(); })]),
+      h('div', { class: 'acts' }, [btn('복사', 'go', copy), btn('전체 선택', 'ghost', function () { ta.focus(); ta.select(); })]),
       tip,
       h('h2', { class: 'sec', text: 'Claude Code 에 플러그인 설치하기' }),
       h('p', { text: '아래 순서대로 하세요. 이전 토큰과 기존 세션은 모두 무효가 되었습니다. 각 칸의 복사 버튼으로 값을 그대로 가져올 수 있습니다.' }),
@@ -1754,8 +1773,7 @@
         { t: '마켓플레이스 추가', k: codeBlock('/plugin marketplace add ' + market, '마켓플레이스 추가 명령') },
         { t: '플러그인 설치', k: codeBlock('/plugin install ' + plugin, '설치 명령') },
         { t: '설정 3가지 입력', k: [gp('설치하면 설정을 묻습니다. 아래 표대로 넣으세요. 복사 버튼으로 값을 그대로 가져올 수 있습니다.'), settings] },
-        { t: '새 세션 시작', k: gp('새 Claude Code 세션을 열면 필요한 바이너리를 자동으로 설치합니다(서버에서 받아 SHA-256 검증). 잠시 걸립니다.') },
-        { t: '1회 재시작', k: gp('자동 설치가 끝나면 Claude Code 를 한 번 종료하고 다시 시작하세요. 설치 직후 첫 재시작만 필요합니다.') },
+        { t: 'Claude Code 재시작', k: restartSteps() },
         { t: '연결 확인', k: [codeBlock('/baton:doctor', '진단 명령'), gp('모든 항목이 통과하면 준비 끝입니다. 실패하면 6장을 보세요.')] }
       ]),
       h('h3', { class: 'gh3', text: '필요 조건' }),
