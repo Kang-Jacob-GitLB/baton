@@ -527,13 +527,19 @@
   // 초대·재설정 링크의 코드로 초대받은 아이디를 미리 채운다(코드는 소모되지 않는다). 성공하면 아이디 칸을 읽기 전용으로 두고
   // 다음 칸으로 포커스를 옮긴다. 코드가 무효면 바로 알려 준다. 조회 자체가 실패하면 아이디를 직접 입력하게 둔다.
   function prefillId(code, kind, f, next, box) {
+    // 초대받은 아이디는 바꿀 수 없다: 조회가 끝날 때까지 칸을 잠그고, 채운 뒤에도 잠근 채(포커스·탭 이동 불가) 비밀번호 칸으로 넘긴다.
+    // 조회 자체가 실패(네트워크 등)했을 때만 풀어서 직접 입력하게 한다.
+    f.input.disabled = true;
+    f.input.tabIndex = -1;
+    function unlock() { f.input.disabled = false; f.input.tabIndex = 0; f.input.focus(); }
     api('POST', '/invite/peek', { code: code }, { nocsrf: true, noauth: true }).then(function (d) {
-      if (!d || d.kind !== kind || !d.person) return;
+      if (!d || d.kind !== kind || !d.person) { unlock(); return; }
       f.input.value = d.person;
-      f.input.readOnly = true;
+      f.input.classList.add('locked');
       next.focus();
     }, function (e) {
-      if (e.code === 'invite_invalid') { clear(box); add(box, notice(errText(e), 'err')); }
+      if (e.code === 'invite_invalid') { clear(box); add(box, notice(errText(e), 'err')); return; }
+      unlock();
     });
   }
 
@@ -724,7 +730,6 @@
       guideRow('가입부터 플러그인 설치까지: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); issue(); } } }, [f1.nodes, f2.nodes, f3.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
-    f1.input.focus();
     prefillId(code, 'join', f1, f2.input, box);
     function issue() {
       clear(box);
@@ -774,7 +779,6 @@
       guideRow('토큰 위치·문제 해결: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [f1.nodes, f2.nodes, f3.nodes, f4.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
-    f1.input.focus();
     prefillId(code, 'reset', f1, f2.input, box);
     function submit() {
       clear(box);

@@ -574,3 +574,6 @@ input.secret { -webkit-text-security: disc; text-security: disc; }
 .tp .tpl code { font-weight: 700; }
 .tp .gh2 { color: var(--mute); font-size: 12.5px; }
 .tp .gsteps { margin: 12px 0 4px; }
+
+/* 초대 링크로 채운 아이디: 수정·포커스 불가. 흐리게 하지 않고 값은 또렷이 보이게 */
+input.locked:disabled { opacity: 1; color: var(--ink); background: var(--soft); cursor: default; -webkit-text-fill-color: var(--ink); }
