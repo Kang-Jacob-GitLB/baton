@@ -526,7 +526,7 @@
   function idVal(f) { return f.input.value.trim().toLowerCase(); }
   // 초대·재설정 링크의 코드로 초대받은 아이디를 미리 채운다(코드는 소모되지 않는다). 성공하면 아이디 칸을 읽기 전용으로 두고
   // 다음 칸으로 포커스를 옮긴다. 코드가 무효면 바로 알려 준다. 조회 자체가 실패하면 아이디를 직접 입력하게 둔다.
-  function prefillId(code, kind, f, next, box) {
+  function prefillId(code, kind, f, next) {
     // 초대받은 아이디는 바꿀 수 없다: 조회가 끝날 때까지 칸을 잠그고, 채운 뒤에도 잠근 채(포커스·탭 이동 불가) 비밀번호 칸으로 넘긴다.
     // 조회 자체가 실패(네트워크 등)했을 때만 풀어서 직접 입력하게 한다.
     f.input.disabled = true;
@@ -538,7 +538,7 @@
       f.input.classList.add('locked');
       next.focus();
     }, function (e) {
-      if (e.code === 'invite_invalid') { clear(box); add(box, notice(errText(e), 'err')); return; }
+      if (e.code === 'invite_invalid') { if (f.input.isConnected) invalidLink(kind); return; }
       unlock();
     });
   }
@@ -719,6 +719,18 @@
     history.replaceState(null, '', location.pathname); // fragment 즉시 제거
     return code;
   }
+  // 쓸 수 없는 초대·재설정 링크: 폼 대신 이유와 다음 할 일(로그인 또는 새 링크 요청)을 보여 준다.
+  // 서버는 사용됨·만료·폐기를 구분해 알려 주지 않으므로(코드 추측 방지) 세 경우를 함께 안내한다.
+  function invalidLink(kind) {
+    var join = kind === 'join';
+    mount(authCard([
+      h('h1', { text: join ? '초대 받기' : '비밀번호 재설정' }),
+      notice(join ? '이 초대 링크는 쓸 수 없습니다. 이미 사용했거나 만료·폐기된 링크입니다.' : '이 재설정 링크는 쓸 수 없습니다. 이미 사용했거나 만료·폐기된 링크입니다.', 'err'),
+      h('p', { text: join ? '이 링크로 이미 가입했다면 아이디와 비밀번호로 로그인하세요. 가입하지 않았다면 관리자에게 새 초대 링크를 요청하세요.'
+        : '이미 비밀번호를 바꿨다면 새 비밀번호로 로그인하세요. 아니라면 관리자에게 새 재설정 링크를 요청하세요.' }),
+      h('div', { class: 'acts' }, btn('로그인', 'go lg block', function () { location.assign(CONSOLE_ROOT); }))
+    ]));
+  }
   function noCode(title) {
     mount(authCard([
       h('h1', { text: title }),
@@ -749,7 +761,7 @@
       guideRow('가입부터 플러그인 설치까지: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); issue(); } } }, [f1.nodes, f2.nodes, f3.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
-    prefillId(code, 'join', f1, f2.input, box);
+    prefillId(code, 'join', f1, f2.input);
     function issue() {
       clear(box);
       var id = idVal(f1), pw = f2.input.value;
@@ -767,15 +779,7 @@
         ], true));
         S.cleanup = tp.cleanup; // mount 가 이전 화면의 cleanup 을 먼저 돌린 뒤에 등록한다
       }, function (e) {
-        if (e.code === 'invite_invalid') {
-          code = '';
-          mount(authCard([
-            h('h1', { text: '초대 받기' }),
-            notice(errText(e), 'err'),
-            h('p', { class: 'hint', text: '코드는 한 번만 사용할 수 있습니다. 필요하면 관리자에게 재발급을 요청하세요.' })
-          ]));
-          return;
-        }
+        if (e.code === 'invite_invalid') { code = ''; invalidLink('join'); return; }
         go1.disabled = false; add(box, notice(errText(e), 'err'));
       });
     }
@@ -798,7 +802,7 @@
       guideRow('토큰 위치·문제 해결: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [f1.nodes, f2.nodes, f3.nodes, f4.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
-    prefillId(code, 'reset', f1, f2.input, box);
+    prefillId(code, 'reset', f1, f2.input);
     function submit() {
       clear(box);
       var id = idVal(f1), tk0 = f2.input.value.trim(), pw = f3.input.value;
@@ -815,12 +819,7 @@
           h('div', { class: 'acts' }, btn('콘솔 열기', 'go lg block', function () { location.assign(CONSOLE_ROOT); }))
         ]));
       }, function (e) {
-        if (e.code === 'invite_invalid') {
-          code = '';
-          mount(authCard([h('h1', { text: '비밀번호 재설정' }), notice(errText(e), 'err'),
-            h('p', { class: 'hint', text: '링크가 만료되었거나 이미 사용되었습니다. 관리자에게 새 링크를 요청하세요.' })]));
-          return;
-        }
+        if (e.code === 'invite_invalid') { code = ''; invalidLink('reset'); return; }
         go1.disabled = false; add(box, notice(errText(e), 'err'));
       });
     }
