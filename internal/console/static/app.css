@@ -567,3 +567,10 @@ input.secret { -webkit-text-security: disc; text-security: disc; }
 @supports not (-webkit-text-security: disc) {
   input.secret:not(:focus) { color: transparent; text-shadow: 0 0 7px var(--ink); }
 }
+
+/* 토큰 화면의 설치 안내 */
+.tp .tpset { margin: 12px 0; }
+.tp .tpl { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13.5px; }
+.tp .tpl code { font-weight: 700; }
+.tp .gh2 { color: var(--mute); font-size: 12.5px; }
+.tp .gsteps { margin: 12px 0 4px; }

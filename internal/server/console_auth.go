@@ -68,6 +68,7 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	api("POST /console/api/login", s.handleConsoleLogin)
 	api("POST /console/api/login/setup", s.handleConsoleSetup)
 	api("POST /console/api/invite/redeem", s.handleConsoleRedeem)
+	api("POST /console/api/invite/peek", s.handleConsoleInvitePeek)
 	api("POST /console/api/invite/reset", s.handleConsoleReset)
 	api("GET /console/api/me", s.consoleAuth(s.handleConsoleMe, true))
 	api("POST /console/api/logout", s.consoleAuth(s.handleConsoleLogout, false))

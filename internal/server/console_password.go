@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"baton/internal/store"
 )
@@ -374,6 +375,83 @@ func inviteCheck(tx *store.Tx, code, kind, id string) (reason string, err error)
 	return "", nil
 }
 
+// inviteFailDetail 은 invite.redeem_fail 감사 detail 이다. 모바일에서 붙여넣기·메신저 변형으로 코드가 깨져 "유효하지 않음"이 되는
+// 경우를 가려내도록 받은 문자열의 모양만 남긴다: code_len(룬 수), code_head(앞 8자, 허용 밖 문자는 '?'),
+// bad_chars(허용 문자 [A-Za-z0-9_-] 밖 문자 수, 있을 때만), has_ws(공백·줄바꿈 포함). 코드 전체는 절대 남기지 않는다.
+// 1분 묶음 키는 그대로라 단서는 묶음의 첫 행에만 남는다.
+func inviteFailDetail(reason, kind, raw string) map[string]any {
+	head, bad, ws := make([]rune, 0, 8), 0, false
+	n := 0
+	for _, r := range raw {
+		n++
+		ok := r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		if !ok {
+			bad++
+			if unicode.IsSpace(r) {
+				ws = true
+			}
+		}
+		if len(head) < 8 && !unicode.IsSpace(r) {
+			if !ok {
+				r = '?'
+			}
+			head = append(head, r)
+		}
+	}
+	d := map[string]any{"reason": reason, "kind": kind, "code_len": n, "code_head": string(head), "has_ws": ws}
+	if bad > 0 {
+		d["bad_chars"] = bad
+	}
+	return d
+}
+
+// handleConsoleInvitePeek 은 POST /console/api/invite/peek {code} 다. 코드를 소모하지 않고 초대받은 아이디와 종류를 돌려준다
+// (초대 화면이 아이디 칸을 미리 채운다). 코드를 아는 사람만 아이디를 알 수 있고, 실패한 시도는 redeem 과 같은 IP 한도에 센다.
+func (s *Server) handleConsoleInvitePeek(w http.ResponseWriter, r *http.Request) {
+	if !checkPost(w, r) {
+		return
+	}
+	ip := clientIP(r)
+	rlKey, now := ipKey(ip), s.db.Now()
+	if s.consoleRL.redeemIP.add(rlKey, now) > redeemFailLimit {
+		_ = s.db.Update(func(tx *store.Tx) error {
+			return s.auditReject(tx, "anonymous", "invite.rate_limited", "", ip, nil)
+		})
+		writeErr(w, errf(http.StatusTooManyRequests, "rate_limited", "초대 코드 시도가 너무 많다. 잠시 뒤 다시 시도하라"))
+		return
+	}
+	release := func() { s.consoleRL.redeemIP.sub(rlKey, now) }
+	var req struct {
+		Code string `json:"code"`
+	}
+	if !decodeMax(w, r, &req, maxConsoleBody) {
+		release()
+		return
+	}
+	code := strings.TrimSpace(req.Code)
+	if code == "" {
+		release()
+		writeErr(w, errf(http.StatusBadRequest, "invalid_request", "code 가 필요하다"))
+		return
+	}
+	var person, kind, reason string
+	if err := s.db.View(func(tx *store.Tx) (err error) {
+		person, kind, reason, err = tx.InviteState(code)
+		return err
+	}); err != nil {
+		release()
+		internalErr(w, s.cfg.Logger, err)
+		return
+	}
+	if reason != "" {
+		_ = s.rejectAudit("invite.peek_fail", "", ip, inviteFailDetail(reason, kind, req.Code))
+		writeErr(w, inviteReasonErr(reason))
+		return
+	}
+	release()
+	writeJSON(w, http.StatusOK, map[string]any{"person": person, "kind": kind})
+}
+
 // handleConsoleRedeem 은 POST /console/api/invite/redeem {code, id, password} 다(가입 초대).
 func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 	if !checkPost(w, r) {
@@ -406,7 +484,7 @@ func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(reason string) {
-		_ = s.rejectAudit("invite.redeem_fail", "", ip, map[string]any{"reason": reason, "kind": store.InviteJoin})
+		_ = s.rejectAudit("invite.redeem_fail", "", ip, inviteFailDetail(reason, store.InviteJoin, req.Code))
 		writeErr(w, inviteReasonErr(reason))
 	}
 	var reason string
@@ -462,7 +540,7 @@ func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 		}
 		if rsn != "" {
 			txReason = rsn
-			return s.auditReject(tx, "anonymous", "invite.redeem_fail", "", ip, map[string]any{"reason": rsn, "kind": store.InviteJoin})
+			return s.auditReject(tx, "anonymous", "invite.redeem_fail", "", ip, inviteFailDetail(rsn, store.InviteJoin, req.Code))
 		}
 		person, rsn, ok, err := tx.RedeemInvite(code, store.InviteJoin, ip)
 		if err != nil {
@@ -470,7 +548,7 @@ func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 		}
 		if !ok {
 			txReason = rsn
-			return s.auditReject(tx, "anonymous", "invite.redeem_fail", "", ip, map[string]any{"reason": rsn, "kind": store.InviteJoin})
+			return s.auditReject(tx, "anonymous", "invite.redeem_fail", "", ip, inviteFailDetail(rsn, store.InviteJoin, req.Code))
 		}
 		var revoked, ended int
 		if resp, revoked, ended, err = s.issueFresh(w, tx, person, ip); err != nil {
@@ -566,7 +644,7 @@ func (s *Server) handleConsoleReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if aerr != nil {
-		_ = s.rejectAudit("invite.redeem_fail", "", ip, map[string]any{"reason": reason, "kind": store.InviteReset})
+		_ = s.rejectAudit("invite.redeem_fail", "", ip, inviteFailDetail(reason, store.InviteReset, req.Code))
 		writeErr(w, aerr)
 		return
 	}
@@ -592,7 +670,7 @@ func (s *Server) handleConsoleReset(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if aerr, rsn, err = check(tx); err != nil || aerr != nil {
 			if err == nil {
-				err = s.auditReject(tx, "anonymous", "invite.redeem_fail", "", ip, map[string]any{"reason": rsn, "kind": store.InviteReset})
+				err = s.auditReject(tx, "anonymous", "invite.redeem_fail", "", ip, inviteFailDetail(rsn, store.InviteReset, req.Code))
 			}
 			return err
 		}

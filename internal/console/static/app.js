@@ -509,11 +509,39 @@
     return { input: input, nodes: [h('label', { for: id, text: label }), input] };
   }
 
+  // 아이디 칸: 모바일 키보드의 자동 대문자·자동 고침을 끄고, 입력하는 대로 소문자·앞뒤 공백 제거로 맞춘다.
+  var ID_ATTRS = { autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false', inputmode: 'text', enterkeyhint: 'next' };
+  function idField(id, label, extra) {
+    var o = {};
+    Object.keys(ID_ATTRS).forEach(function (k) { o[k] = ID_ATTRS[k]; });
+    if (extra) Object.keys(extra).forEach(function (k) { o[k] = extra[k]; });
+    var f = field(id, label, 'text', 'username', o);
+    f.input.addEventListener('input', function (ev) {
+      if (ev.isComposing) return;
+      var v = f.input.value, n = v.trim().toLowerCase();
+      if (v !== n) f.input.value = n;
+    });
+    return f;
+  }
+  function idVal(f) { return f.input.value.trim().toLowerCase(); }
+  // 초대·재설정 링크의 코드로 초대받은 아이디를 미리 채운다(코드는 소모되지 않는다). 성공하면 아이디 칸을 읽기 전용으로 두고
+  // 다음 칸으로 포커스를 옮긴다. 코드가 무효면 바로 알려 준다. 조회 자체가 실패하면 아이디를 직접 입력하게 둔다.
+  function prefillId(code, kind, f, next, box) {
+    api('POST', '/invite/peek', { code: code }, { nocsrf: true, noauth: true }).then(function (d) {
+      if (!d || d.kind !== kind || !d.person) return;
+      f.input.value = d.person;
+      f.input.readOnly = true;
+      next.focus();
+    }, function (e) {
+      if (e.code === 'invite_invalid') { clear(box); add(box, notice(errText(e), 'err')); }
+    });
+  }
+
   // ---- (1) 로그인 ---------------------------------------------------------
   function showLogin(msg, info) {
     S.seq++;
     renderTop();
-    var f1 = field('uid', '아이디', 'text', 'username', { required: true, maxlength: 40 });
+    var f1 = idField('uid', '아이디', { required: true, maxlength: 40 });
     var f2 = field('pw', '비밀번호', 'password', 'current-password', { required: true, class: 'big' });
     var err = h('div');
     var go1 = btn('로그인', 'go lg block', submit, { type: 'submit' });
@@ -522,7 +550,7 @@
     ]);
     function done(d) { setSession(d); startApp(); }
     function submit() {
-      var id = f1.input.value.trim(), pw = f2.input.value;
+      var id = idVal(f1), pw = f2.input.value;
       if (!id || !pw) return;
       go1.disabled = true; clear(err);
       api('POST', '/login', { id: id, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
@@ -530,7 +558,7 @@
       }, function (e) { go1.disabled = false; add(err, notice(errText(e), 'err')); });
     }
     // 처음 설정: 이미 플러그인 토큰이 있는 사람이 비밀번호를 처음 만든다.
-    var s1 = field('sid', '아이디', 'text', 'username', { maxlength: 40 });
+    var s1 = idField('sid', '아이디', { maxlength: 40 });
     var s2 = field('stok', '플러그인 토큰 (설정의 token 값)', 'text', 'off', SECRET);
     var s3 = field('spw', '새 비밀번호 (10자 이상)', 'password', 'new-password');
     var s4 = field('spw2', '새 비밀번호 확인', 'password', 'new-password');
@@ -538,7 +566,7 @@
     var sgo = btn('비밀번호 만들고 로그인', 'go block', ssubmit, { type: 'submit' });
     function ssubmit() {
       clear(serr);
-      var id = s1.input.value.trim(), tk0 = s2.input.value.trim(), pw = s3.input.value;
+      var id = idVal(s1), tk0 = s2.input.value.trim(), pw = s3.input.value;
       if (!id || !tk0) { add(serr, notice('아이디와 토큰을 입력하세요.', 'err')); return; }
       var pr = pwProblem(id, pw, s4.input.value);
       if (pr) { add(serr, notice(pr, 'err')); return; }
@@ -571,12 +599,12 @@
   function showAdminLogin(msg) {
     S.seq++;
     renderTop('admin', null);
-    var f1 = field('aid', '관리자 아이디', 'text', 'username', { required: true, maxlength: 40 });
+    var f1 = idField('aid', '관리자 아이디', { required: true, maxlength: 40 });
     var f2 = field('apw', '관리자 비밀번호', 'password', 'current-password', { required: true, class: 'big' });
     var err = h('div');
     var go1 = btn('관리 시작', 'go lg block', submit, { type: 'submit' });
     function submit() {
-      var id = f1.input.value.trim(), pw = f2.input.value;
+      var id = idVal(f1), pw = f2.input.value;
       if (!id || !pw) return;
       go1.disabled = true; clear(err);
       api('POST', '/admin/login', { id: id, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
@@ -610,7 +638,37 @@
         function () { ta.focus(); ta.select(); add(tip, notice('자동 복사에 실패했습니다. 선택된 토큰을 직접 복사하세요(Ctrl+C / 길게 눌러 복사).', 'warn')); });
     }
     var cleanup = function () { ta.value = ''; d.token = ''; clear(ta); };
-    var ca = d.ca_sha256 || '';
+    var inst = h('div', null, h('p', { class: 'hint', text: '설치 값을 불러오는 중…' }));
+    function setRow(label, hint, body) {
+      return h('div', { class: 'tpset' }, [h('div', { class: 'tpl' }, [h('code', { text: label }), h('span', { class: 'gh2', text: hint })]), body]);
+    }
+    function fillInst(info) {
+      var server = info.server_url || location.origin;
+      var ca = info.ca_sha256 || d.ca_sha256 || '';
+      var market = info.marketplace || MARKET_REPO, plugin = info.plugin || PLUGIN_REF;
+      var tokCopy = copyBtn(function () { return d.token || ''; }, null, 'token');
+      tokCopy.addEventListener('click', function () { if (d.token) copied(); });
+      var caBody = ca ? [codeBlock(ca, 'ca_sha256'), h('div', { class: 'fpbox' }, [
+        h('strong', { text: '서버 인증서(CA) 지문 SHA-256 (4자리씩 끊어 본 모양)' }),
+        fpNode(ca),
+        h('p', { text: 'DM 으로 받은 값과 다르면 중단하고 관리자에게 알리세요. 이 토큰을 사용하지 마세요.' })
+      ])] : [notice('이 서버는 CA 지문을 내지 않습니다. 관리자에게 값을 문의하세요.', 'warn')];
+      clear(inst);
+      add(inst, gsteps([
+        { t: '마켓플레이스 추가', k: [gp('Claude Code 입력창에 입력합니다.'), codeBlock('/plugin marketplace add ' + market, '마켓플레이스 추가 명령')] },
+        { t: '플러그인 설치', k: codeBlock('/plugin install ' + plugin, '설치 명령') },
+        { t: '설정 3가지 입력', k: [gp('설치하면 설정을 묻습니다. 세 값을 넣으세요.'),
+          setRow('server_url', '서버 주소', codeBlock(server, 'server_url')),
+          setRow('token', '위 새 토큰 칸의 값', h('div', { class: 'gcb' }, [h('pre', { class: 'gcode', text: '(위 "새 토큰" 칸의 값)' }), tokCopy])),
+          setRow('ca_sha256', ca ? '64자 hex 전체' : '', caBody)] },
+        { t: 'Claude Code 재시작', k: gp('Claude Code 를 다시 시작(새 세션)하면 필요한 파일을 자동으로 설치합니다. 안내가 나오면 끝난 뒤 한 번 더 재시작하세요.') },
+        { t: '연결 확인', k: [codeBlock('/baton:doctor', '진단 명령'), gp('모든 항목이 통과하면 준비 끝입니다.')] }
+      ]));
+    }
+    fetch('/console/api/info', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error('info');
+      return r.json();
+    }).then(fillInst, function () { fillInst({}); });
     var node = h('div', { class: 'tp' }, [
       st.node,
       notice('이 토큰은 지금 한 번만 표시됩니다. 이 화면을 떠나면 다시 볼 수 없습니다.', 'warn'),
@@ -618,17 +676,9 @@
       ta,
       h('div', { class: 'acts' }, [btn('복사', 'go lg', copy), btn('전체 선택', 'ghost', function () { ta.focus(); ta.select(); })]),
       tip,
-      h('h2', { class: 'sec', text: '사용 방법' }),
-      h('p', { text: '플러그인의 token 설정에 이 값을 붙여 넣고 Claude Code 를 재시작하세요. 이전 토큰과 기존 세션은 모두 무효가 되었습니다.' }),
-      h('dl', { class: 'cfg' }, [
-        h('dt', { text: 'server_url' }), h('dd', { class: 'mono', text: location.origin }),
-        h('dt', { text: 'token' }), h('dd', { text: '위에서 복사한 값' })
-      ]),
-      ca ? h('div', { class: 'fpbox' }, [
-        h('strong', { text: '서버 인증서(CA) 지문 SHA-256' }),
-        fpNode(ca),
-        h('p', { text: 'DM 으로 받은 값과 다르면 중단하고 관리자에게 알리세요. 이 토큰을 사용하지 마세요.' })
-      ]) : null,
+      h('h2', { class: 'sec', text: 'Claude Code 에 플러그인 설치하기' }),
+      h('p', { text: '아래 순서대로 하세요. 이전 토큰과 기존 세션은 모두 무효가 되었습니다. 각 칸의 복사 버튼으로 값을 그대로 가져올 수 있습니다.' }),
+      inst,
       h('div', { class: 'adm-link' }, [svg('book'), h('a', { class: 'glink', href: GUIDE_URL, target: '_blank', rel: 'noopener', text: '플러그인 설치부터 사용까지: 사용 안내 (새 탭)' })]),
       h('div', { class: 'acts end' }, btn(afterLabel, 'ghost', afterFn))
     ]);
@@ -661,7 +711,7 @@
     var code = readCode();
     if (!code) { noCode('초대 받기'); return; }
     var st = stepper(['아이디·비밀번호', '토큰 복사', '플러그인 설정'], 1);
-    var f1 = field('iid', '아이디 (초대받은 id)', 'text', 'username', { maxlength: 40 });
+    var f1 = idField('iid', '아이디', { maxlength: 40 });
     var f2 = field('ipw', '새 비밀번호 (10자 이상)', 'password', 'new-password');
     var f3 = field('ipw2', '새 비밀번호 확인', 'password', 'new-password');
     var box = h('div');
@@ -669,15 +719,16 @@
     mount(authCard([
       h('h1', { text: '초대 받기' }),
       st.node,
-      h('p', { text: '아이디와 비밀번호를 정하면 가입이 끝나고, 플러그인에 넣을 토큰이 한 번 표시됩니다.' }),
+      h('p', { text: '비밀번호를 정하면 가입이 끝나고, 플러그인에 넣을 토큰이 한 번 표시됩니다.' }),
       notice('가입하면 내 기존 토큰이 모두 폐기되고, 내 모든 PC 의 Claude 세션이 종료됩니다.', 'warn'),
       guideRow('가입부터 플러그인 설치까지: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); issue(); } } }, [f1.nodes, f2.nodes, f3.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
     f1.input.focus();
+    prefillId(code, 'join', f1, f2.input, box);
     function issue() {
       clear(box);
-      var id = f1.input.value.trim(), pw = f2.input.value;
+      var id = idVal(f1), pw = f2.input.value;
       if (!id) { add(box, notice('아이디를 입력하세요.', 'err')); return; }
       var pr = pwProblem(id, pw, f3.input.value);
       if (pr) { add(box, notice(pr, 'err')); return; }
@@ -711,7 +762,7 @@
     renderTop();
     var code = readCode();
     if (!code) { noCode('비밀번호 재설정'); return; }
-    var f1 = field('rid', '아이디', 'text', 'username', { maxlength: 40 });
+    var f1 = idField('rid', '아이디', { maxlength: 40 });
     var f2 = field('rtok', '플러그인 토큰 (설정의 token 값)', 'text', 'off', SECRET);
     var f3 = field('rpw', '새 비밀번호 (10자 이상)', 'password', 'new-password');
     var f4 = field('rpw2', '새 비밀번호 확인', 'password', 'new-password');
@@ -724,9 +775,10 @@
       h('form', { on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [f1.nodes, f2.nodes, f3.nodes, f4.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
     f1.input.focus();
+    prefillId(code, 'reset', f1, f2.input, box);
     function submit() {
       clear(box);
-      var id = f1.input.value.trim(), tk0 = f2.input.value.trim(), pw = f3.input.value;
+      var id = idVal(f1), tk0 = f2.input.value.trim(), pw = f3.input.value;
       if (!id || !tk0) { add(box, notice('아이디와 토큰을 입력하세요.', 'err')); return; }
       var pr = pwProblem(id, pw, f4.input.value);
       if (pr) { add(box, notice(pr, 'err')); return; }
