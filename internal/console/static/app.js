@@ -651,6 +651,11 @@
       h('div', { class: 'acts' }, h('a', { class: 'btnlike', href: CONSOLE_ROOT, text: '콘솔로 이동' }))
     ]));
   }
+  // 초대·재설정 화면의 안내 링크. 링크의 코드는 주소에서 이미 지웠으므로 같은 탭으로 이동하면 다시 열 수 없다 → 항상 새 탭.
+  function guideRow(label) {
+    return h('div', { class: 'adm-link' }, [svg('book'), h('a', { class: 'glink', href: GUIDE_URL, target: '_blank', rel: 'noopener', text: label })]);
+  }
+
   function showInvite() {
     renderTop();
     var code = readCode();
@@ -666,6 +671,7 @@
       st.node,
       h('p', { text: '아이디와 비밀번호를 정하면 가입이 끝나고, 플러그인에 넣을 토큰이 한 번 표시됩니다.' }),
       notice('가입하면 내 기존 토큰이 모두 폐기되고, 내 모든 PC 의 Claude 세션이 종료됩니다.', 'warn'),
+      guideRow('가입부터 플러그인 설치까지: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); issue(); } } }, [f1.nodes, f2.nodes, f3.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
     f1.input.focus();
@@ -714,6 +720,7 @@
     mount(authCard([
       h('h1', { text: '비밀번호 재설정' }),
       h('p', { text: '관리자가 보낸 재설정 링크입니다. 본인 확인을 위해 플러그인 설정의 token 값이 필요합니다. 토큰은 그대로 유지됩니다.' }),
+      guideRow('토큰 위치·문제 해결: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [f1.nodes, f2.nodes, f3.nodes, f4.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
     f1.input.focus();
