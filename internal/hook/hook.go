@@ -25,6 +25,7 @@ type Input struct {
 	SessionID      string          `json:"session_id"`
 	CWD            string          `json:"cwd"`
 	Source         string          `json:"source"`
+	Reason         string          `json:"reason"`
 	TranscriptPath string          `json:"transcript_path"`
 	HookEventName  string          `json:"hook_event_name"`
 	PermissionMode string          `json:"permission_mode"`

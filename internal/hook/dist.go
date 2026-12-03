@@ -28,7 +28,7 @@ var (
 const claimStale = time.Minute
 
 const (
-	msgJustInstalled = "baton 설치 완료. 메일 도구는 세션을 다시 시작한 뒤 쓸 수 있다."
+	msgJustInstalled = "baton 설치 완료. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있다. 메일을 받으려면 그 세션에서 /baton:join 으로 등록하라."
 	msgCABadFormat   = "baton: ca_sha256 형식 오류 — /plugin 에서 다시 입력"
 	msgCAMismatch    = "baton: CA 지문 불일치 → 서버가 준 ca.pem 이 설정한 ca_sha256 과 다르다. 중간자 가능성이 있어 등록하지 않는다. 관리자에게 확인하라."
 )

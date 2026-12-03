@@ -214,7 +214,7 @@
 | `baton admin …` | 빌드서버 셸(관리자) | 토큰 발급·회수·회전, 사람 등록, DLQ와 감사 로그 조회. 네트워크 관리 API는 두지 않는다. DB를 직접 연다 [설계 판단]. |
 | `baton serve`의 `/console` | 빌드서버, serve와 같은 포트·프로세스 | 사람용 웹 콘솔. 팀 전달 현황 조회, 내 메일 본문 읽기, 직접 답장(5.13절) [설계 판단] |
 | `baton bridge` | 클라이언트, 세션마다 Claude Code가 띄우는 stdio MCP 자식 | 도구 `whoami`, `inbox`, `get`, `send`, `reply`, `ack`, `thread`, `directory`, `status`. channels 모드에서만 채널 알림을 push한다. |
-| `baton hook <event>` | 클라이언트, 훅 실행마다 단발 | session-start(등록), prompt(서버에 사람 입력 하트비트 보고·다이제스트·로컬 mailturn 캐시 해제), wait(asyncRewake 대기), pretool(메일 턴 가드), session-end |
+| `baton hook <event>` | 클라이언트, 훅 실행마다 단발 | session-start(CA 확인·join 한 대화의 재등록·seen 기록), prompt(서버에 사람 입력 하트비트 보고·다이제스트·로컬 mailturn 캐시 해제), wait(asyncRewake 대기), pretool(메일 턴 가드), session-end |
 | 플러그인 `baton`(OS 공통 1개, 5.10절) | 클라이언트 `~/.claude/plugins/…` | `.mcp.json`, `hooks/hooks.json`, `skills/`, `libexec/` 런처(POSIX sh 런처, Windows Go 런처 exe, 설치 스크립트), `dist.sha256`(본 바이너리 기대 SHA), `userConfig`(server_url, token[sensitive, required], ca_sha256[required], wake_mode). 본 바이너리는 저장소에 없고 빌드서버에서 받는다(5.12절). `ca.pem`도 저장소에 없다(4절) |
 
 - 런처는 플러그인 `bin/`이 아니라 `libexec/`에 둔다. 런처가 내려받은 본 바이너리는 `${CLAUDE_PLUGIN_DATA}/bin/v/<sha256>/`에 두며(DIST.md 5.1절), 플러그인의 `bin/`이 아니므로 문서상 PATH에 오르는 위치에 해당하지 않는다(DATA 쪽 `bin/`의 PATH 비포함은 따로 실측하지 않았다). `bin/`에 두면 PATH에 올라간다(확인됨, 문서) [문서: https://code.claude.com/docs/en/plugins/components Executables]. 그러면 AI가 MCP 권한 게이트를 우회해 CLI로 직접 보낼 여지가 생긴다 [설계 판단].
@@ -225,12 +225,13 @@
 훅은 stdin으로 `session_id`, `cwd`, `transcript_path`를 받는다 [문서: https://code.claude.com/docs/en/hooks SessionStart]. stdio MCP 서버는 경로 변수 3개(`CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`, `CLAUDE_PROJECT_DIR`)만 받는다 [문서: https://code.claude.com/docs/en/plugins-reference Environment variables]. `CLAUDE_PID`는 2.1.333 바이너리 문자열에는 있지만 문서에는 없다 [자체확인 2026-12-01 바이너리 문자열].
 
 - **1차 경로(문서화된 수단만 사용, 권고).** 다음 순서로 결합한다.
-  1. SessionStart 동기 훅이 서버에 등록하고 세션 이름과 `session_key`(세션별 128비트 비밀)를 받는다.
+  1. (원안, 7번에서 수동 등록으로 대체) SessionStart 동기 훅이 서버에 등록하고 세션 이름과 `session_key`(세션별 128비트 비밀)를 받는다. 지금은 `join` 도구와 join 한 대화의 재등록이 이 일을 한다.
   2. 받은 값을 `${CLAUDE_PLUGIN_DATA}/sessions/<session_id>.json`(0600)에 쓴다.
   3. `additionalContext`로 "baton: 이 세션 이름 `alice.mbp.api#1`, session_ref `<session_id>`"를 주입한다 [문서: hooks SessionStart 출력 additionalContext].
   4. 브리지 도구는 `session_ref`를 인자로 받는다(swarmail의 `inbox --session` 방식 [swarmail:src/wake.ts:44]).
   5. **서버는 session_ref가 토큰 소유자의 세션인지 검증한다.** 모델이 엉뚱한 ref를 넘기면 그 ref의 세션 상태(session_key)로 요청이 처리되므로, 피해는 같은 사람의 다른 세션으로 한정되지만 메일 턴 판정(6.4절)이 다른 세션 기준으로 바뀌어 hop 카운터를 우회할 수 있다. 그래서 PreToolUse 가드가 `send`/`reply`의 session_ref가 훅 입력의 현재 session_id와 다르면 deny한다(6.2절). 인젝션 본문이 ref 바꿔치기를 유도할 수 있다는 점이 이유다. hooks-guide는 deny가 bypassPermissions에서도 적용된다고 적었다(U10: 문서로 해소, M0 #11은 스모크 확인).
-  6. compact나 /clear 때는 SessionStart가 다시 실행돼 다시 주입한다.
+  6. compact나 /clear 때는 SessionStart가 다시 실행된다. join 한 대화만 이때 다시 등록하고 다시 주입한다(`/clear`는 session_id 가 바뀌므로 SessionEnd 의 인계 기록으로 옛 join 을 잇는다).
+  7. **수동 등록(2026-12-03 결정):** 위 1~3의 자동 등록은 하지 않는다. 사용자가 대화마다 `/baton:join`(MCP `join` 도구, session_ref=`${CLAUDE_SESSION_ID}`)으로 등록하고, join한 대화만 재개·compact·/restart·/clear 때 다시 등록한다. 새 대화와 fork는 미등록이다. `/baton:leave`는 서버 종료와 기록 삭제다. 세부는 docs/API.md.
 - **2차 개선(M0 통과 시).** 브리지가 부모 PID와 훅의 `CLAUDE_PID` 조상으로 자기 세션을 자동 판별해 `session_ref` 인자를 선택으로 만든다. 판정 등급은 취약이다.
 
 ### 5.3 데이터 흐름
@@ -320,6 +321,8 @@
 1. 같은 Claude `session_id`(resume)면 원래 이름을 다시 받는다. **단 원래 이름이 다른 살아 있는 세션에 점유돼 있으면 새 최소 n을 받는다.** 예: A(`#1`)가 종료되고 B가 `#1`을 받은 뒤 A가 resume되면 A는 `#2`가 된다.
 2. 같은 프로세스에서 SessionStart source가 clear나 compact면 같은 이름(브리지 상태 파일로 이어받음)
 3. 그 밖에는 최소 빈 n
+
+위 규칙은 `/baton:join`으로 등록한 대화에만 적용된다(5.2절 7번). 미등록 대화는 이름이 없다.
 4. 종료된 `#1`의 미배달 메일은 **현재 그 이름의 보유자**가 이어받는다. 같은 사람·호스트·프로젝트이므로 "api 세션에 넘김"이라는 의도에 맞는다. 위 예에서 `#1` 앞으로 남은 미배달 메일은 B에게 가고, resume한 A(`#2`)에게 옮겨 가지 않는다.
 
 **세션 수명**
@@ -627,7 +630,7 @@ web 쪽에서 user.id를 string으로 받고 있는데 …
 | 0'. git | Xcode CLT는 **관리자 필요 가능(미확인)**. 대부분 이미 설치돼 있음 | Git for Windows "나만 설치" 모드(관리자 불필요, 합리적). baton의 훅·MCP는 exec form과 Go 런처 exe라 Git Bash가 없어도 동작하도록 설계했다(U-6. 단 Git Bash 없는 Windows 실측은 대기, DIST.md M0-5) | WSL 배포판 git | 패키지 git(대개 존재) |
 | 1. 마켓플레이스 추가 | 세션 안에서 `/plugin marketplace add <GitHub 저장소>` | 같음 | 같음(WSL 쪽) | 같음 |
 | 2. 설치·설정 | `/plugin install baton@<마켓플레이스 이름>` → 대화상자에서 `server_url`, `token`(masked), `ca_sha256` [문서: plugins/components "When the configuration dialog appears"] | 같음(5.10절, OS 공통) | 같음(WSL 쪽) | 같음 |
-| 3. 첫 세션과 재시작 | 첫 세션: 런처가 `ca.pem`(지문 대조)과 본 바이너리(SHA-256 검증)를 빌드서버에서 받아 설치하고 등록한다. MCP는 도구 0개의 스텁이라 메일 도구는 **재시작 1회 뒤** 생긴다(U-7). 재시작 후 세션 이름이 표시된다(DIST.md 4.3절). | 같음. 런처는 Go 런처 exe(`libexec/baton.exe`). PowerShell·Git Bash·`curl.exe` 불필요(DIST.md 10절) | 같음(WSL 안에서는 Linux 런처) | 같음 |
+| 3. 첫 세션과 재시작 | 첫 세션: 런처가 `ca.pem`(지문 대조)과 본 바이너리(SHA-256 검증)를 빌드서버에서 받아 설치한다. MCP는 도구 0개의 스텁이라 메일 도구는 **재시작(`/restart`) 1회 뒤** 생긴다(U-7). 메일을 받으려면 그 세션에서 `/baton:join` 으로 등록한다(DIST.md 4.3절). | 같음. 런처는 Go 런처 exe(`libexec/baton.exe`). PowerShell·Git Bash·`curl.exe` 불필요(DIST.md 10절) | 같음(WSL 안에서는 Linux 런처) | 같음 |
 | 4. 점검 | `/baton:doctor`: TLS 핀, 토큰, CA 지문, 본 바이너리 SHA, 세션 등록 | 같음 | 같음. 내부 DNS가 안 되면 `server_url`에 IP를 넣는다. | 같음 |
 | 실행 차단 위험 | Gatekeeper: 본 바이너리를 git이 아니라 sh 런처가 curl로 내려받으므로 "git clone 파일에는 quarantine이 없다"는 전제는 쓰지 못한다. curl 다운로드에는 quarantine 속성이 붙지 않고 Go 링커가 darwin/arm64를 ad-hoc 서명한다고 보지만 둘 다 합리적 가정이고 미실측이다(확인: M0 #14에서 받은 바이너리에 `xattr`로 속성 확인, DIST.md 9.2절) | SmartScreen·Defender, 조직의 AppLocker·WDAC가 사용자 프로필 exe를 막을 수 있다(미확인, M0). 대상은 서명 없는 Go 런처 exe(약 7.0MB, 플러그인 캐시 안)와 런처가 받은 본 바이너리다. 런처가 막히면 훅·MCP가 실패한다(DIST.md R4, M0-16 대기) | 없음 | 없음 |
 | sudo/관리자 | 1~4 불필요 | 1~4 불필요 | 1~4 불필요 | 1~4 불필요 |

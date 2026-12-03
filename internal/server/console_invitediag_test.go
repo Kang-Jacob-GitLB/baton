@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"baton/internal/store"
 )
@@ -94,5 +95,36 @@ func TestInvitePeek(t *testing.T) {
 	}
 	if c, _ := peek(code); c != http.StatusBadRequest {
 		t.Fatalf("사용된 코드 peek 상태 %d", c)
+	}
+}
+
+// 아이디별로 묶인 거부 감사의 묶음 행은 action 에 NUL·아이디가 섞이지 않고, 아이디는 target 으로 남는다.
+func TestRejectSuppressedSplitsID(t *testing.T) {
+	s, db := limitEnv(t)
+	for i := 0; i < 3; i++ {
+		db.Update(func(tx *store.Tx) error {
+			return s.auditReject(tx, "anonymous", "console.login_fail", "", "198.51.100.40", map[string]any{"id": "alice"})
+		})
+	}
+	later := time.Now().UTC().Add(2 * time.Minute) // 묶음 창(1분)이 지난 뒤에 쏟아낸다
+	db.Clock = func() time.Time { return later }
+	if err := s.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	db.View(func(tx *store.Tx) error {
+		rows, _ := tx.ListAudit(100)
+		for _, r := range rows {
+			if strings.Contains(r.Action, "\x00") {
+				t.Errorf("action 에 NUL: %q", r.Action)
+			}
+			if r.Action == "console.login_fail.suppressed" && r.Target == "alice" {
+				found = true
+			}
+		}
+		return nil
+	})
+	if !found {
+		t.Fatal("console.login_fail.suppressed(target=alice) 행 없음")
 	}
 }

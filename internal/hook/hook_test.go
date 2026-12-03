@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,7 +23,7 @@ const sid = "sess-1"
 
 func fakeCfg(t *testing.T, h http.HandlerFunc) client.Config {
 	t.Helper()
-	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "") // 개발 환경(Claude Code 안)의 값이 새어 들어오지 않게 한다.
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli") // 개발 환경의 값이 새어 들어오지 않게 고정한다(적격 세션). 부적격 시험은 직접 바꾼다.
 	ts := httptest.NewTLSServer(h)
 	t.Cleanup(ts.Close)
 	dir := t.TempDir()
@@ -32,6 +33,9 @@ func fakeCfg(t *testing.T, h http.HandlerFunc) client.Config {
 	}
 	cfg := client.Config{ServerURL: ts.URL, Token: "btk_x_tok", CAPath: ca, DataDir: filepath.Join(dir, "data"), WakeMode: "hook"}
 	if err := client.SaveState(cfg.DataDir, sid, client.SessionState{Name: "alice.mbp.api#1", SessionKey: "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetJoined(cfg.DataDir, sid); err != nil {
 		t.Fatal(err)
 	}
 	return cfg
@@ -232,6 +236,7 @@ func TestWaitIneligible(t *testing.T) {
 	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Error("서버 호출 금지") })
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "")
 	for name, in := range map[string]Input{
 		"transcript 밖":  {SessionID: sid, TranscriptPath: "/tmp/x.jsonl"},
 		"transcript 없음": {SessionID: sid},
@@ -291,7 +296,8 @@ func TestSessionStartAndEnd(t *testing.T) {
 			w.WriteHeader(204)
 		}
 	})
-	code, out, _ := runHook(t, "session-start", Input{SessionID: "new-1", CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	client.SetJoined(cfg.DataDir, "new-1")
+	code, out, _ := runHook(t, "session-start", Input{SessionID: "new-1", CWD: t.TempDir(), Source: "resume", TranscriptPath: eligibleEnv(t)}, cfg)
 	if code != 0 || !strings.Contains(out, "alice.mbp.proj#1") || !strings.Contains(out, "session_ref new-1") {
 		t.Fatalf("%d %q", code, out)
 	}
@@ -308,6 +314,7 @@ func TestSessionStartAndEnd(t *testing.T) {
 	}
 	// 서버 불통이면 조용히 exit 0.
 	cfg.ServerURL = "https://127.0.0.1:1"
+	client.SetJoined(cfg.DataDir, "new-2")
 	if code, out, _ := runHook(t, "session-start", Input{SessionID: "new-2", CWD: t.TempDir(), TranscriptPath: eligibleEnv(t)}, cfg); code != 0 || out != "" {
 		t.Fatal(code, out)
 	}
@@ -458,7 +465,8 @@ func TestSessionStartMarksIdle(t *testing.T) {
 	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"name":"j.h.p#1","session_key":"k","person":"j"}`))
 	})
-	runHook(t, "session-start", Input{SessionID: "s2", CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	client.SetJoined(cfg.DataDir, "s2")
+	runHook(t, "session-start", Input{SessionID: "s2", CWD: t.TempDir(), Source: "resume", TranscriptPath: eligibleEnv(t)}, cfg)
 	if _, err := os.Stat(idlePath(cfg, "s2")); err != nil {
 		t.Fatal("session-start 가 표식을 만들지 않았다")
 	}
@@ -528,6 +536,7 @@ func TestSessionStartCompactNoIdle(t *testing.T) {
 	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"name":"j.h.p#1","session_key":"k","person":"j"}`))
 	})
+	client.SetJoined(cfg.DataDir, "s3")
 	runHook(t, "session-start", Input{SessionID: "s3", CWD: t.TempDir(), Source: "compact", TranscriptPath: eligibleEnv(t)}, cfg)
 	if _, err := os.Stat(idlePath(cfg, "s3")); !os.IsNotExist(err) {
 		t.Fatal("compact 에서 표식 생성")
@@ -592,6 +601,7 @@ func TestPretoolMailSendPermissionModes(t *testing.T) {
 func TestSessionStartIneligibleTranscript(t *testing.T) {
 	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Error("등록 호출 금지") })
 	eligibleEnv(t)
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "")
 	for _, tp := range []string{"", "/tmp/x.jsonl"} {
 		if c, out, _ := runHook(t, "session-start", Input{SessionID: "p1", CWD: t.TempDir(), TranscriptPath: tp}, cfg); c != 0 || out != "" {
 			t.Fatal(c, out)
@@ -601,14 +611,15 @@ func TestSessionStartIneligibleTranscript(t *testing.T) {
 
 func TestSessionStartSessionLimitNotice(t *testing.T) {
 	for code, want := range map[string]string{
-		"too_many_sessions": "세션 상한(16)에 걸려 이 세션은 메일이 꺼져 있다. 관리자에게 알리거나 다른 세션을 종료하라.",
+		"too_many_sessions": "세션 상한(16)에 걸려 이 세션은 메일이 꺼져 있다. 관리자에게 알리거나 다른 세션을 종료한 뒤 /baton:join 으로 다시 등록하라.",
 		"rate_limited":      "rate_limited",
 	} {
 		cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(429)
 			w.Write([]byte(`{"error":"` + code + `","message":"x"}`))
 		})
-		c, out, _ := runHook(t, "session-start", Input{SessionID: "l1", CWD: t.TempDir(), TranscriptPath: eligibleEnv(t)}, cfg)
+		client.SetJoined(cfg.DataDir, "l1")
+		c, out, _ := runHook(t, "session-start", Input{SessionID: "l1", Source: "resume", CWD: t.TempDir(), TranscriptPath: eligibleEnv(t)}, cfg)
 		if c != 0 || !strings.Contains(out, want) || !strings.Contains(out, "additionalContext") {
 			t.Errorf("%s: %d %s", code, c, out)
 		}
@@ -775,7 +786,7 @@ func TestSessionStartAndWaitSkipSDKEntrypoint(t *testing.T) {
 func TestPromptNotifiesEndedSession(t *testing.T) {
 	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(410) })
 	_, out, _ := runHook(t, "prompt", Input{SessionID: sid, Prompt: "hi"}, cfg)
-	if !strings.Contains(out, "메일 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 세션을 다시 시작하면 메일이 켜진다.") {
+	if !strings.Contains(out, "메일 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 다시 쓰려면 /baton:join 으로 등록하라.") {
 		t.Fatal(out)
 	}
 }
@@ -885,5 +896,976 @@ func TestWaitStateFallsBackToStaleAfterTimeout(t *testing.T) {
 	markIdle(cfg, sid)
 	if c, _, _ := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "SessionStart"}, cfg); c != 2 {
 		t.Fatal(c)
+	}
+}
+
+// ---- 수동 join ----
+
+// registerRecorder 는 register·end 호출을 기록하는 가짜 서버다. 등록 본문은 bodies 에 쌓는다.
+type registerRecorder struct {
+	mu     sync.Mutex
+	bodies []map[string]any
+	ends   []string
+}
+
+func (rr *registerRecorder) handler(key string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/sessions/register":
+			var b map[string]any
+			json.NewDecoder(r.Body).Decode(&b)
+			rr.mu.Lock()
+			rr.bodies = append(rr.bodies, b)
+			rr.mu.Unlock()
+			w.Write([]byte(`{"name":"alice.mbp.api#2","session_key":"` + key + `"}`))
+		case "/v1/sessions/end":
+			rr.mu.Lock()
+			rr.ends = append(rr.ends, r.Header.Get("X-Baton-Session"))
+			rr.mu.Unlock()
+			w.WriteHeader(204)
+		default:
+			w.WriteHeader(404)
+		}
+	}
+}
+
+func (rr *registerRecorder) count() int {
+	rr.mu.Lock()
+	defer rr.mu.Unlock()
+	return len(rr.bodies)
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+// joinSession 은 sid 를 join 한 상태(상태 파일 + join 기록)로 만든다.
+func joinSession(t *testing.T, cfg client.Config, id, key string) {
+	t.Helper()
+	if err := client.SaveState(cfg.DataDir, id, client.SessionState{Name: "alice.mbp.api#1", SessionKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SetJoined(cfg.DataDir, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fastCarry(t *testing.T) {
+	t.Helper()
+	ow, op := carryWait, carryPoll
+	carryWait, carryPoll = 150*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { carryWait, carryPoll = ow, op })
+}
+
+func TestSessionStartUnjoinedNoServerCall(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	cwd := t.TempDir()
+	code, out, _ := runHook(t, "session-start", Input{SessionID: "frank-1", CWD: cwd, Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	if code != 0 || out != "" {
+		t.Fatalf("%d %q", code, out)
+	}
+	seen, err := client.LoadSeen(cfg.DataDir, "frank-1")
+	if err != nil || seen.CWD != cwd || seen.Source != "startup" {
+		t.Fatalf("seen: %+v %v", seen, err)
+	}
+	if client.IsJoined(cfg.DataDir, "frank-1") || fileExists(filepath.Join(cfg.DataDir, "sessions", "frank-1.json")) {
+		t.Fatal("미등록 세션에 기록이 생겼다")
+	}
+}
+
+func TestSessionStartResumeJoinedReregisters(t *testing.T) {
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-new"))
+	joinSession(t, cfg, "grace-1", "k-old")
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "grace-1", CWD: t.TempDir(), Source: "resume", TranscriptPath: eligibleEnv(t)}, cfg)
+	if rr.count() != 1 || rr.bodies[0]["prev_session_key"] != "k-old" || rr.bodies[0]["source"] != "resume" {
+		t.Fatalf("register 본문: %v", rr.bodies)
+	}
+	if !strings.Contains(out, "session_ref grace-1") {
+		t.Fatal(out)
+	}
+	if st, _ := client.LoadState(cfg.DataDir, "grace-1"); st.SessionKey != "k-new" {
+		t.Fatalf("키 갱신 안 됨: %+v", st)
+	}
+	if !client.IsJoined(cfg.DataDir, "grace-1") || !fileExists(idlePath(cfg, "grace-1")) {
+		t.Fatal("join 기록 또는 idle 표식 없음")
+	}
+}
+
+func TestSessionStartCompactJoinedKeepsKey(t *testing.T) {
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-same"))
+	joinSession(t, cfg, "grace-2", "k-same")
+	runHook(t, "session-start", Input{SessionID: "grace-2", CWD: t.TempDir(), Source: "compact", TranscriptPath: eligibleEnv(t)}, cfg)
+	if rr.count() != 1 || rr.bodies[0]["prev_session_key"] != "k-same" {
+		t.Fatalf("register 본문: %v", rr.bodies)
+	}
+	if fileExists(idlePath(cfg, "grace-2")) {
+		t.Fatal("compact 에서 idle 표식 생성")
+	}
+	if !client.IsJoined(cfg.DataDir, "grace-2") {
+		t.Fatal("join 기록이 사라졌다")
+	}
+}
+
+func TestSessionStartLegacyStateNotRegistered(t *testing.T) {
+	var endKey atomic.Value
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions/end" {
+			t.Errorf("서버 호출 금지: %s", r.URL.Path)
+		}
+		endKey.Store(r.Header.Get("X-Baton-Session"))
+		w.WriteHeader(403) // 오류는 무시한다.
+	})
+	// 옛 자동 등록 상태 파일만 있고 join 기록은 없다.
+	client.SaveState(cfg.DataDir, "bob-1", client.SessionState{Name: "alice.mbp.api#1", SessionKey: "legacy"})
+	in := Input{SessionID: "bob-1", CWD: t.TempDir(), Source: "resume", TranscriptPath: eligibleEnv(t)}
+	_, out, _ := runHook(t, "session-start", in, cfg)
+	if !strings.Contains(out, "systemMessage") || !strings.Contains(out, "/baton:join") || strings.Contains(out, "hookSpecificOutput") {
+		t.Fatalf("안내가 없다: %q", out)
+	}
+	if fileExists(filepath.Join(cfg.DataDir, "sessions", "bob-1.json")) || client.IsJoined(cfg.DataDir, "bob-1") {
+		t.Fatal("옛 상태 파일이 남았거나 join 처리됐다")
+	}
+	if k, _ := endKey.Load().(string); k != "legacy" {
+		t.Fatalf("옛 키로 /end 를 보내지 않았다: %q", k)
+	}
+	// 한 번만 안내한다.
+	if _, out, _ = runHook(t, "session-start", in, cfg); out != "" {
+		t.Fatalf("두 번째 안내: %q", out)
+	}
+}
+
+func TestSessionStartForkNotRegistered(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	// fork 는 새 대화다. 같은 sid 의 join 기록이 어떻게든 있어도 등록하지 않는다.
+	joinSession(t, cfg, "bob-2", "k")
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "bob-2", CWD: t.TempDir(), Source: "fork", TranscriptPath: eligibleEnv(t)}, cfg)
+	if out != "" {
+		t.Fatalf("%q", out)
+	}
+	if _, out, _ = runHook(t, "session-start", Input{SessionID: "bob-3", CWD: t.TempDir(), Source: "fork", TranscriptPath: eligibleEnv(t)}, cfg); out != "" {
+		t.Fatalf("%q", out)
+	}
+	if client.IsJoined(cfg.DataDir, "bob-3") {
+		t.Fatal("fork 가 join 됐다")
+	}
+}
+
+func TestSessionStartIneligibleNoSeen(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+	runHook(t, "session-start", Input{SessionID: "frank-2", CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	if _, err := client.LoadSeen(cfg.DataDir, "frank-2"); !os.IsNotExist(err) {
+		t.Fatalf("-p·SDK 세션에 seen 이 생겼다: %v", err)
+	}
+}
+
+func TestClearCarrySamePid(t *testing.T) {
+	fastCarry(t)
+	t.Setenv("BATON_PARENT_PID", "4242")
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-new"))
+	joinSession(t, cfg, "alice-old", "k-old")
+	if err := client.SaveCarry(cfg.DataDir, 4242, client.Carry{OldSID: "alice-old"}); err != nil {
+		t.Fatal(err)
+	}
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+	if rr.count() != 1 || rr.bodies[0]["prev_session_key"] != "k-old" || rr.bodies[0]["source"] != "clear" {
+		t.Fatalf("register 본문: %v", rr.bodies)
+	}
+	if !strings.Contains(out, "session_ref alice-new") || !client.IsJoined(cfg.DataDir, "alice-new") {
+		t.Fatalf("새 sid 가 등록되지 않았다: %q", out)
+	}
+	if client.IsJoined(cfg.DataDir, "alice-old") || fileExists(filepath.Join(cfg.DataDir, "sessions", "alice-old.json")) {
+		t.Fatal("옛 sid 기록이 남았다")
+	}
+	if fileExists(filepath.Join(cfg.DataDir, "carry", "4242.json")) {
+		t.Fatal("인계 기록이 소비되지 않았다")
+	}
+}
+
+func TestClearCarryOtherPidIgnored(t *testing.T) {
+	fastCarry(t)
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	joinSession(t, cfg, "alice-old", "k-old")
+	client.SaveCarry(cfg.DataDir, 4243, client.Carry{OldSID: "alice-old"})
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+	if out != "" || client.IsJoined(cfg.DataDir, "alice-new") {
+		t.Fatalf("다른 pid 의 인계를 받았다: %q", out)
+	}
+	if !fileExists(filepath.Join(cfg.DataDir, "carry", "4243.json")) || !client.IsJoined(cfg.DataDir, "alice-old") {
+		t.Fatal("남의 인계 기록을 건드렸다")
+	}
+}
+
+func TestClearCarryStale(t *testing.T) {
+	fastCarry(t)
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	joinSession(t, cfg, "alice-old", "k-old")
+	client.SaveCarry(cfg.DataDir, 4242, client.Carry{OldSID: "alice-old", At: time.Now().Add(-2 * time.Minute)})
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+	if out != "" || client.IsJoined(cfg.DataDir, "alice-new") {
+		t.Fatalf("오래된 인계를 받았다: %q", out)
+	}
+}
+
+func TestClearCarryFallbackAmbiguousRejected(t *testing.T) {
+	fastCarry(t)
+	t.Setenv("BATON_PARENT_PID", "") // pid 를 모르는 폴백
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	tp := eligibleEnv(t)
+	dir := filepath.Dir(tp)
+	joinSession(t, cfg, "alice-old1", "k1")
+	joinSession(t, cfg, "alice-old2", "k2")
+	client.SaveCarry(cfg.DataDir, 0, client.Carry{OldSID: "alice-old1", TranscriptDir: dir})
+	client.SaveCarry(cfg.DataDir, 0, client.Carry{OldSID: "alice-old2", TranscriptDir: dir})
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: tp}, cfg)
+	if out != "" || client.IsJoined(cfg.DataDir, "alice-new") {
+		t.Fatalf("모호한데 인계했다: %q", out)
+	}
+	if !client.IsJoined(cfg.DataDir, "alice-old1") || !client.IsJoined(cfg.DataDir, "alice-old2") {
+		t.Fatal("옛 기록이 지워졌다")
+	}
+}
+
+func TestClearCarryFallbackUnique(t *testing.T) {
+	fastCarry(t)
+	t.Setenv("BATON_PARENT_PID", "")
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-new"))
+	tp := eligibleEnv(t)
+	joinSession(t, cfg, "alice-old1", "k1")
+	client.SaveCarry(cfg.DataDir, 0, client.Carry{OldSID: "alice-old1", TranscriptDir: filepath.Dir(tp)})
+	// 다른 프로젝트 디렉터리의 후보는 세지 않는다.
+	client.SaveCarry(cfg.DataDir, 0, client.Carry{OldSID: "alice-old2", TranscriptDir: "/elsewhere"})
+	runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: tp}, cfg)
+	if rr.count() != 1 || rr.bodies[0]["prev_session_key"] != "k1" || !client.IsJoined(cfg.DataDir, "alice-new") {
+		t.Fatalf("유일 후보 인계 실패: %v", rr.bodies)
+	}
+}
+
+func TestSessionEndClearWritesCarryWithoutEnd(t *testing.T) {
+	t.Setenv("BATON_PARENT_PID", "4242")
+	var ends atomic.Int32
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sessions/end" {
+			ends.Add(1)
+		}
+		w.WriteHeader(204)
+	})
+	tp := eligibleEnv(t)
+	runHook(t, "session-end", Input{SessionID: sid, Reason: "clear", TranscriptPath: tp}, cfg)
+	if ends.Load() != 0 {
+		t.Fatal("clear 인데 /end 를 보냈다(인계 경쟁)")
+	}
+	if !client.IsJoined(cfg.DataDir, sid) || !fileExists(filepath.Join(cfg.DataDir, "sessions", sid+".json")) {
+		t.Fatal("SessionEnd 가 join 기록을 지웠다")
+	}
+	c, ok := client.TakeCarry(cfg.DataDir, 4242, "", time.Now())
+	if !ok || c.OldSID != sid || c.TranscriptDir != filepath.Dir(tp) {
+		t.Fatalf("인계 내용: %+v %v", c, ok)
+	}
+	// clear 가 아니면 인계 기록 없이 /end 를 보내고 표식을 남긴다.
+	runHook(t, "session-end", Input{SessionID: sid, Reason: "other", TranscriptPath: tp}, cfg)
+	if fileExists(filepath.Join(cfg.DataDir, "carry", "4242.json")) {
+		t.Fatal("clear 가 아닌데 인계 기록을 남겼다")
+	}
+	if ends.Load() != 1 {
+		t.Fatal("clear 가 아니면 /end 를 보내야 한다")
+	}
+	if st, _ := client.LoadState(cfg.DataDir, sid); !st.EndedBySelf {
+		t.Fatal("내가 끝냄 표식이 없다")
+	}
+}
+
+// clear 인계에서 어느 순서로 와도 서버에는 /end 가 가지 않아 되살린 세션이 끝나지 않는다.
+func TestClearHandoffRaceNewSessionSurvives(t *testing.T) {
+	fastCarry(t)
+	t.Setenv("BATON_PARENT_PID", "4242")
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-old")) // 재키 없이 같은 키를 돌려주는 서버
+	tp := eligibleEnv(t)
+	joinSession(t, cfg, "alice-old", "k-old")
+	runHook(t, "session-end", Input{SessionID: "alice-old", Reason: "clear", TranscriptPath: tp}, cfg)
+	runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: tp}, cfg)
+	if !client.IsJoined(cfg.DataDir, "alice-new") {
+		t.Fatal("새 대화가 이어받지 못했다")
+	}
+	rr.mu.Lock()
+	defer rr.mu.Unlock()
+	if len(rr.ends) != 0 {
+		t.Fatalf("옛 대화의 SessionEnd 가 /end 를 보냈다: %v", rr.ends)
+	}
+}
+
+// SessionStart(clear)가 먼저 인계를 끝낸 뒤 옛 대화의 SessionEnd(clear)가 와도 인계 기록이 남지 않는다.
+func TestClearHandoffRaceStartBeforeEndLeavesNoCarry(t *testing.T) {
+	t.Setenv("BATON_PARENT_PID", "4242")
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-old"))
+	tp := eligibleEnv(t)
+	joinSession(t, cfg, "alice-old", "k-old")
+	client.SaveCurrent(cfg.DataDir, 4242, "alice-old")
+	client.SaveSeen(cfg.DataDir, "alice-old", client.Seen{CWD: "/x", TranscriptPath: tp})
+	runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: tp}, cfg)
+	runHook(t, "session-end", Input{SessionID: "alice-old", Reason: "clear", TranscriptPath: tp}, cfg)
+	if !client.IsJoined(cfg.DataDir, "alice-new") {
+		t.Fatal("새 대화가 이어받지 못했다")
+	}
+	if ents, _ := os.ReadDir(filepath.Join(cfg.DataDir, "carry")); len(ents) != 0 {
+		t.Fatalf("인계 기록이 남았다: %v", ents)
+	}
+	// 60초가 지나 정리가 돌아도 이어받은 키를 끊지 않는다.
+	runHook(t, "session-start", Input{SessionID: "frank-9", CWD: t.TempDir(), Source: "startup", TranscriptPath: tp}, cfg)
+	if len(rr.ends) != 0 {
+		t.Fatalf("/end 호출: %v", rr.ends)
+	}
+}
+
+// 인계가 끝난 뒤 옛 sid 앞으로 남은 인계 기록(다른 pid·pid 없음)도 함께 지운다.
+func TestClearHandoffDropsOldSidCarries(t *testing.T) {
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, (&registerRecorder{}).handler("k-old"))
+	tp := eligibleEnv(t)
+	joinSession(t, cfg, "alice-old", "k-old")
+	client.SaveCurrent(cfg.DataDir, 4242, "alice-old")
+	client.SaveSeen(cfg.DataDir, "alice-old", client.Seen{CWD: "/x", TranscriptPath: tp})
+	client.SaveCarry(cfg.DataDir, 0, client.Carry{OldSID: "alice-old", Key: "k-old", TranscriptDir: filepath.Dir(tp)})
+	runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: tp}, cfg)
+	if ents, _ := os.ReadDir(filepath.Join(cfg.DataDir, "carry")); len(ents) != 0 {
+		t.Fatalf("옛 sid 의 인계 기록이 남았다: %v", ents)
+	}
+}
+
+// 인계 실패로 되살린 인계 기록의 옛 대화가 resume 으로 되살아나면 그 인계 기록을 지운다(60초 뒤 /end 금지).
+func TestResumeDropsCarryOfSameSessionAndKey(t *testing.T) {
+	t.Setenv("BATON_PARENT_PID", "4242")
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-old"))
+	tp := eligibleEnv(t)
+	joinSession(t, cfg, "alice-old", "k-old")
+	client.SaveCarry(cfg.DataDir, 11, client.Carry{OldSID: "alice-old", Key: "k-old", At: time.Now().Add(-30 * time.Second)})
+	client.SaveCarry(cfg.DataDir, 12, client.Carry{OldSID: "alice-other", Key: "k-old", At: time.Now().Add(-30 * time.Second)})
+	client.SaveCarry(cfg.DataDir, 13, client.Carry{OldSID: "alice-keep", Key: "k-keep", At: time.Now().Add(-30 * time.Second)})
+	runHook(t, "session-start", Input{SessionID: "alice-old", CWD: t.TempDir(), Source: "resume", TranscriptPath: tp}, cfg)
+	for _, n := range []string{"11.json", "12.json"} {
+		if fileExists(filepath.Join(cfg.DataDir, "carry", n)) {
+			t.Fatalf("낡은 인계 기록 %s 가 남았다", n)
+		}
+	}
+	if !fileExists(filepath.Join(cfg.DataDir, "carry", "13.json")) {
+		t.Fatal("무관한 인계 기록을 지웠다")
+	}
+}
+
+// 정리 시점에 옛 대화가 이미 되살아났으면(join 기록 + 인계 이후에 쓴 상태 파일) /end 를 보내지 않는다.
+func TestStaleCarrySkippedWhenOldSessionRevived(t *testing.T) {
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-x"))
+	now := time.Now()
+	joinSession(t, cfg, "alice-back", "k-back") // 상태 파일 mtime = 지금(인계 기록보다 나중)
+	joinSession(t, cfg, "alice-gone", "k-gone")
+	ageFile(t, filepath.Join(cfg.DataDir, "sessions", "alice-gone.json"), 10*time.Minute) // 인계 기록보다 먼저
+	client.SaveCarry(cfg.DataDir, 11, client.Carry{OldSID: "alice-back", Key: "k-back", At: now.Add(-90 * time.Second)})
+	client.SaveCarry(cfg.DataDir, 12, client.Carry{OldSID: "alice-gone", Key: "k-gone", At: now.Add(-90 * time.Second)})
+	runHook(t, "session-start", Input{SessionID: "frank-3", CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	if len(rr.ends) != 1 || rr.ends[0] != "k-gone" {
+		t.Fatalf("/end 호출: %v", rr.ends)
+	}
+	if fileExists(filepath.Join(cfg.DataDir, "carry", "11.json")) {
+		t.Fatal("건너뛴 인계 기록이 남았다")
+	}
+}
+
+// 429 는 등록 실패다. 인계 기록을 되살리고 안내한다.
+func TestClearHandoff429KeepsCarry(t *testing.T) {
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(429)
+		w.Write([]byte(`{"error":{"code":"rate_limited"}}`))
+	})
+	tp := eligibleEnv(t)
+	joinSession(t, cfg, "alice-old", "k-old")
+	client.SaveCurrent(cfg.DataDir, 4242, "alice-old")
+	client.SaveSeen(cfg.DataDir, "alice-old", client.Seen{CWD: "/x", TranscriptPath: tp})
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: tp}, cfg)
+	c, ok := client.TakeCarry(cfg.DataDir, 4242, "", time.Now())
+	if !ok || c.OldSID != "alice-old" || c.Key != "k-old" {
+		t.Fatalf("인계 기록이 남지 않았다: %+v %v", c, ok)
+	}
+	if !strings.Contains(out, "rate_limited") || !strings.Contains(out, msgCarryFailed) {
+		t.Fatalf("안내가 없다: %q", out)
+	}
+	if client.IsJoined(cfg.DataDir, "alice-new") || !client.IsJoined(cfg.DataDir, "alice-old") {
+		t.Fatal("join 기록이 잘못 바뀌었다")
+	}
+}
+
+// pid 가 재사용돼 직전 sid 의 transcript 디렉터리가 다르면 인계하지 않는다.
+func TestClearDirectHandoffRequiresSameTranscriptDir(t *testing.T) {
+	for name, seen := range map[string]*client.Seen{
+		"디렉터리 다름": {CWD: "/x", TranscriptPath: "/elsewhere/projects/q/alice-old.jsonl"},
+		"seen 없음": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("BATON_PARENT_PID", "4242")
+			cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+			joinSession(t, cfg, "alice-old", "k-old")
+			client.SaveCurrent(cfg.DataDir, 4242, "alice-old")
+			if seen != nil {
+				client.SaveSeen(cfg.DataDir, "alice-old", *seen)
+			}
+			runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+			if client.IsJoined(cfg.DataDir, "alice-new") || !client.IsJoined(cfg.DataDir, "alice-old") {
+				t.Fatal("인계하면 안 되는데 인계했다")
+			}
+		})
+	}
+}
+
+// heartbeat 가 성공하면 join 기록 mtime 을 갱신한다(90일 정리 방지).
+func TestPromptTouchesJoined(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"unread":0}`)) })
+	p := filepath.Join(cfg.DataDir, "joined", sid)
+	ageFile(t, p, 100*24*time.Hour)
+	runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "hi", TranscriptPath: eligibleEnv(t)}, cfg)
+	if fi, err := os.Stat(p); err != nil || time.Since(fi.ModTime()) > time.Minute {
+		t.Fatalf("joined mtime 이 갱신되지 않았다: %v", err)
+	}
+}
+
+// 인계 직후 옛 대기자가 받은 wake 는 새 대화로 넘긴다(서버 wake_cursor 가 이미 올랐다).
+func TestWaitHandoffPassesWakeToNewSession(t *testing.T) {
+	oldIdle := idleWaitPoll
+	idleWaitPoll = 10 * time.Millisecond
+	defer func() { idleWaitPoll = oldIdle }()
+	pid := os.Getpid()
+	t.Setenv("BATON_PARENT_PID", strconv.Itoa(pid))
+	var cfg client.Config
+	cfg = fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		// 대기 중에 /clear 인계가 끝났다: 새 대화가 join 하고 옛 기록이 사라졌다.
+		client.SaveCurrent(cfg.DataDir, pid, "alice-new")
+		joinSession(t, cfg, "alice-new", "k-new")
+		markIdle(cfg, "alice-new")
+		client.RemoveSession(cfg.DataDir, sid)
+		w.Write([]byte(`{"wake":true,"cursor":1,"count":1}`))
+	})
+	client.SaveCurrent(cfg.DataDir, pid, sid)
+	tp := eligibleEnv(t)
+	markIdle(cfg, sid)
+	c, _, se := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "Stop"}, cfg)
+	if c != 2 || !strings.Contains(se, "baton:") {
+		t.Fatalf("code=%d %q", c, se)
+	}
+	if !fileExists(mailturnPath(cfg, "alice-new")) || fileExists(mailturnPath(cfg, sid)) {
+		t.Fatal("mailturn 은 새 sid 로 써야 한다")
+	}
+}
+
+// 새 대화가 미등록이면(leave 등) wake 를 넘기지 않는다.
+func TestWaitWakeDroppedWhenNewSessionUnjoined(t *testing.T) {
+	oldIdle := idleWaitPoll
+	idleWaitPoll = 10 * time.Millisecond
+	defer func() { idleWaitPoll = oldIdle }()
+	pid := os.Getpid()
+	t.Setenv("BATON_PARENT_PID", strconv.Itoa(pid))
+	var cfg client.Config
+	cfg = fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		client.SaveCurrent(cfg.DataDir, pid, "alice-new")
+		client.RemoveSession(cfg.DataDir, sid)
+		w.Write([]byte(`{"wake":true,"cursor":1,"count":1}`))
+	})
+	client.SaveCurrent(cfg.DataDir, pid, sid)
+	tp := eligibleEnv(t)
+	markIdle(cfg, sid)
+	c, _, se := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "Stop"}, cfg)
+	if c != 0 || se != "" || fileExists(mailturnPath(cfg, "alice-new")) {
+		t.Fatalf("code=%d %q", c, se)
+	}
+}
+
+func TestSessionEndUnjoinedNoCallNoCarry(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	t.Setenv("BATON_PARENT_PID", "4242")
+	runHook(t, "session-end", Input{SessionID: "frank-3", Reason: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+	if fileExists(filepath.Join(cfg.DataDir, "carry", "4242.json")) {
+		t.Fatal("미등록 세션이 인계 기록을 남겼다")
+	}
+}
+
+func TestWaitUnjoinedSessionStartExitsFast(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	tp := eligibleEnv(t)
+	for _, src := range []string{"startup", "fork", "resume", "compact"} {
+		begin := time.Now()
+		c, _, _ := runHook(t, "wait", Input{SessionID: "frank-4", TranscriptPath: tp, HookEventName: "SessionStart", Source: src}, cfg)
+		if c != 0 || time.Since(begin) > time.Second {
+			t.Fatalf("%s: code=%d %v", src, c, time.Since(begin))
+		}
+	}
+	// join 한 대화라도 startup·fork 는 상태 파일을 기다리지 않는다.
+	joinSession(t, cfg, "frank-5", "k")
+	ageFile(t, filepath.Join(cfg.DataDir, "sessions", "frank-5.json"), time.Hour)
+	for _, src := range []string{"startup", "fork"} {
+		begin := time.Now()
+		if c, _, _ := runHook(t, "wait", Input{SessionID: "frank-5", TranscriptPath: tp, HookEventName: "SessionStart", Source: src}, cfg); c != 0 || time.Since(begin) > time.Second {
+			t.Fatalf("%s: code=%d %v", src, c, time.Since(begin))
+		}
+	}
+}
+
+func TestWaitLegacyStateNoPoll(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	client.SaveState(cfg.DataDir, "bob-4", client.SessionState{Name: "alice.mbp.api#1", SessionKey: "legacy"})
+	tp := eligibleEnv(t)
+	for _, ev := range []string{"PostToolUse", "Stop"} {
+		begin := time.Now()
+		if c, _, _ := runHook(t, "wait", Input{SessionID: "bob-4", TranscriptPath: tp, HookEventName: ev}, cfg); c != 0 || time.Since(begin) > time.Second {
+			t.Fatalf("%s: code=%d", ev, c)
+		}
+	}
+}
+
+func TestWaitPostToolUseAfterJoinPolls(t *testing.T) {
+	var polls atomic.Int32
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		polls.Add(1)
+		w.Write([]byte(`{"wake":true,"cursor":1,"count":1}`))
+	})
+	// join 도구 직후: 상태 파일과 join 기록이 막 생겼다. 유휴 표식이 있어 바로 wake 한다.
+	joinSession(t, cfg, "grace-3", "k")
+	markIdle(cfg, "grace-3")
+	c, _, se := runHook(t, "wait", Input{SessionID: "grace-3", TranscriptPath: eligibleEnv(t), HookEventName: "PostToolUse"}, cfg)
+	if c != 2 || polls.Load() != 1 || strings.TrimSpace(se) != WakeHint {
+		t.Fatalf("code=%d polls=%d %q", c, polls.Load(), se)
+	}
+}
+
+func TestWaitLeaveExitsWithoutRetryWindow(t *testing.T) {
+	oldPoll, oldWin, oldEvery := keyRetryPoll, keyRetryWindow, keyRetryEvery
+	keyRetryPoll, keyRetryWindow, keyRetryEvery = 10*time.Millisecond, time.Minute, time.Minute
+	defer func() { keyRetryPoll, keyRetryWindow, keyRetryEvery = oldPoll, oldWin, oldEvery }()
+	var cfg client.Config
+	cfg = fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		// leave: 서버 종료와 함께 기록이 지워진 뒤 long-poll 이 410 으로 돌아온다.
+		client.RemoveSession(cfg.DataDir, sid)
+		w.WriteHeader(410)
+	})
+	tp := eligibleEnv(t)
+	done := make(chan int, 1)
+	go func() {
+		c, _, _ := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "PostToolUse"}, cfg)
+		done <- c
+	}()
+	select {
+	case c := <-done:
+		if c != 0 {
+			t.Fatal(c)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("leave 뒤에도 재시도 창에 머문다")
+	}
+}
+
+func TestPromptUnjoinedNoHeartbeatButClearsMailturn(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	client.SaveState(cfg.DataDir, "bob-5", client.SessionState{Name: "alice.mbp.api#1", SessionKey: "legacy"})
+	mt := mailturnPath(cfg, "bob-5")
+	client.WriteFile0600(mt, []byte("x"))
+	ageFile(t, mt, time.Minute)
+	client.WriteFile0600(idlePath(cfg, "bob-5"), []byte("x"))
+	code, out, _ := runHook(t, "prompt", Input{SessionID: "bob-5", Prompt: "hi"}, cfg)
+	if code != 0 || out != "" {
+		t.Fatal(code, out)
+	}
+	if fileExists(mt) || fileExists(idlePath(cfg, "bob-5")) {
+		t.Fatal("미등록 세션에서 mailturn·idle 이 남았다")
+	}
+}
+
+func TestPrompt410DropsJoined(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(410) })
+	_, out, _ := runHook(t, "prompt", Input{SessionID: sid, Prompt: "hi"}, cfg)
+	if !strings.Contains(out, "/baton:join") {
+		t.Fatal(out)
+	}
+	if client.IsJoined(cfg.DataDir, sid) || fileExists(filepath.Join(cfg.DataDir, "sessions", sid+".json")) {
+		t.Fatal("410 뒤에도 join 기록이 남았다")
+	}
+	// 이어서 재개해도 되살리지 않는다.
+	if _, out, _ = runHook(t, "prompt", Input{SessionID: sid, Prompt: "again"}, cfg); out != "" {
+		t.Fatalf("두 번째: %q", out)
+	}
+}
+
+func TestPretoolJoinRefMismatchDenied(t *testing.T) {
+	cfg := client.Config{DataDir: t.TempDir()}
+	const p = "mcp__plugin_baton_mail__"
+	for _, tool := range []string{"join", "leave"} {
+		for _, ti := range []json.RawMessage{
+			json.RawMessage(`{"session_ref":"other"}`), json.RawMessage(`{}`), nil,
+		} {
+			_, out, _ := runHook(t, "pretool", Input{SessionID: sid, ToolName: p + tool, ToolInput: ti, PermissionMode: "default"}, cfg)
+			if !strings.Contains(out, `"permissionDecision":"deny"`) {
+				t.Errorf("%s %s: %s", tool, ti, out)
+			}
+		}
+		_, out, _ := runHook(t, "pretool", Input{SessionID: sid, ToolName: p + tool, ToolInput: json.RawMessage(`{"session_ref":"` + sid + `"}`), PermissionMode: "default"}, cfg)
+		if out != "" {
+			t.Errorf("%s 일치인데 막혔다: %s", tool, out)
+		}
+	}
+}
+
+func TestPretoolJoinLeaveDeniedInMailTurn(t *testing.T) {
+	cfg := client.Config{DataDir: t.TempDir()}
+	client.WriteFile0600(mailturnPath(cfg, sid), []byte("x"))
+	const p = "mcp__plugin_baton_mail__"
+	for _, tool := range []string{"join", "leave"} {
+		_, out, _ := runHook(t, "pretool", Input{SessionID: sid, ToolName: p + tool, ToolInput: json.RawMessage(`{"session_ref":"` + sid + `"}`), PermissionMode: "default"}, cfg)
+		if !strings.Contains(out, `"permissionDecision":"deny"`) {
+			t.Errorf("%s: 메일 턴에서 허용됐다: %s", tool, out)
+		}
+	}
+}
+
+func TestSessionEndIneligibleNoCall(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+	t.Setenv("BATON_PARENT_PID", "4242")
+	runHook(t, "session-end", Input{SessionID: sid, Reason: "other"}, cfg)
+	runHook(t, "session-end", Input{SessionID: sid, Reason: "clear"}, cfg)
+	if fileExists(filepath.Join(cfg.DataDir, "carry", "4242.json")) {
+		t.Fatal("부적격 세션이 인계 기록을 남겼다")
+	}
+}
+
+func TestPromptIneligibleNoHeartbeat(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+	if code, out, _ := runHook(t, "prompt", Input{SessionID: sid, Prompt: "hi"}, cfg); code != 0 || out != "" {
+		t.Fatal(code, out)
+	}
+}
+
+// SessionEnd 가 끝낸 등록이 재개 때 되살려지지 못했다면, prompt 의 410 은 같은 sid·prev 키로 재등록한다.
+func TestPrompt410AfterSelfEndReregisters(t *testing.T) {
+	rr := &registerRecorder{}
+	reg := rr.handler("k-new")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sessions/heartbeat" {
+			w.WriteHeader(410)
+			return
+		}
+		reg(w, r)
+	})
+	st, _ := client.LoadState(cfg.DataDir, sid)
+	st.EndedBySelf = true
+	client.SaveState(cfg.DataDir, sid, st)
+	_, out, _ := runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "hi"}, cfg)
+	if out != "" {
+		t.Fatalf("조용히 복구돼야 한다: %q", out)
+	}
+	if rr.count() != 1 || rr.bodies[0]["prev_session_key"] != "abc" || rr.bodies[0]["claude_session_id"] != sid {
+		t.Fatalf("register 본문: %v", rr.bodies)
+	}
+	if st, _ := client.LoadState(cfg.DataDir, sid); st.SessionKey != "k-new" || st.EndedBySelf || !client.IsJoined(cfg.DataDir, sid) {
+		t.Fatalf("상태: %+v", st)
+	}
+}
+
+func TestPrompt410AfterSelfEndReregisterFails(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sessions/heartbeat" {
+			w.WriteHeader(410)
+			return
+		}
+		w.WriteHeader(500)
+	})
+	st, _ := client.LoadState(cfg.DataDir, sid)
+	st.EndedBySelf = true
+	client.SaveState(cfg.DataDir, sid, st)
+	_, out, _ := runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "hi"}, cfg)
+	if !strings.Contains(out, "/baton:join") {
+		t.Fatalf("안내가 없다: %q", out)
+	}
+	if !client.IsJoined(cfg.DataDir, sid) {
+		t.Fatal("재등록 실패에 join 기록을 지웠다")
+	}
+}
+
+func TestClearNoJoinedSkipsCarryWait(t *testing.T) {
+	ow, op := carryWait, carryPoll
+	carryWait, carryPoll = 5*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { carryWait, carryPoll = ow, op })
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	client.RemoveSession(cfg.DataDir, sid) // join 기록이 하나도 없다.
+	begin := time.Now()
+	runHook(t, "session-start", Input{SessionID: "frank-9", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+	if d := time.Since(begin); d > 2*time.Second {
+		t.Fatalf("join 기록이 없는데 인계를 기다렸다: %v", d)
+	}
+}
+
+func TestClearCarryRegisterFailureNotice(t *testing.T) {
+	fastCarry(t)
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
+	joinSession(t, cfg, "alice-old", "k-old")
+	client.SaveCarry(cfg.DataDir, 4242, client.Carry{OldSID: "alice-old"})
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+	if !strings.Contains(out, "systemMessage") || !strings.Contains(out, "/baton:join") {
+		t.Fatalf("실패 안내가 없다: %q", out)
+	}
+}
+
+func TestSessionStartGCsStaleRecords(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {})
+	client.SaveSeen(cfg.DataDir, "old-seen", client.Seen{})
+	ageFile(t, filepath.Join(cfg.DataDir, "seen", "old-seen.json"), 31*24*time.Hour)
+	runHook(t, "session-start", Input{SessionID: "frank-8", CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	if fileExists(filepath.Join(cfg.DataDir, "seen", "old-seen.json")) {
+		t.Fatal("오래된 seen 이 남았다")
+	}
+	if _, err := client.LoadSeen(cfg.DataDir, "frank-8"); err != nil {
+		t.Fatal("새 seen 이 지워졌다")
+	}
+}
+
+// 인계 뒤 옛 sid 의 대기자는 깨우지 않고 끝난다(새 대화가 같은 키를 쓴다).
+func TestWaitWakeAfterHandoffDoesNotWake(t *testing.T) {
+	oldIdle := idleWaitPoll
+	idleWaitPoll = 10 * time.Millisecond
+	defer func() { idleWaitPoll = oldIdle }()
+	var cfg client.Config
+	cfg = fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		client.RemoveSession(cfg.DataDir, sid) // 대기 중에 인계가 일어났다.
+		w.Write([]byte(`{"wake":true,"cursor":1,"count":1}`))
+	})
+	tp := eligibleEnv(t)
+	markIdle(cfg, sid)
+	c, _, se := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "PostToolUse"}, cfg)
+	if c != 0 || se != "" {
+		t.Fatalf("code=%d %q", c, se)
+	}
+	if fileExists(mailturnPath(cfg, sid)) {
+		t.Fatal("mailturn 이 생겼다")
+	}
+}
+
+func TestWaitExitsAtLoopStartAfterHandoff(t *testing.T) {
+	oldB := backoffBase
+	backoffBase = 10 * time.Millisecond
+	defer func() { backoffBase = oldB }()
+	var cfg client.Config
+	var polls atomic.Int32
+	cfg = fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if polls.Add(1) == 1 {
+			client.RemoveSession(cfg.DataDir, sid)
+		}
+		w.Write([]byte(`{"wake":false,"cursor":0,"count":0}`))
+	})
+	tp := eligibleEnv(t)
+	done := make(chan int, 1)
+	go func() {
+		c, _, _ := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "PostToolUse"}, cfg)
+		done <- c
+	}()
+	select {
+	case c := <-done:
+		if c != 0 || polls.Load() != 1 {
+			t.Fatal(c, polls.Load())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("인계 뒤에도 계속 poll 한다")
+	}
+}
+
+func TestSessionStartWritesCurrent(t *testing.T) {
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {})
+	runHook(t, "session-start", Input{SessionID: "frank-1", CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	if got, ok := client.LoadCurrent(cfg.DataDir, 4242); !ok || got != "frank-1" {
+		t.Fatalf("current: %q %v", got, ok)
+	}
+	// 부적격(-p·SDK) 세션은 남기지 않는다.
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+	t.Setenv("BATON_PARENT_PID", "4343")
+	runHook(t, "session-start", Input{SessionID: "frank-2", CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	if _, ok := client.LoadCurrent(cfg.DataDir, 4343); ok {
+		t.Fatal("부적격 세션이 current 를 남겼다")
+	}
+}
+
+func TestWaitSupersededExitsWithoutPolling(t *testing.T) {
+	pid := os.Getpid() // 살아 있는 부모로 쓴다.
+	t.Setenv("BATON_PARENT_PID", strconv.Itoa(pid))
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	client.SaveCurrent(cfg.DataDir, pid, "alice-new") // 같은 Claude 가 다른 대화로 넘어갔다.
+	tp := eligibleEnv(t)
+	c, _, se := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "Stop"}, cfg)
+	if c != 0 || se != "" {
+		t.Fatalf("code=%d %q", c, se)
+	}
+}
+
+func TestWaitSupersededDuringPollDoesNotWake(t *testing.T) {
+	oldIdle := idleWaitPoll
+	idleWaitPoll = 10 * time.Millisecond
+	defer func() { idleWaitPoll = oldIdle }()
+	pid := os.Getpid() // 살아 있는 부모로 쓴다.
+	t.Setenv("BATON_PARENT_PID", strconv.Itoa(pid))
+	var cfg client.Config
+	cfg = fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		client.SaveCurrent(cfg.DataDir, pid, "alice-new") // 대기 중에 새 대화가 시작됐다.
+		w.Write([]byte(`{"wake":true,"cursor":1,"count":1}`))
+	})
+	client.SaveCurrent(cfg.DataDir, pid, sid)
+	tp := eligibleEnv(t)
+	markIdle(cfg, sid)
+	c, _, se := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "Stop"}, cfg)
+	if c != 0 || se != "" || fileExists(mailturnPath(cfg, sid)) {
+		t.Fatalf("code=%d %q mailturn=%v", c, se, fileExists(mailturnPath(cfg, sid)))
+	}
+}
+
+func TestWaitCurrentMissingOrSameStillWakes(t *testing.T) {
+	oldIdle := idleWaitPoll
+	idleWaitPoll = 10 * time.Millisecond
+	defer func() { idleWaitPoll = oldIdle }()
+	pid := os.Getpid()
+	for name, setCur := range map[string]bool{"기록 없음": false, "같은 sid": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("BATON_PARENT_PID", strconv.Itoa(pid))
+			cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(`{"wake":true,"cursor":1,"count":1}`))
+			})
+			if setCur {
+				client.SaveCurrent(cfg.DataDir, pid, sid)
+			}
+			tp := eligibleEnv(t)
+			markIdle(cfg, sid)
+			c, _, se := runHook(t, "wait", Input{SessionID: sid, TranscriptPath: tp, HookEventName: "Stop"}, cfg)
+			if c != 2 || !strings.Contains(se, "baton:") {
+				t.Fatalf("code=%d %q", c, se)
+			}
+		})
+	}
+}
+
+func TestSessionStartEndsStaleCarry(t *testing.T) {
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-x"))
+	now := time.Now()
+	client.SaveCarry(cfg.DataDir, 11, client.Carry{OldSID: "alice-stale", Key: "k-stale", At: now.Add(-90 * time.Second)})
+	client.SaveCarry(cfg.DataDir, 12, client.Carry{OldSID: "alice-fresh", Key: "k-fresh", At: now.Add(-5 * time.Second)})
+	client.SaveCarry(cfg.DataDir, 13, client.Carry{OldSID: "alice-nokey", At: now.Add(-90 * time.Second)})
+	runHook(t, "session-start", Input{SessionID: "frank-3", CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
+	if len(rr.ends) != 1 || rr.ends[0] != "k-stale" {
+		t.Fatalf("/end 호출: %v", rr.ends)
+	}
+	if fileExists(filepath.Join(cfg.DataDir, "carry", "11.json")) || fileExists(filepath.Join(cfg.DataDir, "carry", "13.json")) {
+		t.Fatal("정리한 인계 기록이 남았다")
+	}
+	if !fileExists(filepath.Join(cfg.DataDir, "carry", "12.json")) {
+		t.Fatal("신선한 인계 기록을 지웠다")
+	}
+}
+
+func TestSessionEndClearCarryHasKey(t *testing.T) {
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	joinSession(t, cfg, "alice-old", "k-old")
+	runHook(t, "session-end", Input{SessionID: "alice-old", Reason: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+	c, ok := client.TakeCarry(cfg.DataDir, 4242, "", time.Now())
+	if !ok || c.OldSID != "alice-old" || c.Key != "k-old" {
+		t.Fatalf("%+v %v", c, ok)
+	}
+}
+
+// current 로 직전 sid 를 알면 carry 를 기다리지 않고 바로 잇는다.
+func TestClearDirectHandoffFromCurrent(t *testing.T) {
+	ow, op := carryWait, carryPoll
+	carryWait, carryPoll = 5*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { carryWait, carryPoll = ow, op })
+	t.Setenv("BATON_PARENT_PID", "4242")
+	rr := &registerRecorder{}
+	cfg := fakeCfg(t, rr.handler("k-new"))
+	joinSession(t, cfg, "alice-old", "k-old")
+	markIdle(cfg, "alice-old")
+	client.SaveCurrent(cfg.DataDir, 4242, "alice-old")
+	tp := eligibleEnv(t)
+	client.SaveSeen(cfg.DataDir, "alice-old", client.Seen{CWD: "/x", TranscriptPath: filepath.Join(filepath.Dir(tp), "alice-old.jsonl")})
+	begin := time.Now()
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: tp}, cfg)
+	if d := time.Since(begin); d > 2*time.Second {
+		t.Fatalf("직전 sid 를 아는데 기다렸다: %v", d)
+	}
+	if rr.count() != 1 || rr.bodies[0]["prev_session_key"] != "k-old" || !strings.Contains(out, "session_ref alice-new") {
+		t.Fatalf("register: %v %q", rr.bodies, out)
+	}
+	if client.IsJoined(cfg.DataDir, "alice-old") || fileExists(idlePath(cfg, "alice-old")) {
+		t.Fatal("옛 sid 의 join 기록 또는 idle 표식이 남았다")
+	}
+	if got, _ := client.LoadCurrent(cfg.DataDir, 4242); got != "alice-new" {
+		t.Fatalf("current: %q", got)
+	}
+}
+
+// 직전 sid 가 미등록이면 인계를 기다리지 않는다(다른 join 기록이 있어도).
+func TestClearPrevUnjoinedNoWait(t *testing.T) {
+	ow, op := carryWait, carryPoll
+	carryWait, carryPoll = 5*time.Second, 10*time.Millisecond
+	t.Cleanup(func() { carryWait, carryPoll = ow, op })
+	t.Setenv("BATON_PARENT_PID", "4242")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	client.SaveCurrent(cfg.DataDir, 4242, "frank-old") // sess-1 은 join 상태지만 이 프로세스의 직전 대화가 아니다.
+	begin := time.Now()
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "frank-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
+	if d := time.Since(begin); d > 2*time.Second || out != "" {
+		t.Fatalf("기다렸거나 출력이 있다: %v %q", d, out)
+	}
+	if client.IsJoined(cfg.DataDir, "frank-new") {
+		t.Fatal("미등록 대화가 등록됐다")
+	}
+}
+
+func TestPromptTouchesSeen(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"unread":0}`)) })
+	client.SaveSeen(cfg.DataDir, "frank-5", client.Seen{CWD: "/x"})
+	p := filepath.Join(cfg.DataDir, "seen", "frank-5.json")
+	ageFile(t, p, 20*24*time.Hour)
+	runHook(t, "prompt", Input{SessionID: "frank-5", CWD: t.TempDir(), Prompt: "hi", TranscriptPath: eligibleEnv(t)}, cfg) // 미등록이어도 갱신한다.
+	if fi, err := os.Stat(p); err != nil || time.Since(fi.ModTime()) > time.Minute {
+		t.Fatalf("seen mtime 이 갱신되지 않았다: %v", err)
+	}
+}
+
+// 인계가 실패하면(등록 실패) 옛 세션이 유령으로 남지 않도록 인계 기록을 되살려 정리 대상으로 만든다.
+func TestClearHandoffFailureKeepsCarryForGC(t *testing.T) {
+	for name, direct := range map[string]bool{"직전 sid 로 직접": true, "carry 폴링": false} {
+		t.Run(name, func(t *testing.T) {
+			fastCarry(t)
+			t.Setenv("BATON_PARENT_PID", "4242")
+			cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
+			joinSession(t, cfg, "alice-old", "k-old")
+			tp := eligibleEnv(t)
+			if direct {
+				client.SaveCurrent(cfg.DataDir, 4242, "alice-old")
+				client.SaveSeen(cfg.DataDir, "alice-old", client.Seen{CWD: "/x", TranscriptPath: filepath.Join(filepath.Dir(tp), "alice-old.jsonl")})
+			} else {
+				client.SaveCarry(cfg.DataDir, 4242, client.Carry{OldSID: "alice-old", Key: "k-old"})
+			}
+			runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: tp}, cfg)
+			c, ok := client.TakeCarry(cfg.DataDir, 4242, "", time.Now())
+			if !ok || c.OldSID != "alice-old" || c.Key != "k-old" {
+				t.Fatalf("인계 기록이 남지 않았다: %+v %v", c, ok)
+			}
+			if !client.IsJoined(cfg.DataDir, "alice-old") {
+				t.Fatal("실패한 인계가 옛 join 기록을 지웠다")
+			}
+		})
 	}
 }

@@ -42,7 +42,7 @@
 1. 훅·MCP 명령은 모든 OS에서 지금과 같은 exec form `${CLAUDE_PLUGIN_ROOT}/libexec/baton`이다. hooks.json에 셸 형식 훅이 하나도 없다.
 2. **POSIX:** 이 경로는 저장소의 sh 런처다(2판과 같음). 기대 SHA의 바이너리를 실행하고(`hook *`는 자식 프로세스, `bridge`·그 밖은 exec), 없으면 하위 명령별로 설치·대기·통과·스텁 MCP를 고른다.
 3. **Windows:** 같은 경로가 저장소의 `libexec/baton.exe`(Go 런처, 약 7.0MB [크기 실측])로 풀린다. 런처가 POSIX sh 런처와 같은 표를 따르고, 설치(핀 TLS 다운로드·SHA 검증)도 직접 한다. PowerShell·Git Bash·`curl.exe`를 쓰지 않는다.
-4. 두 OS 모두 첫 spawn 때 명령이 존재하고 MCP는 바이너리가 없으면 스텁으로 연결되므로, **첫 세션에 MCP 실패 캐시가 생기지 않는다.** 첫 설치 세션은 등록·대기자가 동작하고, 메일 도구만 재시작 후에 생긴다(U-7). 바이너리가 있어도 실행되지 않으면(손상·차단) `bridge`는 실행 전 `version` 확인(실행 확인, 8.1)으로 이를 알아보고 같은 방식으로 스텁(깨짐 안내판, 6.3)으로 응답하며, `hook session-start`는 그 바이너리를 replace 모드로 다시 받아 복구한다(8.1·8.5).
+4. 두 OS 모두 첫 spawn 때 명령이 존재하고 MCP는 바이너리가 없으면 스텁으로 연결되므로, **첫 세션에 MCP 실패 캐시가 생기지 않는다.** 첫 설치 세션은 훅이 동작하고, 메일 도구는 재시작(`/restart`) 후에 생긴다(U-7). 메일을 받으려면 그 세션에서 `/baton:join` 으로 등록해야 한다. 바이너리가 있어도 실행되지 않으면(손상·차단) `bridge`는 실행 전 `version` 확인(실행 확인, 8.1)으로 이를 알아보고 같은 방식으로 스텁(깨짐 안내판, 6.3)으로 응답하며, `hook session-start`는 그 바이너리를 replace 모드로 다시 받아 복구한다(8.1·8.5).
 5. 서버는 인증 없는 `GET /dist/sha256/{hex}`와 `GET /dist/ca.pem`을 낸다(3절, 1판부터 변경 없음).
 6. 사용자 안내는 동기 훅 `hook session-start`의 `systemMessage`로만 한다.
 
@@ -151,8 +151,8 @@ M0 스파이크에서 확인한 사실(2판에서 반영, 3판에서도 유효):
 1. 관리자가 `server_url`, 토큰, `ca_sha256` 세 값을 DM으로 준다(토큰 전달 채널과 같다, PLAN.md:338).
 2. `/plugin marketplace add <owner>/<repo>` → `/plugin install baton@<mkt>` → 설정 대화상자에 세 값 입력.
 3. 첫 세션(모든 OS 공통, Windows는 Git Bash 유무 무관):
-   - 동기 `hook session-start`(런처)가 `ca.pem`·본 바이너리를 설치하고 실행 → **등록 성공**, `systemMessage` "baton 설치 완료. 메일 도구는 세션을 다시 시작한 뒤 쓸 수 있다"(사용자 표시).
-   - 비동기 `hook wait`는 설치 잠금이 풀리기를 기다렸다 실행 → **대기자 동작**.
+   - 동기 `hook session-start`(런처)가 `ca.pem`·본 바이너리를 설치하고 실행 → `systemMessage` "baton 설치 완료. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있다. 메일을 받으려면 그 세션에서 /baton:join 으로 등록하라."(사용자 표시). 서버 등록은 `/baton:join` 이 한다(API.md "수동 등록").
+   - 비동기 `hook wait`는 설치 잠금이 풀리기를 기다렸다 실행한다. join 한 세션에서만 대기자가 돌고, join 기록이 없으면 바로 끝난다.
    - MCP는 바이너리가 아직 없으므로 런처가 **스텁 MCP**로 응답한다(연결 성공, 실패 캐시 없음, 도구 0개).
    - 이후 훅(prompt·pretool·Stop)은 정상.
 4. 재시작(U-7의 1회) → 메일 도구 포함 전부 정상. `/baton:doctor`로 확인.
@@ -229,7 +229,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 | 받은 메시지 | 응답 |
 |---|---|
-| `initialize` | `result`: 요청의 `protocolVersion`을 그대로 돌려준다(추출 실패 시 상수 `2025-06-18`), `capabilities`는 tools 빈 객체, `serverInfo.name` = `baton-setup`, `instructions` = 설치 중 안내판 "baton 바이너리를 설치하는 중이다. 메일 도구는 세션을 다시 시작한 뒤 쓸 수 있다. 사용자에게 재시작을 권하라." 또는, 본 바이너리가 있으나 실행되지 않을 때는 깨짐 안내판(아래) |
+| `initialize` | `result`: 요청의 `protocolVersion`을 그대로 돌려준다(추출 실패 시 상수 `2025-06-18`), `capabilities`는 tools 빈 객체, `serverInfo.name` = `baton-setup`, `instructions` = 설치 중 안내판 "baton 바이너리를 설치하는 중이다. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있고, 메일을 받으려면 그 세션에서 /baton:join 으로 등록해야 한다. 사용자에게 이를 안내하라." 또는, 본 바이너리가 있으나 실행되지 않을 때는 깨짐 안내판(아래) |
 | `tools/list` | 빈 목록 |
 | `ping` | 빈 결과 |
 | 그 밖의 요청(`server/discover` 탐침 포함, `id` 있음) | JSON-RPC 오류 `-32601`(method not found). 일반 레거시 MCP 서버와 같은 반응이다 |
@@ -288,7 +288,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 ### 7.4 Go `hook session-start`의 추가 책임 (모든 OS)
 
 1. **CA 확인(C-d):** `ca_sha256`은 모든 구현(sh, Windows 런처, 본 바이너리의 client config·fetch)이 앞뒤 ASCII 공백(`" \t\r\n\v\f"`)만 자르고 ASCII 소문자로 바꿔 쓴다(유니코드 공백은 자르지 않아 형식 검사에서 걸린다). 정규화한 값이 64자 hex 가 아니면 등록을 멈추고 `systemMessage` "baton: ca_sha256 형식 오류 — /plugin 에서 다시 입력"을 낸다(조용한 실패 금지). 그다음 `sha256(DATA/ca.pem)` == `ca_sha256`. 다르거나 없으면 `/dist/ca.pem`을 다시 받아(인증서 검증 없이 받되 지문 대조) 원자적으로 교체한다. 그래도 다르면 등록을 진행하지 않고 `systemMessage` "CA 지문 불일치 → 관리자 확인".
-2. **설치 직후 안내:** env `BATON_JUST_INSTALLED=1`(런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 본 바이너리를 실행하게 되면 붙인다. 이번 호출이 설치했든, 잠금을 기다리는 사이 다른 세션이 설치했든 같다)이면 `systemMessage` "baton 설치 완료. 메일 도구는 세션을 다시 시작한 뒤 쓸 수 있다."
+2. **설치 직후 안내:** env `BATON_JUST_INSTALLED=1`(런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 본 바이너리를 실행하게 되면 붙인다. 이번 호출이 설치했든, 잠금을 기다리는 사이 다른 세션이 설치했든 같다)이면 `systemMessage` "baton 설치 완료. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있다. 메일을 받으려면 그 세션에서 /baton:join 으로 등록하라."
 3. **사용 기록·GC:** 자기 ROOT 매니페스트의 현재 플랫폼 SHA에 대해 `DATA/bin/v/<sha>/.used`를 갱신(1시간 단위)하고, `.used`가 14일 넘었고 어떤 형제 ROOT 매니페스트에도 없는 `bin/v/<sha>`를 최선 노력으로 지운다(실행 중이면 실패를 무시).
 4. 출력은 기존 session-start JSON에 `systemMessage`를 합친다. stdout JSON 문서는 어떤 경로에서도 항상 1개 이하다(런처 안내와 본 바이너리 출력이 겹치지 않는다).
 
@@ -303,10 +303,10 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 ### 7.6 정상 경로의 비용과 프로세스 구조
 
-- **POSIX:** 훅마다 sh 런처 1회 + 본 바이너리를 자식으로 실행(fork 1회). `bridge`·그 밖의 비hook 하위 명령만 `exec`한다. 사전 검사(8.1)는 셸 내장을 우선 쓴다. 런처가 중간에 있으므로 sh 런처도 `hook wait`의 자식 env에 `BATON_PARENT_PID=$PPID`(Claude)와 `BATON_LAUNCHER_PID=$$`(런처 자신)를 주고, 본 바이너리의 `watchParent`(internal/hook/parent_unix.go)가 두 pid의 생존(`kill -0`, Linux는 `/proc/<pid>/stat`의 좀비 상태 Z도 죽은 것으로 본다)을 본다. 런처가 SIGKILL로 죽으면 정리 trap이 돌지 못해 대기자가 고아로 남아 깨움을 삼키는데, `BATON_LAUNCHER_PID` 감시로 이를 막는다. `BATON_PARENT_PID`가 없거나 양의 정수가 아니면 기존 getppid 비교로 돌아간다. dash 기동은 수 ms, macOS `/bin/sh`(bash 3.2)는 그보다 크다. **실측 「M0 대기」(M0-13).**
+- **POSIX:** 훅마다 sh 런처 1회 + 본 바이너리를 자식으로 실행(fork 1회). `bridge`·그 밖의 비hook 하위 명령만 `exec`한다. 사전 검사(8.1)는 셸 내장을 우선 쓴다. 런처가 중간에 있으므로 sh 런처도 `hook wait`의 자식 env에 `BATON_PARENT_PID=$PPID`(Claude)와 `BATON_LAUNCHER_PID=$$`(런처 자신)를 주고(`hook session-start`·`hook session-end`에는 /clear 인계 키용으로 `BATON_PARENT_PID`만), 본 바이너리의 `watchParent`(internal/hook/parent_unix.go)가 두 pid의 생존(`kill -0`, Linux는 `/proc/<pid>/stat`의 좀비 상태 Z도 죽은 것으로 본다)을 본다. 런처가 SIGKILL로 죽으면 정리 trap이 돌지 못해 대기자가 고아로 남아 깨움을 삼키는데, `BATON_LAUNCHER_PID` 감시로 이를 막는다. `BATON_PARENT_PID`가 없거나 양의 정수가 아니면 기존 getppid 비교로 돌아간다. dash 기동은 수 ms, macOS `/bin/sh`(bash 3.2)는 그보다 크다. **실측 「M0 대기」(M0-13).**
 - **Windows:** exec가 없어 런처가 본 바이너리를 자식으로 띄우고 끝날 때까지 기다린다(중간 프로세스 1개, Go 런처 기동 수 ms 추정). 두 OS 모두 `hook *`의 구조가 같다.
   1. 런처가 Job Object(`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)를 만들어 자신을 넣는다. 자식이 상속하므로 Claude가 런처를 종료하면 자식도 죽는다. `syscall.NewLazyDLL`로 kernel32를 직접 부르면 외부 의존성이 없다 [크기 실측 프로그램에 포함].
-  2. 자식 env에 `BATON_PARENT_PID=<런처의 ppid>`(두 런처 모두). 본 바이너리의 `watchParent`(internal/hook/parent_windows.go, parent_unix.go)가 이 값을 우선해 Claude를 감시한다. 없으면 대기자가 런처를 부모로 보고 Claude 종료 뒤에도 남는다.
+  2. 자식 env에 `BATON_PARENT_PID=<런처의 ppid>`(Go 런처는 모든 자식, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`). session-start·session-end 는 /clear 인계(carry)의 키로도 쓴다. 본 바이너리의 `watchParent`(internal/hook/parent_windows.go, parent_unix.go)가 이 값을 우선해 Claude를 감시한다. 없으면 대기자가 런처를 부모로 보고 Claude 종료 뒤에도 남는다.
   3. `bridge`는 stdio 핸들을 그대로 상속한다(복사 고루틴 없음, MCP stdio 바이트 그대로). `hook pretool`·`hook prompt`는 Go 런처가 stdin을 미리 읽어(4MiB 상한) 자식에 넘기고, `hook wait`는 stderr를 버퍼링해 깨우기 판정에 쓴다(8.1). 종료 코드는 8.1의 규칙을 따른다. `ERROR_SHARING_VIOLATION`(Defender 검사)이면 2초간 재시도.
   4. 자식 env에 `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`(이 둘은 POSIX sh 런처도 본 바이너리를 실행하기 전에 설정한다. 8.1).
 - Windows 런처 경로의 stdio 상속·종료 코드·Job Object 동작은 **「M0 대기」(M0-15).**
@@ -473,7 +473,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 - **런처는 본 바이너리와 따로 버전을 매긴다.** 상수 `launcherVersion`(예: `L1`)과 정수 `LAUNCHER_ABI`(현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다(doctor·whoami 표시).
 - **LAUNCHER_ABI 1이 묶는 것:**
   1. argv를 그대로 넘긴다. stdio 핸들을 그대로 상속한다. hook 은 자식 rc≠0 을 정규화한다(pretool 은 무바이너리 가드, prompt 는 무바이너리 prompt, wait 는 rc 2 이면서 stderr 에 `WakeHint` 가 있을 때만 2, 나머지는 stderr 1줄 + 종료 0). `bridge` 등 비hook 하위 명령만 자식(exec) 종료 코드를 그대로 돌려준다.
-  2. 자식 env에 더하는 것은 `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, (`hook session-start` 진입 때 바이너리가 없었고 그 뒤 실행하게 되면) `BATON_JUST_INSTALLED=1`, (두 런처 모두; sh 런처는 `hook wait`에서만) `BATON_PARENT_PID`, (sh 런처가 `hook wait`에서만) `BATON_LAUNCHER_PID`뿐이다. POSIX sh 런처도 앞의 둘을 설정한다.
+  2. 자식 env에 더하는 것은 `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, (`hook session-start` 진입 때 바이너리가 없었고 그 뒤 실행하게 되면) `BATON_JUST_INSTALLED=1`, (Go 런처는 모든 자식, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`에서만) `BATON_PARENT_PID`, (sh 런처가 `hook wait`에서만) `BATON_LAUNCHER_PID`뿐이다. POSIX sh 런처도 앞의 둘을 설정한다.
   3. 읽는 입력은 10.2의 env와 8.3 공유 계약(매니페스트 v1, DATA 배치, 잠금, URL, `ca.pem`)뿐이다.
   4. 8.1 하위 명령 표와 6.3 스텁 계약.
 - 본 바이너리는 `BATON_LAUNCHER_ABI`가 없거나(런처를 거치지 않은 직접 실행·개발) 1 이상이면 정상 동작해야 한다. 런처에 새 env를 요구하는 본 바이너리 변경은 금지하고, 필요하면 ABI를 올린 새 런처와 함께 낸다.

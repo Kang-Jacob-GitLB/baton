@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -173,6 +174,9 @@ func errText(err error) string {
 				out += "\n- " + name
 			}
 		}
+		if ae.Code == "recipient_not_found" {
+			out += "\n상대가 세션에서 /baton:join 해야 받을 수 있다."
+		}
 		switch ae.Status {
 		case http.StatusUnauthorized:
 			out += "\n토큰이 거부됐다. 플러그인 token 옵션을 확인하라."
@@ -181,6 +185,9 @@ func errText(err error) string {
 	}
 	return "baton 호출 실패: " + err.Error()
 }
+
+// msgNotJoined 는 join 하지 않은 세션이 join 외 도구를 부를 때의 오류다.
+const msgNotJoined = "이 세션은 baton에 등록돼 있지 않다. 사용자가 /baton:join 하면 쓸 수 있다."
 
 type callCtx struct {
 	st   client.SessionState
@@ -228,12 +235,28 @@ func (s *Server) callTool(name string, raw json.RawMessage) map[string]any {
 	c := callCtx{args: args}
 	c.sid = c.str("session_ref")
 	if c.sid == "" {
-		return textResult("session_ref 가 필요하다. SessionStart 컨텍스트의 session_ref 값을 넘겨라.", true)
+		return textResult("session_ref 가 필요하다. 현재 세션 id(${CLAUDE_SESSION_ID})를 넘겨라.", true)
+	}
+	if !client.ValidSID(c.sid) {
+		return textResult("잘못된 session_ref: "+c.sid, true)
+	}
+	switch name {
+	case "join":
+		return s.join(c)
+	case "leave":
+		return s.leave(c)
+	}
+	if !client.IsJoined(s.cfg.DataDir, c.sid) {
+		if name == "whoami" {
+			return textResult(fmt.Sprintf("session=(미등록)\nsession_ref=%s\nserver=%s\n%s\n미등록: 사용자가 /baton:join 하면 등록된다.\n%s",
+				c.sid, s.cfg.ServerURL, s.serverCheck(), binaryInfo(s.cfg.RootDir)), false)
+		}
+		return textResult(msgNotJoined, true)
 	}
 	st, err := client.LoadState(s.cfg.DataDir, c.sid)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return textResult("session_ref 에 해당하는 baton 세션이 없다(등록 전이거나 잘못된 값): "+c.sid, true)
+			return textResult(msgNotJoined, true)
 		}
 		return textResult(err.Error(), true)
 	}
@@ -461,4 +484,114 @@ func (s *Server) post(ctx context.Context, cl *client.Client, key string, body m
 		out += " (오프라인 대기: " + strings.Join(resp.Queued, ",") + ")"
 	}
 	return out, nil
+}
+
+// joinErrText 는 join 의 오류를 사용자가 바로 고칠 수 있는 문구로 바꾼다. 서버가 돌려준 오류(APIError)는 그대로 쓴다.
+func joinErrText(err error) string {
+	var ae *client.APIError
+	switch {
+	case errors.As(err, &ae):
+		return errText(err)
+	case errors.Is(err, client.ErrCAMismatch):
+		return "baton CA 지문이 맞지 않는다. /plugin 에서 ca_sha256 설정을 확인하라."
+	}
+	var ue *url.Error
+	var ne net.Error
+	if errors.As(err, &ue) || errors.As(err, &ne) || errors.Is(err, context.DeadlineExceeded) {
+		return "baton 서버에 연결할 수 없다(server_url·네트워크 확인)."
+	}
+	return err.Error()
+}
+
+// serverCheck 는 미등록 whoami 가 쓰는 한 줄이다. 등록 없이 토큰만으로 부르는 GET /v1/directory 로
+// 서버 연결·토큰·CA 를 확인한다(세션을 만들지도 드러내지도 않는다). 값:
+// server_check=ok | unreachable | token_invalid | ca_mismatch | config_error | error[ (설명)]
+func (s *Server) serverCheck() string {
+	cl, err := s.client()
+	if err != nil {
+		if errors.Is(err, client.ErrCAMismatch) {
+			return "server_check=ca_mismatch (/plugin 에서 ca_sha256 설정을 확인하라)"
+		}
+		return "server_check=config_error (" + err.Error() + ")"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = cl.Do(ctx, "GET", "/v1/directory", "", nil, nil)
+	var ae *client.APIError
+	switch {
+	case err == nil:
+		return "server_check=ok"
+	case errors.As(err, &ae) && ae.Status == http.StatusUnauthorized:
+		return "server_check=token_invalid (/plugin 에서 token 설정을 확인하라)"
+	case errors.As(err, &ae):
+		return fmt.Sprintf("server_check=error (%d %s)", ae.Status, ae.Code)
+	}
+	return "server_check=unreachable (server_url·네트워크 확인)"
+}
+
+// join 은 이 세션을 서버에 등록하고 상태 파일·join 기록을 쓴다. 다시 불러도 같은 결과다(옛 키를 prev 로 싣는다).
+// SessionStart 가 남긴 seen 기록이 없으면(-p·SDK 세션, 플러그인 갱신 전에 뜬 세션) 거부한다.
+func (s *Server) join(c callCtx) map[string]any {
+	seen, err := client.LoadSeen(s.cfg.DataDir, c.sid)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk") {
+				return textResult("이 세션(-p·SDK)은 등록할 수 없다.", true)
+			}
+			return textResult("이 세션의 시작 기록이 없다. 세션을 재시작한 뒤 다시 /baton:join 하라.", true)
+		}
+		return textResult(err.Error(), true)
+	}
+	cl, err := s.client()
+	if err != nil {
+		return textResult(joinErrText(err), true)
+	}
+	prev := ""
+	if st, err := client.LoadState(s.cfg.DataDir, c.sid); err == nil {
+		prev = st.SessionKey
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := client.Register(ctx, cl, c.sid, seen.CWD, "join", prev)
+	if err != nil {
+		return textResult(joinErrText(err), true)
+	}
+	if err := client.SaveState(s.cfg.DataDir, c.sid, client.SessionState{Name: res.Name, SessionKey: res.SessionKey, Server: s.cfg.ServerURL}); err != nil {
+		return textResult(err.Error(), true)
+	}
+	if err := client.SetJoined(s.cfg.DataDir, c.sid); err != nil {
+		return textResult(err.Error(), true)
+	}
+	return textResult(fmt.Sprintf("baton에 등록했다. 이름 %s, session_ref %s. 이제 메일을 받는다.", res.Name, c.sid), false)
+}
+
+// leave 는 서버 등록을 끝내고 join 기록·상태 파일을 지운다. 이미 서버가 끝낸 세션(401·403·410)은 기록만 지운다.
+// 서버를 부르지 못하면(네트워크 오류 등) 기록을 남겨 다시 시도할 수 있게 한다.
+func (s *Server) leave(c callCtx) map[string]any {
+	st, err := client.LoadState(s.cfg.DataDir, c.sid)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return textResult(err.Error(), true)
+	}
+	if err == nil {
+		cl, err := s.client()
+		if err != nil {
+			return textResult(err.Error(), true)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := cl.Do(ctx, "POST", "/v1/sessions/end", st.SessionKey, nil, nil); err != nil {
+			var ae *client.APIError
+			if !errors.As(err, &ae) || (ae.Status != http.StatusUnauthorized && ae.Status != http.StatusForbidden && ae.Status != http.StatusGone) {
+				return textResult(errText(err), true)
+			}
+		}
+	}
+	wasJoined := client.IsJoined(s.cfg.DataDir, c.sid)
+	client.RemoveSession(s.cfg.DataDir, c.sid)
+	_ = os.Remove(filepath.Join(s.cfg.DataDir, "mailturn", c.sid))
+	_ = os.Remove(filepath.Join(s.cfg.DataDir, "idle", c.sid))
+	if !wasJoined && err != nil {
+		return textResult("이 세션은 baton에 등록돼 있지 않았다.", false)
+	}
+	return textResult("baton 등록을 끝냈다. 이 세션은 더 이상 메일을 받지 않는다.", false)
 }

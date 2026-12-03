@@ -74,7 +74,21 @@ func eligible(in Input) bool {
 // 옛 파일(resume·크래시 후 재시작의 이전 키)을 쓰지 않도록, 이 프로세스가 시작된 뒤에 쓰인 파일만 인정하고
 // 최대 stateWait 동안 갱신을 기다린다. 끝내 갱신되지 않으면 있는 파일을 그대로 쓴다(이후 403·410 재시도가 보완).
 func waitState(cfg client.Config, in Input, started time.Time) bool {
+	// join 하지 않은 세션은 기다리지 않는다. SessionStart 대기자는 같은 대화의 재개(resume·compact)와
+	// /clear(인계로 join 이 이어질 수 있다)만 상태 파일을 기다린다. 새 대화(startup)와 fork 는 바로 끝난다.
+	isStart := in.HookEventName == "SessionStart"
+	joined := client.IsJoined(cfg.DataDir, in.SessionID)
+	if isStart {
+		if in.Source == "startup" || in.Source == "fork" || (in.Source != "clear" && !joined) {
+			return false
+		}
+	} else if !joined {
+		return false
+	}
 	fresh := func() (exists, ok bool) {
+		if !client.IsJoined(cfg.DataDir, in.SessionID) {
+			return false, false
+		}
 		p, err := client.StatePath(cfg.DataDir, in.SessionID)
 		if err != nil {
 			return false, false
@@ -86,13 +100,13 @@ func waitState(cfg client.Config, in Input, started time.Time) bool {
 		if _, err := client.LoadState(cfg.DataDir, in.SessionID); err != nil {
 			return false, false
 		}
-		return true, in.HookEventName != "SessionStart" || !fi.ModTime().Before(started)
+		return true, !isStart || !fi.ModTime().Before(started)
 	}
 	exists, ok := fresh()
 	if ok {
 		return true
 	}
-	if in.HookEventName != "SessionStart" {
+	if !isStart {
 		return false
 	}
 	for deadline := time.Now().Add(stateWait); time.Now().Before(deadline); {
@@ -102,6 +116,39 @@ func waitState(cfg client.Config, in Input, started time.Time) bool {
 		}
 	}
 	return exists
+}
+
+// superseded 는 같은 Claude 프로세스가 이 sid 가 아닌 다른 대화로 넘어갔는지 본다(current/<BATON_PARENT_PID>).
+// 인계가 실패해도 옛 sid 의 대기자가 새 대화를 깨우지 못하게 한다. pid 를 모르거나 기록이 없으면 false(기존 동작).
+func superseded(cfg client.Config, sid string) bool {
+	pid, ok := envParentPID()
+	if !ok {
+		return false
+	}
+	cur, ok := client.LoadCurrent(cfg.DataDir, pid)
+	return ok && cur != sid
+}
+
+// wakeTarget 은 지금 받은 wake 로 깨울 대화를 정한다.
+// 이 대화가 join 상태고 같은 Claude 가 다른 대화로 넘어가지 않았으면 이 대화다.
+// /clear 인계로 이 sid 의 join 이 끝났고 같은 Claude 프로세스(current/<pid>)의 새 대화가 join 상태면 새 대화다.
+// 서버는 wake 를 이미 소비해 wake_cursor 를 올렸으므로, 버리면 알림이 유실된다. 그 밖에는 (빈 값, false)다.
+func wakeTarget(cfg client.Config, in Input) (string, bool) {
+	if client.IsJoined(cfg.DataDir, in.SessionID) {
+		if superseded(cfg, in.SessionID) {
+			return "", false
+		}
+		return in.SessionID, true
+	}
+	pid, ok := envParentPID()
+	if !ok {
+		return "", false
+	}
+	cur, ok := client.LoadCurrent(cfg.DataDir, pid)
+	if !ok || cur == in.SessionID || !client.IsJoined(cfg.DataDir, cur) {
+		return "", false
+	}
+	return cur, true
 }
 
 func wait(in Input, stderr io.Writer, cfg client.Config) int {
@@ -195,6 +242,10 @@ func wait(in Input, stderr io.Writer, cfg client.Config) int {
 		if root.Err() != nil {
 			return 0
 		}
+		// /clear 인계·leave 로 이 대화의 join 이 사라졌으면 같은 키를 붙들고 있지 않는다.
+		if !client.IsJoined(cfg.DataDir, in.SessionID) || superseded(cfg, in.SessionID) {
+			return 0
+		}
 		ctx, cancel := context.WithTimeout(root, pollDeadline)
 		began := time.Now()
 		var resp struct {
@@ -217,6 +268,10 @@ func wait(in Input, stderr io.Writer, cfg client.Config) int {
 					// 옛 키로 시작한 대기자(SessionStart 이외의 이벤트가 resume 직전 키를 읽은 경우 등)는 410 을 받고
 					// 새 키는 몇 초 뒤 저장된다. /clear 처럼 같은 키가 되살아나는 경우도 있다. 첫 실패부터 keyRetryWindow 동안은 상태 파일을 다시 읽어
 					// 새 키가 나오면 즉시, 아니면 keyRetryEvery 간격으로 같은 키로 재시도한다. 창이 지나면 종료.
+					// leave·410 정리로 join 기록이 없어졌으면 새 키를 기다릴 이유가 없다.
+					if !client.IsJoined(cfg.DataDir, in.SessionID) {
+						return 0
+					}
 					if authFailSince.IsZero() {
 						authFailSince = time.Now()
 					}
@@ -274,12 +329,21 @@ func wait(in Input, stderr io.Writer, cfg client.Config) int {
 		// Stop 없이 중단(Esc)된 턴을 위해, transcript 가 idleTranscriptAge 동안 조용하면 유휴로 본다.
 		// 쓰기가 없는 긴 사람 턴(긴 Bash 실행 등)도 유휴로 오판될 수 있지만, 그 경우 사람 턴의 도구가
 		// 막히는 쪽으로만 틀리므로 허용한다.
+		// 깨울 대화는 기다리는 사이 바뀔 수 있다(/clear 인계). 매 바퀴 다시 정한다.
+		var target string
 		for {
-			if _, err := os.Stat(idlePath(cfg, in.SessionID)); err == nil {
+			var ok bool
+			if target, ok = wakeTarget(cfg, in); !ok {
+				return 0
+			}
+			if _, err := os.Stat(idlePath(cfg, target)); err == nil {
 				break
 			}
-			if fi, err := os.Stat(in.TranscriptPath); err == nil && time.Since(fi.ModTime()) >= idleTranscriptAge {
-				break
+			// transcript 는 이 대기자의 대화 것이라 인계된 새 대화에는 쓰지 않는다.
+			if target == in.SessionID {
+				if fi, err := os.Stat(in.TranscriptPath); err == nil && time.Since(fi.ModTime()) >= idleTranscriptAge {
+					break
+				}
 			}
 			select {
 			case <-time.After(idleWaitPoll):
@@ -287,7 +351,11 @@ func wait(in Input, stderr io.Writer, cfg client.Config) int {
 				return 0
 			}
 		}
-		_ = client.WriteFile0600(mailturnPath(cfg, in.SessionID), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"))
+		// 기다리는 사이 인계·leave 로 join 이 사라졌으면 깨우지 않는다(새 대화의 메일을 가로채지 않는다).
+		if t, ok := wakeTarget(cfg, in); !ok || t != target {
+			return 0
+		}
+		_ = client.WriteFile0600(mailturnPath(cfg, target), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"))
 		fmt.Fprintln(stderr, WakeHint)
 		return 2
 	}

@@ -165,8 +165,10 @@ func (s *Server) Sweep() error {
 		}
 		rsnap = s.rejects.flush(tx.Now())
 		for _, f := range rsnap.items {
-			actor, action, _ := strings.Cut(f.key, "\x00")
-			if err := tx.Audit(actor, action+".suppressed", "", "", map[string]int{"count": f.suppressed}); err != nil {
+			// 키는 person\x00action[\x00id] 다. id 가 붙은 키에서 action 에 NUL·id 가 섞이지 않게 나눠 id 는 target 으로 둔다.
+			actor, rest, _ := strings.Cut(f.key, "\x00")
+			action, id, _ := strings.Cut(rest, "\x00")
+			if err := tx.Audit(actor, action+".suppressed", id, "", map[string]int{"count": f.suppressed}); err != nil {
 				return err
 			}
 		}

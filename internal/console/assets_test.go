@@ -66,3 +66,18 @@ func TestIconSVGSafe(t *testing.T) {
 		}
 	}
 }
+
+// 수동 세션 등록(플러그인 0.3.0~): 설치 단계와 사용 안내가 /baton:join 을 안내하고, 로그인 화면에는 토큰 처음 설정 섹션이 없다.
+func TestJoinGuidanceAndNoLoginSetup(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"/baton:join", "/baton:leave", "메일 받을 세션 등록"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 안내가 없다", want)
+		}
+	}
+	for _, bad := range []string{"처음이세요", "/login/setup", "세션이 자동으로 등록"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("app.js 에 더 이상 쓰지 않는 문구 %q 가 있다", bad)
+		}
+	}
+}

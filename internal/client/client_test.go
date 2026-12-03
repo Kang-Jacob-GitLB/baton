@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -19,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -211,5 +214,176 @@ func TestCASHA256Normalized(t *testing.T) {
 	t.Setenv("CLAUDE_PLUGIN_OPTION_CA_SHA256", "   ")
 	if got := LoadConfig().CASHA256; got != "" {
 		t.Fatalf("공백뿐이면 비어야 한다: %q", got)
+	}
+}
+
+func TestRegisterSharedBody(t *testing.T) {
+	var got map[string]any
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions/register" || r.Header.Get("X-Baton-Session") != "" {
+			t.Errorf("경로·헤더: %s %q", r.URL.Path, r.Header.Get("X-Baton-Session"))
+		}
+		got = nil
+		json.NewDecoder(r.Body).Decode(&got)
+		w.Write([]byte(`{"name":"alice.mbp.api#1","session_key":"k1"}`))
+	}))
+	defer ts.Close()
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), 0o600)
+	cl, err := New(Config{ServerURL: ts.URL, Token: "btk_x_tok", CAPath: ca, DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Register(context.Background(), cl, "sess-1", dir, "join", "")
+	if err != nil || res.Name != "alice.mbp.api#1" || res.SessionKey != "k1" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	for _, k := range []string{"claude_session_id", "host", "project_key", "project_name", "source"} {
+		if _, ok := got[k]; !ok {
+			t.Errorf("본문에 %s 가 없다: %v", k, got)
+		}
+	}
+	if got["claude_session_id"] != "sess-1" || got["source"] != "join" {
+		t.Errorf("본문: %v", got)
+	}
+	if _, ok := got["prev_session_key"]; ok {
+		t.Error("prev 가 비었는데 본문에 실렸다")
+	}
+	if _, err := Register(context.Background(), cl, "sess-1", dir, "resume", "kprev"); err != nil || got["prev_session_key"] != "kprev" || got["source"] != "resume" {
+		t.Fatalf("prev: %v %v", got, err)
+	}
+}
+
+func TestTakeCarryFallbackSingleConsumer(t *testing.T) {
+	for i := 0; i < 30; i++ {
+		dir := t.TempDir()
+		if err := SaveCarry(dir, 0, Carry{OldSID: "alice-old", TranscriptDir: "/p"}); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var got atomic.Int32
+		start := make(chan struct{})
+		for j := 0; j < 8; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if _, ok := TakeCarry(dir, 0, "/p", time.Now()); ok {
+					got.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		if got.Load() != 1 {
+			t.Fatalf("소비자 %d 명이 성공했다", got.Load())
+		}
+	}
+}
+
+func TestGCStale(t *testing.T) {
+	dir := t.TempDir()
+	age := func(p string, d time.Duration) {
+		t.Helper()
+		old := time.Now().Add(-d)
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	SaveSeen(dir, "old", Seen{})
+	SaveSeen(dir, "new", Seen{})
+	age(filepath.Join(dir, "seen", "old.json"), 31*24*time.Hour)
+	SaveSeen(dir, "mid", Seen{})
+	age(filepath.Join(dir, "seen", "mid.json"), 20*24*time.Hour)
+	WriteFile0600(filepath.Join(dir, "idle", "grace-old"), []byte("x"))
+	WriteFile0600(filepath.Join(dir, "idle", "grace-new"), []byte("x"))
+	age(filepath.Join(dir, "idle", "grace-old"), 8*24*time.Hour)
+	SaveCarry(dir, 11, Carry{OldSID: "alice-old"})
+	SaveCarry(dir, 12, Carry{OldSID: "alice-new"})
+	age(filepath.Join(dir, "carry", "11.json"), 2*time.Hour)
+	SetJoined(dir, "frank-old")
+	SetJoined(dir, "frank-new")
+	age(filepath.Join(dir, "joined", "frank-old"), 91*24*time.Hour)
+	GCStale(dir, time.Now())
+	for p, want := range map[string]bool{
+		"seen/old.json": false, "seen/new.json": true, "seen/mid.json": true,
+		"idle/grace-old": false, "idle/grace-new": true,
+		"carry/11.json": false, "carry/12.json": true,
+		"joined/frank-old": false, "joined/frank-new": true,
+	} {
+		if _, err := os.Stat(filepath.Join(dir, p)); (err == nil) != want {
+			t.Errorf("%s 존재=%v 기대=%v", p, err == nil, want)
+		}
+	}
+}
+
+func TestAnyJoined(t *testing.T) {
+	dir := t.TempDir()
+	if AnyJoined(dir) {
+		t.Fatal("빈 디렉터리")
+	}
+	SetJoined(dir, "grace-1")
+	if !AnyJoined(dir) {
+		t.Fatal("join 기록이 있다")
+	}
+	RemoveSession(dir, "grace-1")
+	if AnyJoined(dir) {
+		t.Fatal("지운 뒤")
+	}
+}
+
+func TestCurrentRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	if _, ok := LoadCurrent(dir, 4242); ok {
+		t.Fatal("기록이 없는데 읽혔다")
+	}
+	if err := SaveCurrent(dir, 4242, "alice-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := LoadCurrent(dir, 4242); !ok || got != "alice-1" {
+		t.Fatalf("%q %v", got, ok)
+	}
+	if err := SaveCurrent(dir, 0, "alice-1"); err == nil {
+		t.Fatal("pid 0 은 거부해야 한다")
+	}
+	if err := SaveCurrent(dir, 4242, "../x"); err == nil {
+		t.Fatal("잘못된 sid 는 거부해야 한다")
+	}
+}
+
+func TestTakeStaleCarries(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	SaveCarry(dir, 11, Carry{OldSID: "alice-stale", Key: "k1", At: now.Add(-90 * time.Second)})
+	SaveCarry(dir, 12, Carry{OldSID: "alice-fresh", Key: "k2", At: now.Add(-10 * time.Second)})
+	got := TakeStaleCarries(dir, now, 3)
+	if len(got) != 1 || got[0].OldSID != "alice-stale" || got[0].Key != "k1" {
+		t.Fatalf("%+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "carry", "11.json")); err == nil {
+		t.Fatal("정리한 인계 기록이 남았다")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "carry", "12.json")); err != nil {
+		t.Fatal("신선한 인계 기록을 지웠다")
+	}
+	if again := TakeStaleCarries(dir, now, 3); len(again) != 0 {
+		t.Fatalf("두 번 돌려줬다: %+v", again)
+	}
+}
+
+func TestTouchSeen(t *testing.T) {
+	dir := t.TempDir()
+	SaveSeen(dir, "frank-1", Seen{})
+	p := filepath.Join(dir, "seen", "frank-1.json")
+	old := time.Now().Add(-20 * 24 * time.Hour)
+	os.Chtimes(p, old, old)
+	TouchSeen(dir, "frank-1", time.Now())
+	if fi, _ := os.Stat(p); time.Since(fi.ModTime()) > time.Minute {
+		t.Fatal("mtime 이 갱신되지 않았다")
+	}
+	TouchSeen(dir, "no-such", time.Now()) // 없는 기록은 만들지 않는다.
+	if _, err := os.Stat(filepath.Join(dir, "seen", "no-such.json")); err == nil {
+		t.Fatal("없던 seen 이 생겼다")
 	}
 }

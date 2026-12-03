@@ -17,6 +17,11 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 	if !client.ValidSID(in.SessionID) || cfg.DataDir == "" {
 		return 0
 	}
+	if !eligible(in) {
+		return 0
+	}
+	// 오래 열어 둔 세션의 seen 기록이 정리되지 않게 mtime 만 갱신한다(로컬만, 서버 호출 없음).
+	client.TouchSeen(cfg.DataDir, in.SessionID, time.Now())
 	// <task-notification> 이거나 baton 힌트를 담았으면 사람 입력이 아니다.
 	human := isHumanPrompt(in.Prompt)
 	if human {
@@ -33,6 +38,10 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 	} else if isRewakePrompt(in.Prompt) {
 		// baton rewake 턴: 대기자의 idle 판정과 별개로 여기서도 메일 턴을 표시한다(이중 장치).
 		_ = client.WriteFile0600(mailturnPath(cfg, in.SessionID), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"))
+	}
+	// join 하지 않은 세션은 서버에 보고하지 않는다(위의 mailturn·idle 정리는 교착 방지라 게이트보다 앞에 둔다).
+	if !client.IsJoined(cfg.DataDir, in.SessionID) {
+		return 0
 	}
 	st, err := client.LoadState(cfg.DataDir, in.SessionID)
 	if err != nil {
@@ -68,13 +77,26 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 	}
 	if err != nil {
 		if errors.As(err, &ae) && ae.Status == 410 {
+			msg := "baton: 이 세션의 메일 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 다시 쓰려면 /baton:join 으로 등록하라."
+			if st.EndedBySelf {
+				// SessionEnd 가 끝낸 등록이다. 재개 때 재등록이 실패했던 것이므로 같은 sid·키로 한 번 되살린다.
+				if reregister(cl, cfg, in, st) {
+					return 0
+				}
+				msg = "baton: 이 대화의 메일 등록을 되살리지 못했다. /baton:join 으로 다시 등록하라."
+			} else {
+				// 관리자 종료·상한 축출을 재개할 때마다 되살리지 않도록 join 기록도 지운다.
+				client.RemoveSession(cfg.DataDir, in.SessionID)
+			}
 			writeJSON(stdout, map[string]any{"hookSpecificOutput": map[string]any{
 				"hookEventName":     "UserPromptSubmit",
-				"additionalContext": "baton: 이 세션의 메일 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 세션을 다시 시작하면 메일이 켜진다.",
+				"additionalContext": msg,
 			}})
 		}
 		return 0
 	}
+	// 오래 열어 둔 대화의 join 기록이 90일 정리에 지워지지 않게 한다.
+	client.TouchJoined(cfg.DataDir, in.SessionID, time.Now())
 	if resp.Unread > 0 && human {
 		writeJSON(stdout, map[string]any{"hookSpecificOutput": map[string]any{
 			"hookEventName":     "UserPromptSubmit",
@@ -82,4 +104,20 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 		}})
 	}
 	return 0
+}
+
+// reregister 는 우리가 끝낸 등록을 prev 키로 한 번 되살린다. 성공하면 상태 파일을 새 키로 갈아 쓴다.
+func reregister(cl *client.Client, cfg client.Config, in Input, st client.SessionState) bool {
+	ctx, cancel := timeoutCtx(1500 * time.Millisecond)
+	defer cancel()
+	resp, err := client.Register(ctx, cl, in.SessionID, in.CWD, "resume", st.SessionKey)
+	if err != nil {
+		return false
+	}
+	if err := client.SaveState(cfg.DataDir, in.SessionID, client.SessionState{
+		Name: resp.Name, SessionKey: resp.SessionKey, Server: cfg.ServerURL,
+	}); err != nil {
+		return false
+	}
+	return client.SetJoined(cfg.DataDir, in.SessionID) == nil
 }

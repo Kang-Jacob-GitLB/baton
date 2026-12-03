@@ -73,8 +73,10 @@ func TestSessionStartRefetchesCA(t *testing.T) {
 	os.Remove(cfg.CAPath)
 	tp := eligibleEnv(t)
 	t.Setenv("BATON_JUST_INSTALLED", "1")
+	client.SetJoined(cfg.DataDir, "new-1")
+	client.SetJoined(cfg.DataDir, "new-2")
 
-	code, out, _ := runHook(t, "session-start", Input{SessionID: "new-1", CWD: t.TempDir(), Source: "startup", TranscriptPath: tp}, cfg)
+	code, out, _ := runHook(t, "session-start", Input{SessionID: "new-1", CWD: t.TempDir(), Source: "resume", TranscriptPath: tp}, cfg)
 	if code != 0 || caFetches.Load() != 1 || registers.Load() != 1 {
 		t.Fatal(code, caFetches.Load(), registers.Load(), out)
 	}
@@ -89,7 +91,7 @@ func TestSessionStartRefetchesCA(t *testing.T) {
 		t.Fatal("ca.pem 이 복구되지 않았다")
 	}
 	// 지문이 맞으면 다시 받지 않는다.
-	runHook(t, "session-start", Input{SessionID: "new-2", CWD: t.TempDir(), Source: "startup", TranscriptPath: tp}, cfg)
+	runHook(t, "session-start", Input{SessionID: "new-2", CWD: t.TempDir(), Source: "resume", TranscriptPath: tp}, cfg)
 	if caFetches.Load() != 1 {
 		t.Fatal("지문이 맞는데 다시 받았다")
 	}

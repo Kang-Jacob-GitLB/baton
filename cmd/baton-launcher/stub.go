@@ -9,7 +9,7 @@ import (
 // 스텁 MCP(DIST.md 6.3): 바이너리가 아직 없을 때 연결에 성공만 하고 도구는 내지 않는다.
 // 연결이 성공해야 실패 캐시(15분)에 들어가지 않는다.
 
-const stubInstructions = "baton 바이너리를 설치하는 중이다. 메일 도구는 세션을 다시 시작한 뒤 쓸 수 있다. 사용자에게 재시작을 권하라."
+const stubInstructions = "baton 바이너리를 설치하는 중이다. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있고, 메일을 받으려면 그 세션에서 /baton:join 으로 등록해야 한다. 사용자에게 이를 안내하라."
 
 // brokenInstructions 는 본 바이너리가 있지만 실행되지 않을 때 스텁이 내는 안내다.
 const brokenInstructions = "baton 본 바이너리가 실행되지 않는다(차단 또는 손상). 사용자에게 /baton:doctor 로 launcher reinstall 을 하고 세션을 다시 시작하라고 안내하라."

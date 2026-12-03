@@ -21,7 +21,7 @@ POSIX sh 런처(`plugin/baton/libexec/baton`)와 Windows Go 런처(`cmd/baton-la
 | 항목 | 기대 |
 |---|---|
 | 빠른 경로 | 기대 SHA 의 `DATA/bin/v/<sha>/baton` 을 실행. 인자 그대로, 종료 코드 그대로, 모르는 하위 명령도 그대로 넘긴다 |
-| 자식 env 추가분 | `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, 이번 호출에서 설치했을 때만 `BATON_JUST_INSTALLED=1`. 부모 env 의 `BATON_JUST_INSTALLED` 는 지운다. `BATON_PARENT_PID` 는 sh 런처가 hook wait 에서만 준다(런처의 부모 pid), `BATON_LAUNCHER_PID` 도 sh 런처가 hook wait 에서만 준다(런처 자신의 pid) |
+| 자식 env 추가분 | `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, 이번 호출에서 설치했을 때만 `BATON_JUST_INSTALLED=1`. 부모 env 의 `BATON_JUST_INSTALLED` 는 지운다. `BATON_PARENT_PID` 는 sh 런처가 hook wait·session-start·session-end 에서만 준다(런처의 부모 pid), `BATON_LAUNCHER_PID` 도 sh 런처가 hook wait 에서만 준다(런처 자신의 pid) |
 | `launcher version` | 한 줄 `launcher=<버전> abi=1`, 종료 0 (sh 는 `launcher=sh-L1 abi=1`) |
 | `launcher <그 밖>` | stderr 1줄, 종료 1 |
 | 본 바이너리 없음 + `hook session-end` | 출력 없이 종료 0 |

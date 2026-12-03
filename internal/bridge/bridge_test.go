@@ -32,6 +32,9 @@ func setup(t *testing.T, h http.HandlerFunc) *Server {
 	if err := client.SaveState(dir, sid, client.SessionState{Name: "alice.mbp.api#1", SessionKey: "abc", Server: ts.URL}); err != nil {
 		t.Fatal(err)
 	}
+	if err := client.SetJoined(dir, sid); err != nil {
+		t.Fatal(err)
+	}
 	return NewServer(cfg)
 }
 
@@ -74,7 +77,7 @@ func TestInitializeAndList(t *testing.T) {
 		t.Fatal("capabilities.tools 없음")
 	}
 	tools := res[2]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 8 {
+	if len(tools) != 10 {
 		t.Fatalf("도구 %d개", len(tools))
 	}
 	for _, tl := range tools {
@@ -281,5 +284,237 @@ func TestDLPNormalizationAndSizeLimit(t *testing.T) {
 	big, _ := json.Marshal(map[string]any{"session_ref": sid, "to": []string{"grace"}, "kind": "info", "subject": "s", "text": strings.Repeat("a", 32*1024+1)})
 	if out, isErr := callText(t, s, "send", string(big)); !isErr || !strings.Contains(out, "32KiB") {
 		t.Fatalf("크기 상한: %v %s", isErr, out)
+	}
+}
+
+// setupUnjoined 는 join 기록·상태 파일이 없는 세션과 가짜 서버를 준비한다.
+func setupUnjoined(t *testing.T, h http.HandlerFunc) *Server {
+	t.Helper()
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli") // 개발 환경의 값이 새어 들어오지 않게 고정한다.
+	s := setup(t, h)
+	client.RemoveSession(s.cfg.DataDir, sid)
+	return s
+}
+
+func TestJoinRegistersAndWritesJoined(t *testing.T) {
+	var body map[string]any
+	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/sessions/register" {
+			t.Errorf("예상 밖 경로: %s", r.URL.Path)
+		}
+		json.NewDecoder(r.Body).Decode(&body)
+		w.Write([]byte(`{"name":"alice.mbp.api#3","session_key":"k-join"}`))
+	})
+	cwd := t.TempDir()
+	if err := client.SaveSeen(s.cfg.DataDir, sid, client.Seen{CWD: cwd, Source: "startup"}); err != nil {
+		t.Fatal(err)
+	}
+	out, isErr := callText(t, s, "join", `{"session_ref":"`+sid+`"}`)
+	if isErr || !strings.Contains(out, "alice.mbp.api#3") || !strings.Contains(out, sid) {
+		t.Fatalf("isError=%v %s", isErr, out)
+	}
+	if body["claude_session_id"] != sid || body["source"] != "join" || body["prev_session_key"] != nil {
+		t.Fatalf("register 본문: %v", body)
+	}
+	if !client.IsJoined(s.cfg.DataDir, sid) {
+		t.Fatal("join 기록이 없다")
+	}
+	if st, err := client.LoadState(s.cfg.DataDir, sid); err != nil || st.SessionKey != "k-join" || st.Name != "alice.mbp.api#3" {
+		t.Fatalf("상태 파일: %+v %v", st, err)
+	}
+}
+
+func TestJoinWithoutSeenFails(t *testing.T) {
+	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	out, isErr := callText(t, s, "join", `{"session_ref":"`+sid+`"}`)
+	if !isErr || !strings.Contains(out, "재시작") {
+		t.Fatalf("isError=%v %s", isErr, out)
+	}
+	if client.IsJoined(s.cfg.DataDir, sid) {
+		t.Fatal("seen 없이 join 됐다")
+	}
+}
+
+func TestJoinIdempotentPrevKey(t *testing.T) {
+	var prevs []any
+	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		json.NewDecoder(r.Body).Decode(&b)
+		prevs = append(prevs, b["prev_session_key"])
+		w.Write([]byte(`{"name":"alice.mbp.api#1","session_key":"k` + string(rune('0'+len(prevs))) + `"}`))
+	})
+	client.SaveSeen(s.cfg.DataDir, sid, client.Seen{CWD: t.TempDir()})
+	args := `{"session_ref":"` + sid + `"}`
+	for i := 0; i < 2; i++ {
+		if out, isErr := callText(t, s, "join", args); isErr {
+			t.Fatal(out)
+		}
+	}
+	if len(prevs) != 2 || prevs[0] != nil || prevs[1] != "k1" {
+		t.Fatalf("prev_session_key: %v", prevs)
+	}
+	if st, _ := client.LoadState(s.cfg.DataDir, sid); st.SessionKey != "k2" {
+		t.Fatalf("%+v", st)
+	}
+}
+
+func TestLeaveEndsAndRemovesRecords(t *testing.T) {
+	var endKey string
+	s := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sessions/end" {
+			endKey = r.Header.Get("X-Baton-Session")
+		}
+		w.WriteHeader(204)
+	})
+	client.WriteFile0600(filepath.Join(s.cfg.DataDir, "mailturn", sid), []byte("x"))
+	out, isErr := callText(t, s, "leave", `{"session_ref":"`+sid+`"}`)
+	if isErr || endKey != "abc" {
+		t.Fatalf("isError=%v key=%q %s", isErr, endKey, out)
+	}
+	if client.IsJoined(s.cfg.DataDir, sid) {
+		t.Fatal("join 기록이 남았다")
+	}
+	if _, err := client.LoadState(s.cfg.DataDir, sid); !os.IsNotExist(err) {
+		t.Fatalf("상태 파일이 남았다: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.DataDir, "mailturn", sid)); !os.IsNotExist(err) {
+		t.Fatal("mailturn 이 남았다")
+	}
+	// 다시 불러도 오류가 아니다.
+	if out, isErr := callText(t, s, "leave", `{"session_ref":"`+sid+`"}`); isErr {
+		t.Fatal(out)
+	}
+}
+
+// 토큰 회수(401)도 서버가 이미 끝낸 것으로 보고 로컬 기록을 지운다.
+func TestLeaveRemovesRecordsOnAlreadyEnded(t *testing.T) {
+	for _, code := range []int{401, 403, 410} {
+		s := setup(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) })
+		if out, isErr := callText(t, s, "leave", `{"session_ref":"`+sid+`"}`); isErr {
+			t.Fatalf("%d: %s", code, out)
+		}
+		if client.IsJoined(s.cfg.DataDir, sid) {
+			t.Fatalf("%d: join 기록이 남았다", code)
+		}
+	}
+}
+
+func TestLeaveKeepsRecordsOnServerFailure(t *testing.T) {
+	s := setup(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
+	if _, isErr := callText(t, s, "leave", `{"session_ref":"`+sid+`"}`); !isErr {
+		t.Fatal("서버 실패가 오류가 아니다")
+	}
+	if !client.IsJoined(s.cfg.DataDir, sid) {
+		t.Fatal("실패했는데 기록을 지웠다")
+	}
+}
+
+func TestUnjoinedToolsReturnJoinHint(t *testing.T) {
+	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	// 옛 자동 등록 상태 파일만 있는 경우도 미등록이다.
+	client.SaveState(s.cfg.DataDir, sid, client.SessionState{Name: "alice.mbp.api#1", SessionKey: "legacy"})
+	for _, name := range []string{"inbox", "directory", "ack", "get", "thread", "send", "reply"} {
+		out, isErr := callText(t, s, name, `{"session_ref":"`+sid+`"}`)
+		if !isErr || out != msgNotJoined || !strings.Contains(out, "/baton:join") {
+			t.Errorf("%s: isError=%v %q", name, isErr, out)
+		}
+	}
+}
+
+func TestWhoamiUnjoined(t *testing.T) {
+	var hits int
+	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		if r.URL.Path != "/v1/directory" || r.Header.Get("X-Baton-Session") != "" {
+			t.Errorf("등록 없이 토큰만 쓰는 GET 만 허용: %s %q", r.URL.Path, r.Header.Get("X-Baton-Session"))
+		}
+		w.Write([]byte(`{"sessions":[]}`))
+	})
+	out, isErr := callText(t, s, "whoami", `{"session_ref":"`+sid+`"}`)
+	if isErr || !strings.Contains(out, "미등록") || !strings.Contains(out, "session_ref="+sid) || !strings.Contains(out, "server_check=ok") || hits != 1 {
+		t.Fatalf("isError=%v hits=%d %s", isErr, hits, out)
+	}
+}
+
+func TestWhoamiUnjoinedServerCheckFailures(t *testing.T) {
+	// 토큰 거부
+	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		w.Write([]byte(`{"error":"unauthorized","message":"x"}`))
+	})
+	if out, isErr := callText(t, s, "whoami", `{"session_ref":"`+sid+`"}`); isErr || !strings.Contains(out, "server_check=token_invalid") {
+		t.Fatalf("token: isError=%v %s", isErr, out)
+	}
+	// 서버에 닿지 않음
+	s = setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) {})
+	s.cfg.ServerURL = "https://127.0.0.1:1"
+	if out, isErr := callText(t, s, "whoami", `{"session_ref":"`+sid+`"}`); isErr || !strings.Contains(out, "server_check=unreachable") {
+		t.Fatalf("unreachable: isError=%v %s", isErr, out)
+	}
+	// CA 불일치
+	s = setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지") })
+	s.cfg.CASHA256 = strings.Repeat("0", 64)
+	if out, isErr := callText(t, s, "whoami", `{"session_ref":"`+sid+`"}`); isErr || !strings.Contains(out, "server_check=ca_mismatch") {
+		t.Fatalf("ca: isError=%v %s", isErr, out)
+	}
+}
+
+func TestJoinErrorMessages(t *testing.T) {
+	seed := func(s *Server) {
+		if err := client.SaveSeen(s.cfg.DataDir, sid, client.Seen{CWD: t.TempDir(), Source: "startup"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 서버 연결 실패
+	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) {})
+	seed(s)
+	s.cfg.ServerURL = "https://127.0.0.1:1"
+	if out, isErr := callText(t, s, "join", `{"session_ref":"`+sid+`"}`); !isErr || !strings.Contains(out, "baton 서버에 연결할 수 없다") || !strings.Contains(out, "server_url") {
+		t.Fatalf("연결: isError=%v %s", isErr, out)
+	}
+	// CA 불일치
+	s = setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지") })
+	seed(s)
+	s.cfg.CASHA256 = strings.Repeat("0", 64)
+	if out, isErr := callText(t, s, "join", `{"session_ref":"`+sid+`"}`); !isErr || !strings.Contains(out, "/plugin 에서 ca_sha256 설정을 확인하라") {
+		t.Fatalf("CA: isError=%v %s", isErr, out)
+	}
+	// -p·SDK 세션: 재시작을 권하지 않는다.
+	s = setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지") })
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+	if out, isErr := callText(t, s, "join", `{"session_ref":"`+sid+`"}`); !isErr || !strings.Contains(out, "이 세션(-p·SDK)은 등록할 수 없다") || strings.Contains(out, "재시작") {
+		t.Fatalf("SDK: isError=%v %s", isErr, out)
+	}
+	// 적격인데 기록 없음: 재시작 후 다시.
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	if out, isErr := callText(t, s, "join", `{"session_ref":"`+sid+`"}`); !isErr || !strings.Contains(out, "재시작") || strings.Contains(out, "-p·SDK") {
+		t.Fatalf("기록 없음: isError=%v %s", isErr, out)
+	}
+}
+
+func TestSendRecipientNotFoundHint(t *testing.T) {
+	s := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`{"error":"recipient_not_found","message":"bob 의 살아 있는 세션이 없다"}`))
+	})
+	out, isErr := callText(t, s, "send", `{"session_ref":"`+sid+`","to":["bob"],"kind":"info","subject":"s","text":"t"}`)
+	if !isErr || !strings.Contains(out, "recipient_not_found") || !strings.Contains(out, "상대가 세션에서 /baton:join 해야 받을 수 있다") {
+		t.Fatalf("isError=%v %s", isErr, out)
+	}
+}
+
+func TestToolListHasJoinLeave(t *testing.T) {
+	names := map[string]bool{}
+	for _, tl := range toolList() {
+		names[tl.Name] = true
+		if tl.Name == "join" || tl.Name == "leave" {
+			req := tl.InputSchema["required"].([]string)
+			if len(req) != 1 || req[0] != "session_ref" {
+				t.Errorf("%s: required=%v", tl.Name, req)
+			}
+		}
+	}
+	if !names["join"] || !names["leave"] {
+		t.Fatalf("join·leave 가 목록에 없다: %v", names)
 	}
 }

@@ -207,14 +207,22 @@ run_hook() {
   if [ "${2:-}" = wait ]; then
     run_wait "$@"
   fi
+  # session-start·session-end 는 join 인계(carry)에 Claude 의 pid 가 필요하다. Go 런처처럼 BATON_PARENT_PID=$PPID 를 넘긴다.
+  # BATON_LAUNCHER_PID 는 wait 만 쓰므로 지운다. 나머지 hook 은 둘 다 지운다.
   unset BATON_PARENT_PID BATON_LAUNCHER_PID
+  case ${2:-} in
+    session-start|session-end)
+      BATON_PARENT_PID=$PPID
+      export BATON_PARENT_PID
+      ;;
+  esac
   "$BIN" "$@"
 }
 
 # 스텁 MCP(6.3). 도구를 하나도 내지 않는 줄 단위 JSON-RPC 2.0 서버. 출력은 ASCII 만.
 STUB_DEFAULT_PV=2025-06-18
-# 한국어 안내문의 유니코드 이스케이프본: "baton 바이너리를 설치하는 중이다. 메일 도구는 세션을 다시 시작한 뒤 쓸 수 있다. 사용자에게 재시작을 권하라."
-STUB_INSTRUCTIONS='baton \ubc14\uc774\ub108\ub9ac\ub97c \uc124\uce58\ud558\ub294 \uc911\uc774\ub2e4. \uba54\uc77c \ub3c4\uad6c\ub294 \uc138\uc158\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud55c \ub4a4 \uc4f8 \uc218 \uc788\ub2e4. \uc0ac\uc6a9\uc790\uc5d0\uac8c \uc7ac\uc2dc\uc791\uc744 \uad8c\ud558\ub77c.'
+# 한국어 안내문의 유니코드 이스케이프본: "baton 바이너리를 설치하는 중이다. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있고, 메일을 받으려면 그 세션에서 /baton:join 으로 등록해야 한다. 사용자에게 이를 안내하라."
+STUB_INSTRUCTIONS='baton \ubc14\uc774\ub108\ub9ac\ub97c \uc124\uce58\ud558\ub294 \uc911\uc774\ub2e4. \uba54\uc77c \ub3c4\uad6c\ub294 /restart(\uc5c6\uc73c\uba74 \uc138\uc158 \uc7ac\uc2dc\uc791) \ub4a4 \uc4f8 \uc218 \uc788\uace0, \uba54\uc77c\uc744 \ubc1b\uc73c\ub824\uba74 \uadf8 \uc138\uc158\uc5d0\uc11c /baton:join \uc73c\ub85c \ub4f1\ub85d\ud574\uc57c \ud55c\ub2e4. \uc0ac\uc6a9\uc790\uc5d0\uac8c \uc774\ub97c \uc548\ub0b4\ud558\ub77c.'
 # 본 바이너리는 있지만 실행되지 않을 때(깨진 파일)의 안내문: "baton 본 바이너리가 실행되지 않는다. /baton:doctor 로 launcher reinstall 을 한 뒤 세션을 다시 시작해야 메일 도구를 쓸 수 있다. 사용자에게 알려라."
 STUB_BROKEN_INSTRUCTIONS='baton \ubcf8 \ubc14\uc774\ub108\ub9ac\uac00 \uc2e4\ud589\ub418\uc9c0 \uc54a\ub294\ub2e4. /baton:doctor \ub85c launcher reinstall \uc744 \ud55c \ub4a4 \uc138\uc158\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud574\uc57c \uba54\uc77c \ub3c4\uad6c\ub97c \uc4f8 \uc218 \uc788\ub2e4. \uc0ac\uc6a9\uc790\uc5d0\uac8c \uc54c\ub824\ub77c.'
 

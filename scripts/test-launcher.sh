@@ -171,6 +171,10 @@ for entry in $SHELLS; do
   has "빠른 경로 env ($name)" 'LAUNCHED=1 ABI=1 JUST=unset PARENT=unset LPID=unset' "$OUT"
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" BATON_PARENT_PID=77 BATON_LAUNCHER_PID=77 -- hook prompt
   has "hook(wait 아님)는 부모 env 의 BATON_PARENT_PID·BATON_LAUNCHER_PID 를 지운다 ($name)" 'PARENT=unset LPID=unset' "$OUT"
+  for hk in session-start session-end; do
+    run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" BATON_PARENT_PID=77 BATON_LAUNCHER_PID=77 -- hook $hk
+    has "hook $hk 는 BATON_PARENT_PID 를 런처의 부모로 넘기고 LAUNCHER_PID 는 지운다 ($name)" "PARENT=$$ LPID=unset" "$OUT"
+  done
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" BATON_PARENT_PID=77 BATON_LAUNCHER_PID=77 -- other-sub
   has "run_bin 도 BATON_PARENT_PID·BATON_LAUNCHER_PID 를 지운다 ($name)" 'PARENT=unset LPID=unset' "$OUT"
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" -- exit 3
