@@ -432,3 +432,34 @@ func TestTouchSeen(t *testing.T) {
 		t.Fatal("없던 seen 이 생겼다")
 	}
 }
+
+// 등록에 성공하면 토큰 소유자(사람 id, 비밀 아님)를 DATA/owner 에 남긴다. claude plugin configure --json 은 token 을 마스킹하므로
+// PC 연결(pair)의 사람 힌트는 이 파일에서 읽는다. 토큰 자체는 파일에 없다.
+func TestRegisterRecordsOwner(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"name":"n","session_key":"k1"}`))
+	}))
+	defer ts.Close()
+	dir := t.TempDir()
+	ca := filepath.Join(dir, "ca.pem")
+	os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ts.Certificate().Raw}), 0o600)
+	tok := "btk_alice_" + strings.Repeat("A", 43)
+	cl, err := New(Config{ServerURL: ts.URL, Token: tok, CAPath: ca, DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadOwner(dir); got != "" {
+		t.Fatalf("등록 전 owner = %q", got)
+	}
+	if _, err := Register(context.Background(), cl, "s1", dir, "join", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadOwner(dir); got != "alice" {
+		t.Fatalf("owner = %q", got)
+	}
+	st, err := os.Stat(filepath.Join(dir, "owner"))
+	b, _ := os.ReadFile(filepath.Join(dir, "owner"))
+	if err != nil || st.Mode().Perm() != 0o600 || strings.Contains(string(b), "AAAA") {
+		t.Fatalf("owner 파일 = %v %q %v", st, b, err)
+	}
+}

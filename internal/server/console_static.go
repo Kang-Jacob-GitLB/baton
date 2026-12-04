@@ -29,6 +29,12 @@ var consoleAssets = map[string]string{
 	"app.css":     "text/css; charset=utf-8",
 	"icon.svg":    "image/svg+xml",
 	"icon-16.svg": "image/svg+xml",
+
+	"fonts/barlow-condensed-700.woff2": "font/woff2",
+	"fonts/barlow-condensed-800.woff2": "font/woff2",
+	"fonts/noto-sans-kr-400.woff2":     "font/woff2",
+	"fonts/noto-sans-kr-500.woff2":     "font/woff2",
+	"fonts/noto-sans-kr-700.woff2":     "font/woff2",
 }
 
 func serveConsoleAsset(name string) http.HandlerFunc {
@@ -38,7 +44,11 @@ func serveConsoleAsset(name string) http.HandlerFunc {
 			writeErr(w, errf(http.StatusNotFound, "not_found", "없는 경로"))
 			return
 		}
-		w.Header().Set("Content-Type", consoleAssets[name])
+		ct := consoleAssets[name]
+		w.Header().Set("Content-Type", ct)
+		if ct == "font/woff2" { // 글꼴(약 555KB)만 하루 캐시를 허용한다. 나머지 콘솔 응답은 no-store 다.
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		}
 		w.Write(b)
 	}
 }
@@ -58,6 +68,9 @@ func consoleStaticRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /console/static/app.css", consoleHeaders(serveConsoleAsset("app.css")))
 	mux.Handle("GET /console/static/icon.svg", consoleHeaders(serveConsoleAsset("icon.svg")))
 	mux.Handle("GET /console/static/icon-16.svg", consoleHeaders(serveConsoleAsset("icon-16.svg")))
+	for _, f := range []string{"barlow-condensed-700", "barlow-condensed-800", "noto-sans-kr-400", "noto-sans-kr-500", "noto-sans-kr-700"} {
+		mux.Handle("GET /console/static/fonts/"+f+".woff2", consoleHeaders(serveConsoleAsset("fonts/"+f+".woff2"))) // 와일드카드로 열지 않는다
+	}
 	mux.Handle("/console/", consoleHeaders(http.HandlerFunc(consoleNotFound)))
 }
 

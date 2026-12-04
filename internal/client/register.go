@@ -36,5 +36,6 @@ func Register(ctx context.Context, cl *Client, sid, cwd, source, prevKey string)
 	if res.SessionKey == "" {
 		return RegisterResult{}, errors.New("baton: 서버 응답에 session_key 가 없다")
 	}
+	cl.recordOwner() // 서버가 토큰을 받아들였다: 소유자 id 를 DATA/owner 에 남긴다(pair 의 사람 힌트)
 	return res, nil
 }

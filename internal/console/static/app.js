@@ -187,9 +187,9 @@
     defs.appendChild(m);
     s.appendChild(defs);
     var g = sv('g', { mask: 'url(#' + id + ')' });
-    g.appendChild(sv('rect', { x: '9.45', y: '29.59', width: '32', height: '14', rx: '7', transform: 'rotate(-35 25.45 36.59)', fill: '#bfe3ee' }));
+    g.appendChild(sv('rect', { x: '9.45', y: '29.59', width: '32', height: '14', rx: '7', transform: 'rotate(-35 25.45 36.59)', fill: '#f2c230' }));
     s.appendChild(g);
-    s.appendChild(sv('rect', { x: '22.55', y: '20.41', width: '32', height: '14', rx: '7', transform: 'rotate(-35 38.55 27.41)', fill: '#d6127e' }));
+    s.appendChild(sv('rect', { x: '22.55', y: '20.41', width: '32', height: '14', rx: '7', transform: 'rotate(-35 38.55 27.41)', fill: '#c4502f' }));
     return s;
   }
   function logo(cls) { return logoMark(cls); }
@@ -290,14 +290,62 @@
   function routeArt() {
     return h('div', { class: 'route-art', 'aria-hidden': 'true' }, [h('i'), h('i'), h('i')]);
   }
-  // 빈 상태 그림: 우표 붙은 봉투(장식, 텍스트 없음)
+  // 주자 픽토그램(범용 실루엣). 자세·색·움직임은 CSS 클래스(rr-*)로만 정한다.
+  function runnerG(pose, extra) {
+    var g = sv('g', { 'class': 'rr rr-' + pose + (extra ? ' ' + extra : '') });
+    var all = sv('g', { 'class': 'rr-all' });
+    var t = sv('g', { 'class': 'rr-t' });
+    t.appendChild(sv('circle', { cx: 17, cy: 6, r: 4, 'class': 'rr-h' }));
+    t.appendChild(sv('path', { d: 'M16 12 L15 24', 'class': 'rr-b' }));
+    t.appendChild(sv('path', { d: 'M16 14 L22 19 L27 15', 'class': 'rr-b rr-a1' }));
+    t.appendChild(sv('path', { d: 'M16 14 L10 19 L6 16', 'class': 'rr-b rr-a2' }));
+    all.appendChild(t);
+    function leg(n) {
+      var l = sv('g', { 'class': 'rr-l' + n });
+      l.appendChild(sv('path', { d: 'M15 24 L16 31', 'class': 'rr-b' }));
+      var k = sv('g', { 'class': 'rr-k' + n });
+      k.appendChild(sv('path', { d: 'M16 31 L15 38', 'class': 'rr-b' }));
+      l.appendChild(k);
+      return l;
+    }
+    all.appendChild(leg(1)); all.appendChild(leg(2));
+    if (pose === 'hold') t.appendChild(sv('rect', { x: 24.5, y: 9.4, width: 9, height: 3.6, rx: 1.8, 'class': 'rr-bt' }));
+    g.appendChild(all);
+    return g;
+  }
+  function runnerSvg(pose, cls) {
+    var s = sv('svg', { viewBox: '0 0 32 40', 'class': 'rr-svg' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', focusable: 'false' });
+    s.appendChild(runnerG(pose));
+    return s;
+  }
+  // 빈 상태 그림: 출발대에 웅크린 주자와 옆에 놓인 바통(장식, 텍스트 없음)
   function envelopeArt() {
     var s = sv('svg', { viewBox: '0 0 88 62', class: 'env-art', 'aria-hidden': 'true', focusable: 'false' });
-    s.appendChild(sv('rect', { x: 2, y: 6, width: 84, height: 54, rx: 6, class: 'env-b' }));
-    s.appendChild(sv('path', { d: 'M3 56 L33 31 M85 56 L55 31', class: 'env-s' }));
-    s.appendChild(sv('path', { d: 'M3 9 L44 40 L85 9', class: 'env-f' }));
-    s.appendChild(sv('rect', { x: 62, y: 14, width: 16, height: 19, rx: 1, class: 'env-st' }));
-    s.appendChild(sv('rect', { x: 66, y: 18, width: 8, height: 11, rx: 1, class: 'env-sti' }));
+    s.appendChild(sv('rect', { x: 2, y: 46, width: 84, height: 14, rx: 4, class: 'env-b' }));
+    s.appendChild(sv('path', { d: 'M2 46 H86', class: 'env-f' }));
+    s.appendChild(sv('path', { d: 'M14 46 L20 38 H25 L22 46 Z M26 46 L32 38 H37 L34 46 Z', class: 'env-s' }));
+    var g = sv('g', { transform: 'translate(10 8) scale(.9)' });
+    g.appendChild(runnerG('crouch'));
+    s.appendChild(g);
+    s.appendChild(sv('rect', { x: 56, y: 41, width: 20, height: 6, rx: 3, class: 'env-st' }));
+    return s;
+  }
+  // 인계 장면(메일 상세): 두 주자 사이로 바통이 넘어간다. 상태 0 대기·전달, 2 읽음, 3 확인. 바통 위치는 ps-N 클래스의 transition 으로 움직인다.
+  var passPrev = {};
+  function passIdx(state) { return { pending: 0, delivered: 1, read: 2, acked: 3 }[state]; }
+  function passScene(m) {
+    var n = passIdx(m.state);
+    if (n === undefined) return null;
+    var prev = passPrev[m.id];
+    passPrev[m.id] = n;
+    var s = sv('svg', { viewBox: '0 0 66 40', 'class': 'pass ps-' + (prev !== undefined && prev !== n ? prev : n), 'aria-hidden': 'true', focusable: 'false' });
+    var a = sv('g', { transform: 'translate(0 0)', 'class': 'pa' }); a.appendChild(runnerG('pass', n < 2 ? 'rr-go' : ''));
+    var b = sv('g', { transform: 'translate(24 0)', 'class': 'pb' }); b.appendChild(runnerG('pass', n >= 2 ? 'rr-go' : ''));
+    s.appendChild(a); s.appendChild(b);
+    s.appendChild(sv('rect', { x: 22.5, y: 11.6, width: 9, height: 3.6, rx: 1.8, 'class': 'ps-baton' }));
+    if (prev !== undefined && prev !== n) {
+      requestAnimationFrame(function () { requestAnimationFrame(function () { s.setAttribute('class', 'pass ps-' + n); }); });
+    }
     return s;
   }
   // 소인(우체국 도장): 상태와 보낸 날짜. 장식이며 같은 정보는 상태 배지에 이미 있다.
@@ -351,6 +399,7 @@
     while (n < kids.length && kids[n] && (kids[n].tagName === 'H1' || kids[n].tagName === 'P')) n++;
     var head = kids.slice(0, n), body = kids.slice(n);
     var card = h('div', { class: 'auth-card ticket-card' + (wide ? ' wide' : '') }, [
+      h('div', { class: 'auth-run', 'aria-hidden': 'true' }, h('i', null, runnerSvg('run'))),
       h('div', { class: 'auth-brand' }, [h('span', { class: 'stampwrap', 'aria-hidden': 'true' }, h('span', { class: 'stampbox' }, logo('big'))), h('span', { class: 'wm', text: 'baton' })]),
       head,
       body.length ? h('div', { class: 'perf', 'aria-hidden': 'true' }) : null,
@@ -383,6 +432,7 @@
     if (e.status === 429 && e.code === 'rate_limited') return ERR_KO.rate_limited;
     if (e.status === 429) return '시도가 너무 많습니다. 잠시 후 다시 시도하세요.';
     if (e.status === 0) return '서버에 연결할 수 없습니다.';
+    if (e.code === 'reissue_cooldown' && e.message) return e.message; // 원인(처음 설정·재설정)과 남은 시간이 서버 문구에 있다
     return ERR_KO[e.code] || e.message || ('오류 ' + e.status);
   }
   // 로그인 계열(속도 제한이 15분 창인 엔드포인트). 이 경로의 429 는 "15분 뒤" 문구를 쓴다.
@@ -689,9 +739,10 @@
       var id = idVal(f1), pw = f2.input.value;
       if (!id || !pw) return;
       go1.disabled = true; clear(err);
+      if (form.parentNode && form.closest) { var ac = form.closest('.auth-card'); if (ac) ac.classList.add('go'); }
       api('POST', '/login', { id: id, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
         f2.input.value = ''; setSession(d); startApp();
-      }, function (e) { go1.disabled = false; add(err, notice(errText(e), 'err')); });
+      }, function (e) { go1.disabled = false; var ac2 = form.closest && form.closest('.auth-card'); if (ac2) ac2.classList.remove('go'); add(err, notice(errText(e), 'err')); });
     }
     mount(authCard([
       h('h1', { text: 'baton 팀 콘솔' }),
@@ -1391,7 +1442,7 @@
       if (!soft) clear(det);
       var hop = m.thread_ai_hop !== undefined ? m.thread_ai_hop : (m.ai_hop || 0);
       var sts = stepsOf(m);
-      var tl = h('ol', { class: 'tl2' }, sts.map(function (s, i) {
+      var tl = h('ol', { class: 'tl2 n' + sts.length }, sts.map(function (s, i) {
         var nx = sts[i + 1];
         var cls = [];
         if (s.done) cls.push('done');
@@ -1399,6 +1450,7 @@
         if (s.done && (!nx || !nx.done)) cls.push('cur');
         if (s.done && nx && nx.done) cls.push('lk');
         return h('li', { class: cls.join(' ') || null }, [
+          h('span', { class: 'lg-n', 'aria-hidden': 'true', text: (i + 1) + '구간' }),
           h('div', { class: 'th' }, [h('b', { text: s.name }), s.at ? h('time', { text: fmtRel(s.at) }) : null]),
           h('small', { text: s.desc }), s.per || null
         ]);
@@ -1417,7 +1469,7 @@
           m.thread_id ? h('button', { type: 'button', class: 'link', title: '스레드 전체 보기', text: String(m.thread_id).slice(-6), on: { click: function () { go('#/t/' + pathId(m.thread_id)); } } }) : '-',
           ' · AI 연속 ' + hop + '건' + (m.thread_frozen ? ' (동결)' : '')
         ]),
-        h('h4', { class: 'sec', text: '진행 경로' }),
+        h('h4', { class: 'sec' }, [h('span', { text: '진행 경로' }), passScene(m)]),
         tl,
         h('h4', { class: 'sec', text: '본문' })
       ];
@@ -1613,6 +1665,154 @@
     });
   }
 
+  // ---- (5b) PC 연결 승인: /baton:token 이 낸 확인 코드로 그 PC 에 토큰을 내준다 ---------------------------
+  // 코드는 영숫자 8자를 XXXX-XXXX 로 보여 준다: 대문자로 바꾸고 하이픈·공백 등은 버린다.
+  function pairNorm(v) {
+    var c = String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    return c.length > 4 ? c.slice(0, 4) + '-' + c.slice(4) : c;
+  }
+  function pairCodeFromHash() {
+    var m = /[?&]code=([^&]*)/.exec(location.hash);
+    return m ? pairNorm(dec(m[1])) : '';
+  }
+  function pairRemain(sec) {
+    if (typeof sec !== 'number' || !isFinite(sec)) return '-';
+    if (sec <= 0) return '만료됨';
+    var m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+    return m + ':' + p2(s);
+  }
+  function pairLeft(d) { var t = toDate(d && d.expires_at); return t ? Math.max(0, Math.round((t.getTime() - Date.now()) / 1000)) : 0; }
+  function pairLabel(d) { return (d && d.label) || '(이름 없음)'; }
+  function pairIp(d) { return (d && d.ip) || '-'; }
+  function pairAt(d) { return d && d.created_at; }
+  function pairErr(e) {
+    if (e.code === 'pair_person_mismatch') return '이 연결 요청은 다른 사람 계정용입니다. 승인할 수 없습니다.';
+    if (e.code === 'password_changed') return '승인하는 사이 비밀번호가 바뀌었습니다. 새 비밀번호로 다시 승인하세요.';
+    if (e.code === 'invalid_request') return '확인 코드 형식이 맞지 않습니다. 8자리(예: ABCD-2345)를 확인하세요.';
+    if (e.code === 'pair_not_pending') return '이미 처리 중이거나 처리된 요청입니다. 그 PC 의 Claude Code 화면을 확인하세요.';
+    if (e.status === 404 || e.code === 'pair_not_found') return '없는 코드이거나 이미 만료됐습니다. 그 PC 의 Claude Code 에서 /baton:token 을 다시 실행해 새 코드를 받으세요.';
+    if (e.status === 429) return '시도가 너무 많습니다. 잠시 뒤 다시 하거나 터미널 입력 방식(baton token)으로 바꿀 수 있습니다.';
+    if (e.code === 'too_many_tokens' || e.status === 409) return '활성 토큰이 상한에 닿았습니다. 계정 화면에서 쓰지 않는 PC 의 토큰을 회수한 뒤 다시 승인하세요.';
+    if (e.code === 'reissue_cooldown') return '지금은 새 PC 를 연결할 수 없습니다. ' + errText(e);
+    return errText(e);
+  }
+  function showPair() {
+    renderTop('account', null);
+    S.seq++;
+    var out = h('div', { 'aria-live': 'polite' });
+    var body = h('div');
+    var timer = null;
+    S.cleanup = function () { if (timer) clearInterval(timer); };
+    function stopTimer() { if (timer) { clearInterval(timer); timer = null; } }
+    function frame(kids) {
+      return h('section', { class: 'card ticket pair' }, [
+        h('div', { class: 'stripe', 'aria-hidden': 'true' }),
+        h('div', { class: 'tk-h' }, [svg('ticket', 'big'), h('div', null, [h('h2', { text: 'PC 연결' }), h('span', { class: 'tk-exp', text: 'Claude Code 의 /baton:token 이 보여 준 확인 코드를 승인합니다' })])]),
+        h('div', { class: 'perf', 'aria-hidden': 'true' }),
+        kids
+      ]);
+    }
+    function showCodeForm(code, msg) {
+      stopTimer();
+      var f = field('pcode', '확인 코드', 'text', 'off', { class: 'big mono pair-code', maxlength: 9, placeholder: 'XXXX-XXXX', autocapitalize: 'characters', autocorrect: 'off', inputmode: 'text', enterkeyhint: 'go' });
+      f.input.value = code || '';
+      f.input.addEventListener('input', function (ev) { if (!ev.isComposing) f.input.value = pairNorm(f.input.value); });
+      var go1 = btn('조회', 'go', submit, { type: 'submit' });
+      function submit() {
+        var c = pairNorm(f.input.value);
+        clear(out);
+        if (c.length !== 9) { add(out, notice('확인 코드 8자리를 입력하세요. 예: ABCD-2345', 'err')); return; }
+        go1.disabled = true;
+        lookup(c, function () { go1.disabled = false; });
+      }
+      clear(body);
+      add(body, h('form', { on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [
+        h('p', { class: 'hint', text: '연결할 PC 의 Claude Code 에서 /baton:token 을 실행하면 확인 코드가 나옵니다. 코드는 몇 분만 유효합니다.' }),
+        f.nodes,
+        h('div', { class: 'acts' }, go1)
+      ]));
+      clear(out);
+      if (msg) add(out, notice(msg, 'err'));
+      try { f.input.focus(); } catch (x) { /* 무시 */ }
+    }
+    function lookup(code, done, fromLink) {
+      var body = { user_code: code };
+      if (fromLink) body.from_link = true;
+      api('POST', '/pair/lookup', body).then(function (d) {
+        if (done) done();
+        showApprove(code, d);
+      }, function (e) {
+        if (done) done();
+        showCodeForm(code, pairErr(e));
+      });
+    }
+    function showApprove(code, d) {
+      stopTimer();
+      var left = pairLeft(d);
+      var mism = !!(d && d.approver_ip && d.ip && d.approver_ip !== d.ip);
+      var remain = h('dd', { class: 'pair-left', text: pairRemain(left) });
+      var pw = field('pairpw', '현재 비밀번호 (승인 확인)', 'password', 'current-password');
+      var yes = btn('승인', 'go', approve, { type: 'submit' });
+      var no = btn('거절', 'ghost', deny, { type: 'button' });
+      var deadline = Date.now() + (left || 0) * 1000;
+      timer = setInterval(function () {
+        var r = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+        remain.textContent = pairRemain(r);
+        if (r <= 0) { stopTimer(); yes.disabled = true; clear(out); add(out, notice('코드가 만료됐습니다. 그 PC 의 Claude Code 에서 /baton:token 을 다시 실행하세요.', 'err')); }
+      }, 1000);
+      function approve() {
+        clear(out);
+        if (!pw.input.value) { add(out, notice('현재 비밀번호를 입력하세요.', 'err')); try { pw.input.focus(); } catch (x) { /* 무시 */ } return; }
+        yes.disabled = true; no.disabled = true;
+        api('POST', '/pair/approve', { user_code: code, password: pw.input.value }).then(function () {
+          stopTimer();
+          showDone(true);
+        }, function (e) {
+          yes.disabled = false; no.disabled = false; pw.input.value = '';
+          add(out, notice(e.code === 'invalid_credentials' ? '현재 비밀번호가 맞지 않습니다.' : pairErr(e), 'err'));
+          if (e.status === 404) stopTimer();
+        });
+      }
+      function deny() {
+        yes.disabled = true; no.disabled = true; clear(out);
+        api('POST', '/pair/deny', { user_code: code }).then(function () { stopTimer(); showDone(false); },
+          function (e) { yes.disabled = false; no.disabled = false; add(out, notice(pairErr(e), 'err')); });
+      }
+      clear(body);
+      add(body, [
+        mism ? h('div', { class: 'notice err pair-mism', role: 'alert' }, [svg('alert'), h('span', { class: 'nm' }, h('b', { text: '다른 컴퓨터에서 온 요청입니다. 원격 개발 서버에서 Claude Code 를 쓰는 경우가 아니면 승인하지 마세요.' }))]) : null,
+        h('div', { class: 'notice warn pair-warn', role: 'note' }, [svg('alert'), h('span', { class: 'nm' }, h('b', { text: '본인이 방금 이 PC 에서 /baton:token 을 실행한 게 아니면 승인하지 마세요. 승인하면 그 PC 가 당신 이름으로 메일을 주고받습니다.' }))]),
+        h('dl', { class: 'kv pair-kv' }, [
+          h('dt', { text: '요청 IP' }), h('dd', { class: 'pair-ip mono', text: pairIp(d) }),
+          h('dd', { class: 'hint pair-ipnote', text: "Claude Code 화면에 나온 '서버가 본 이 PC 주소'와 같은지 확인하세요." }),
+          d && d.approver_ip ? h('dt', { text: '이 브라우저 IP' }) : null, d && d.approver_ip ? h('dd', { class: 'mono', text: d.approver_ip }) : null,
+          h('dt', { text: '확인 코드' }), h('dd', { class: 'mono', text: code }),
+          h('dt', { text: 'PC 이름' }), h('dd', { class: 'pair-label' }, [pairLabel(d), h('span', { class: 'hint', text: ' (PC 가 밝힌 이름, 확인된 것 아님)' })]),
+          h('dt', { text: '요청 시각' }), h('dd', { text: fmtRel(pairAt(d)) }),
+          h('dt', { text: '남은 시간' }), remain
+        ]),
+        h('div', { class: 'perf', 'aria-hidden': 'true' }),
+        h('form', { class: 'pair-form', on: { submit: function (ev) { ev.preventDefault(); approve(); } } }, [
+          pw.nodes,
+          h('div', { class: 'acts pair-acts' }, [yes, no])
+        ])
+      ]);
+      clear(out);
+      try { pw.input.focus(); } catch (x) { /* 무시 */ }
+    }
+    function showDone(ok) {
+      clear(body); clear(out);
+      add(body, [
+        notice(ok ? '연결했습니다. 그 PC 의 Claude Code 에 저장이 끝나면 /restart 하세요.' : '거절했습니다. 그 PC 에는 토큰이 나가지 않습니다.', ok ? null : 'warn'),
+        h('div', { class: 'acts' }, [btn('다른 코드 입력', 'ghost', function () { location.hash = '#/pair'; showCodeForm('', null); }), btn('계정으로', 'ghost', function () { go('#/account'); })])
+      ]);
+    }
+    mount(h('div', { class: 'wrap narrowpage' }, [h('h1', { text: 'PC 연결' }), frame([body, out])]));
+    S.cleanup = function () { stopTimer(); };
+    var c0 = pairCodeFromHash();
+    if (c0.length === 9) { add(body, h('p', { class: 'hint', text: '조회 중' })); lookup(c0, null, true); } else showCodeForm(c0, null);
+  }
+
   // ---- (5) 계정·비밀번호·토큰 재발급 --------------------------------------
   function showAccount() {
     renderTop('account', null);
@@ -1755,6 +1955,10 @@
       h('div', { class: 'card' }, [
         h('h2', { text: '내 토큰 / PC' }),
         tkBody,
+        h('div', { class: 'tk-pair' }, [
+          h('p', { class: 'hint', text: '새 PC 는 Claude Code 에서 /baton:token 을 실행하면 확인 코드가 나옵니다. 그 코드를 여기서 승인하면 그 PC 가 연결됩니다.' }),
+          h('div', { class: 'acts' }, btn('PC 연결 코드 입력', 'ghost', function () { go('#/pair'); }))
+        ]),
         h('form', { class: 'tk-add', on: { submit: function (ev) { ev.preventDefault(); addToken(); } } }, [
           h('h3', { text: '이 PC용 토큰 추가 발급' }),
           h('p', { class: 'hint', text: 'PC 가 여러 대면 PC 마다 하나씩 발급하세요. 기존 토큰은 그대로 유지됩니다. 이미 설치한 PC 는 Claude Code 에서 /baton:token 으로 새 토큰만 바꾸면 됩니다.' }),
@@ -2198,9 +2402,9 @@
   function openSplit(key, id) {
     if (S.split && S.split.key === key) S.split.select(id); else showSplit(key, id);
   }
-  // #/team[/id]  #/mine/in[/id]  #/mine/out[/id]  #/m/id(구 링크)  #/t/tid  #/admin  #/account
+  // #/team[/id]  #/mine/in[/id]  #/mine/out[/id]  #/m/id(구 링크)  #/t/tid  #/admin  #/account  #/pair?code=XXXX-XXXX
   function route() {
-    var seg = location.hash.replace(/^#/, '').split('/').filter(Boolean);
+    var seg = location.hash.replace(/^#/, '').replace(/\?.*$/, '').split('/').filter(Boolean);
     var a1 = seg[1] ? dec(seg[1]) : '';
     if (!S.person && seg[0] !== 'admin') return;
     switch (seg[0]) {
@@ -2209,6 +2413,7 @@
       case 't': if (a1) { showThread(a1); break; } openSplit('team', ''); break;
       case 'admin': showAdmin(); break;
       case 'account': showAccount(); break;
+      case 'pair': showPair(); break;
       case 'team': openSplit('team', a1); break;
       default: openSplit('team', '');
     }
@@ -2287,13 +2492,46 @@
     return Math.floor(sec / 86400) + '일 전';
   }
   var SSTAT = { waiting: ['메일 대기 연결됨', 'ss-wait', '대기 훅이 서버에 붙어 있음'], working: ['대기 끊김(최근 신호)', 'ss-work', '대기 연결은 없지만 최근에 신호가 있었음'], quiet: ['신호 없음', 'ss-quiet', '최근 6분 동안 신호가 없음'] };
+  var STNOTE = '‘메일 대기 연결됨’은 세션의 대기 훅이 서버에 붙어 있다는 뜻이며, 대화 내내 유지되어 작업 중에도 이 값입니다. 세션이 실제로 무엇을 하는지는 알 수 없습니다. ‘대기 끊김’은 연결은 없지만 최근에 신호가 있었다는 뜻이고, ‘신호 없음’은 최근 6분 동안 신호가 없었다는 뜻입니다.';
   function sessStatus(st) {
     var d = SSTAT[st] || ['-', 'ss-quiet', ''];
     return h('span', { class: 'ss ' + d[1], title: d[2] }, [h('i', { 'aria-hidden': 'true' }), document.createTextNode(d[0])]);
   }
   // rows: [{name, person, status, created, last_seen}], opt.group: 사람별로 묶음, opt.empty: 빈 안내 노드
+  // 레인 위치(0~10): 대기 연결됨=앞쪽, 대기 끊김=마지막 신호가 최근일수록 앞으로, 신호 없음=출발선 근처
+  function lanePos(r) {
+    if (r.status === 'waiting') return 9;
+    if (r.status !== 'working') return 1;
+    var d = toDate(r.last_seen), age = d ? (Date.now() - d.getTime()) / 1000 : 360;
+    return 3 + Math.round(Math.max(0, Math.min(1, 1 - age / 360)) * 3);
+  }
+  // 접속 세션을 사람별 레인 묶음으로: 레인 번호 · 트랙 위 주자(이름 칩+복사) · 상태·시각
+  function sessLanes(rows) {
+    var order = [], by = {};
+    rows.forEach(function (r) { if (!by[r.person]) { by[r.person] = []; order.push(r.person); } by[r.person].push(r); });
+    var root = h('div', { class: 'lanes' });
+    order.forEach(function (p) {
+      var ol = h('ol', { class: 'lane-list' });
+      by[p].forEach(function (r, i) {
+        var nm = h('code', { class: 'sname', text: r.name });
+        var d = SSTAT[r.status] || ['-', 'ss-quiet', ''];
+        ol.appendChild(h('li', { class: 'lane ' + d[1] }, [
+          h('span', { class: 'ln', 'aria-hidden': 'true', text: String(i + 1) }),
+          h('div', { class: 'lt' }, h('div', { class: 'rn pos-' + lanePos(r) }, [runnerSvg(r.status === 'waiting' ? 'hold' : r.status === 'working' ? 'run' : 'stand', 'rr-lane'), nm, copyBtn(function () { return r.name; }, nm, '세션 이름')])),
+          h('div', { class: 'lm' }, [
+            sessStatus(r.status),
+            h('span', { class: 'c-seen' }, ['활동 ', h('time', { 'data-t': r.last_seen, title: fmtTime(r.last_seen), text: ago(r.last_seen) })]),
+            h('span', { class: 'c-reg', title: fmtTime(r.created), text: '등록 ' + ago(r.created) })
+          ])
+        ]));
+      });
+      root.appendChild(h('section', { class: 'lg' }, [h('div', { class: 'lg-h' }, [avatar(p), h('b', { text: p }), h('span', { class: 'sgn', text: by[p].length + '개' })]), ol]));
+    });
+    return root;
+  }
   function sessTable(rows, opt) {
     if (!rows.length) return opt.empty;
+    if (opt.group) return h('div', { class: 'stwrap' }, [h('div', { class: 'stw' }, sessLanes(rows)), h('p', { class: 'stnote', text: STNOTE })]);
     var tb = h('tbody');
     var last = null;
     function item(r) {
@@ -2318,7 +2556,7 @@
     var head = h('tr', null, [h('th', { scope: 'col', text: '세션 이름' }), opt.group || opt.mine ? null : h('th', { scope: 'col', text: '사람' }), h('th', { scope: 'col', text: '상태' }), h('th', { scope: 'col', text: '마지막 활동' }), h('th', { scope: 'col', text: '등록' })]);
     return h('div', { class: 'stwrap' }, [
       h('div', { class: 'stw' }, h('table', { class: 'stbl' }, [h('thead', null, head), tb])),
-      h('p', { class: 'stnote', text: '‘메일 대기 연결됨’은 세션의 대기 훅이 서버에 붙어 있다는 뜻이며, 대화 내내 유지되어 작업 중에도 이 값입니다. 세션이 실제로 무엇을 하는지는 알 수 없습니다. ‘대기 끊김’은 연결은 없지만 최근에 신호가 있었다는 뜻이고, ‘신호 없음’은 최근 6분 동안 신호가 없었다는 뜻입니다.' })
+      h('p', { class: 'stnote', text: STNOTE })
     ]);
   }
   // 표 안의 상대 시각만 다시 쓴다(서버 호출 없음).

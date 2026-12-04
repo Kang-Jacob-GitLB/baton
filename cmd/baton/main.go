@@ -31,6 +31,7 @@ const usage = `사용법: baton <서브커맨드> [인자]
   bridge  (MCP stdio)
   hook    session-start|prompt|wait|pretool|session-end
   token   [--stdin]  (새 토큰을 에코 없이 입력받아 플러그인 설정에 저장. Claude Code 밖 터미널에서 실행)
+          pair-start [--label L] | pair-wait [--timeout 9m]  (콘솔 승인으로 토큰 교체, TTY 불필요)
   version
 `
 

@@ -52,6 +52,7 @@ type Server struct {
 	tc            tokenCache     // 활성 토큰 해시 집합(DLP 실재 토큰 판정)
 	dist          *distState     // /dist 인덱스·동시 제한
 	consoleRL     consoleLimits  // 콘솔 로그인·초대·재발급 속도 제한
+	pair          *pairStore     // 장치 승인(PC 연결) 대기 요청(메모리)
 
 	// hashHook 은 테스트에서 비밀번호 해시 계산 중간(DB 트랜잭션 밖)에 끼어드는 용도다(운영에서는 nil).
 	hashHook func()
@@ -96,6 +97,7 @@ func New(cfg Config) *Server {
 	}
 	s := &Server{cfg: cfg, db: cfg.DB, notify: newNotifier(), waiters: map[int64]*waiter{}, fails: newFailTracker(), rejects: newFailTracker(), regRate: newRateCounter(time.Minute), sendSess: newRateCounter(10 * time.Minute), sendPerson: newRateCounter(10 * time.Minute), sending: map[int64]int{}, sendingPerson: map[string]int{}}
 	s.consoleRL = newConsoleLimits(cfg.HashConcurrency)
+	s.pair = newPairStore()
 	s.dist = newDistState(s)
 	return s
 }
@@ -113,6 +115,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/messages/{id}/ack", s.session(s.handleAck))
 	mux.HandleFunc("GET /v1/threads/{thread_id}", s.session(s.handleThread))
 	mux.HandleFunc("GET /v1/wait", s.session(s.handleWait))
+	// 장치 승인은 무인증이다: start 는 IP 별 제한, poll 은 256비트 device_code 가 자격이다(docs/API.md).
+	mux.HandleFunc("POST /v1/pair/start", s.handlePairStart)
+	mux.HandleFunc("POST /v1/pair/poll", s.handlePairPoll)
 	// /dist 는 인증 래퍼를 쓰지 않는다(docs/DIST.md 3.1). 바이너리는 SHA 로 검증되고 ca.pem 은 공개물이다.
 	mux.HandleFunc("GET /dist/sha256/{sha}", s.handleDistBinary)
 	mux.HandleFunc("GET /dist/ca.pem", s.handleDistCA)
@@ -189,6 +194,9 @@ func (s *Server) Sweep() error {
 	if err == nil {
 		s.fails.commit(snap)
 		s.rejects.commit(rsnap)
+	}
+	if perr := s.pairReap(); err == nil { // 수령되지 않은 승인 토큰 회수
+		err = perr
 	}
 	return err
 }

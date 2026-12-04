@@ -290,6 +290,29 @@ func TestConsoleStaticAndNotFound(t *testing.T) {
 	}
 }
 
+// 글꼴(woff2)은 허용 목록의 5개만 서빙하고, 글꼴만 하루 캐시를 허용한다(나머지 콘솔 응답은 no-store).
+func TestConsoleFontsServed(t *testing.T) {
+	e := newEnv(t, time.Second, time.Millisecond)
+	for _, n := range []string{"barlow-condensed-700", "barlow-condensed-800", "noto-sans-kr-400", "noto-sans-kr-500", "noto-sans-kr-700"} {
+		p := "/console/static/fonts/" + n + ".woff2"
+		r := e.c(creq{method: "GET", path: p})
+		h := r.hdr
+		if r.status != 200 || h.Get("Content-Type") != "font/woff2" || h.Get("Cache-Control") != "public, max-age=86400" ||
+			h.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(h.Get("Content-Security-Policy"), "default-src 'self'") ||
+			len(r.raw) < 4 || string(r.raw[:4]) != "wOF2" {
+			t.Fatalf("%s = %d %v", p, r.status, h)
+		}
+	}
+	for _, p := range []string{"/console/static/fonts/x.woff2", "/console/static/fonts/", "/console/static/fonts/README.md", "/console/static/fonts/OFL-NotoSansKR.txt"} {
+		if r := e.c(creq{method: "GET", path: p}); r.status != 404 {
+			t.Fatalf("%s = %d", p, r.status)
+		}
+	}
+	if r := e.c(creq{method: "GET", path: "/console/static/app.css"}); r.hdr.Get("Cache-Control") != "no-store" {
+		t.Fatalf("글꼴이 아닌 정적 자산은 no-store 여야 한다: %v", r.hdr)
+	}
+}
+
 func TestConsoleCSRFAndOrigin(t *testing.T) {
 	e := newEnv(t, time.Second, time.Millisecond)
 	jt, mt := e.person("frank"), e.person("grace")

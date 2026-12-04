@@ -94,6 +94,20 @@ func New(cfg Config) (*Client, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	return newClient(cfg)
+}
+
+// NewAnonymous 는 토큰 없이(Authorization 헤더 없이) 부르는 클라이언트다. 장치 승인(/v1/pair/*)처럼 무인증 엔드포인트용이며
+// cfg.Token 이 있어도 보내지 않는다. CA 고정·TLS 1.3·프록시 미사용은 New 와 같다.
+func NewAnonymous(cfg Config) (*Client, error) {
+	cfg.Token = ""
+	if err := cfg.validateServer(); err != nil {
+		return nil, err
+	}
+	return newClient(cfg)
+}
+
+func newClient(cfg Config) (*Client, error) {
 	tc, err := TLSConfig(cfg.CAPath, cfg.CASHA256)
 	if err != nil {
 		return nil, err
@@ -124,7 +138,9 @@ func (c *Client) Do(ctx context.Context, method, path, session string, body, out
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	if c.cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	}
 	if session != "" {
 		req.Header.Set("X-Baton-Session", session)
 	}

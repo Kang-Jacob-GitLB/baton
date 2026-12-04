@@ -372,5 +372,29 @@ if command -v python3 >/dev/null 2>&1; then
   mksrc "$T/src"; mkdir -p "$T/src/docs/images"; mkpng "$T/src/docs/images/a.png"; head -c 1048700 /dev/zero | tr '\0' 'a' >> "$T/src/docs/images/a.png"; run "PNG 거부: 1MiB 초과" 1
 fi
 
+# 글꼴: internal/console/static/fonts/ 바로 아래 *.woff2 만, wOF2 시그니처·헤더 길이·크기 상한을 지킬 때 허용한다.
+mkwoff() { # 출력파일 [추가바이트수] : 헤더 length 필드가 실제 크기와 같은 가짜 woff2(32바이트 + 추가)
+  _n=$((32 + ${2:-0}))
+  printf 'wOF2\000\001\000\000' > "$1"
+  printf "$(printf '\\%03o\\%03o\\%03o\\%03o' $((_n >> 24 & 255)) $((_n >> 16 & 255)) $((_n >> 8 & 255)) $((_n & 255)))" >> "$1"
+  head -c $((_n - 12)) /dev/zero >> "$1"
+}
+putwoff() { # 설명 기대(0|1) 소스내경로 [추가바이트수]
+  mksrc "$T/src"
+  mkdir -p "$(dirname "$T/src/$3")"
+  mkwoff "$T/src/$3" "${4:-0}"
+  run "$1" "$2"
+  rm -f "$T/src/$3"
+}
+putwoff "woff2 허용(fonts 바로 아래)" 0 internal/console/static/fonts/a.woff2
+putwoff "woff2 거부: 경로 밖" 1 internal/console/static/a.woff2
+putwoff "woff2 거부: fonts 하위 디렉터리" 1 internal/console/static/fonts/sub/a.woff2
+putwoff "woff2 거부: 크기 초과" 1 internal/console/static/fonts/a.woff2 524300
+mksrc "$T/src"; mkdir -p "$T/src/internal/console/static/fonts"; mkwoff "$T/src/internal/console/static/fonts/a.woff2"; printf 'x' >> "$T/src/internal/console/static/fonts/a.woff2"; run "woff2 거부: 헤더 길이 불일치" 1
+mksrc "$T/src"; mkdir -p "$T/src/internal/console/static/fonts"; mkwoff "$T/src/internal/console/static/fonts/a.woff2"; printf 'wOFF' | dd of="$T/src/internal/console/static/fonts/a.woff2" conv=notrunc 2>/dev/null; run "woff2 거부: 시그니처 아님" 1
+mksrc "$T/src"; mkdir -p "$T/src/internal/console/static/fonts"; mkwoff "$T/src/internal/console/static/fonts/a.woff2"; printf 'btk''_0123456789abcdefghij' >> "$T/src/internal/console/static/fonts/a.woff2"; run "woff2 거부: btk_ 토큰이 섞임" 1
+mksrc "$T/src"; mkdir -p "$T/src/internal/console/static/fonts"; printf 'OTTO' > "$T/src/internal/console/static/fonts/a.otf"; run "글꼴 거부: otf" 1
+mksrc "$T/src"; mkdir -p "$T/src/internal/console/static/fonts"; printf '라이선스 원문\n' > "$T/src/internal/console/static/fonts/OFL-X.txt"; run "fonts 의 텍스트 라이선스 허용" 0
+
 echo "통과 $pass, 실패 $failn"
 [ "$failn" -eq 0 ]

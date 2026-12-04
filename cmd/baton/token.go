@@ -27,6 +27,8 @@ var tokenFormat = regexp.MustCompile(`^btk_[a-z0-9]+_[A-Za-z0-9_-]{43}$`)
 const pluginID = "baton@baton"
 
 const tokenUsage = `사용법: baton token [--stdin] [--data DIR]
+       baton token pair-start [--label 이름] [--data DIR]   (PC 연결 요청을 만들고 콘솔 승인 코드·링크를 출력)
+       baton token pair-wait [--timeout 9m] [--data DIR]    (콘솔 승인을 기다려 새 토큰을 저장. TTY 불필요)
   Claude Code 밖의 터미널에서 실행한다. 새 토큰을 에코 없이 입력받아 서버에서 유효한지 확인한 뒤
   플러그인 설정(claude plugin configure baton@baton)에 저장한다. 토큰은 인자·환경변수·출력에 쓰지 않는다.
   --stdin  TTY 가 아닌 표준입력(파이프)에서 한 줄을 읽는다
@@ -47,6 +49,11 @@ type tokenDeps struct {
 	findClaude func() (string, error)
 	getenv     func(string) string
 	verify     func(ctx context.Context, cfg client.Config) error
+	// 아래는 pair-start·pair-wait 용이다. 비면 운영 기본값을 쓴다.
+	anon     func(cfg client.Config) (*client.Client, error) // 토큰 없이 서버를 부르는 클라이언트
+	sleep    func(ctx context.Context, d time.Duration)
+	now      func() time.Time
+	hostname func() (string, error)
 }
 
 func runToken(args []string) int {
@@ -64,6 +71,9 @@ func runToken(args []string) int {
 }
 
 func tokenMain(args []string, d tokenDeps) int {
+	if len(args) > 0 && (args[0] == "pair-start" || args[0] == "pair-wait") {
+		return pairMain(args[0], args[1:], d)
+	}
 	fs := flag.NewFlagSet("token", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	useStdin := fs.Bool("stdin", false, "")
@@ -91,13 +101,25 @@ func tokenMain(args []string, d tokenDeps) int {
 		return 2
 	}
 
-	cfg, err := loadPluginConfig(d, claude, *dataFlag)
+	cfg, _, err := loadPluginConfig(d, claude, *dataFlag)
 	if err != nil {
 		say("baton: 플러그인 설정을 읽지 못했다: %v", redact(err.Error(), tok))
 		return 1
 	}
 	cfg.Token = tok
 
+	if rc := verifyAndSave(d, claude, cfg, say); rc != 0 {
+		return rc
+	}
+	_ = client.SaveOwner(cfg.DataDir, client.OwnerOf(tok))
+	fmt.Fprintln(d.stdout, "토큰을 바꿨다. Claude Code 를 다시 시작하고(/restart, Windows 는 /exit 후 claude --continue) 메일 받을 세션에서 /baton:join 하라.")
+	return 0
+}
+
+// verifyAndSave 는 cfg.Token 을 서버에서 확인(GET /v1/directory)하고 맞으면 플러그인 설정에 저장한다.
+// 실패하면 안내를 say 로 내고 비0 을 돌려준다(설정은 바꾸지 않는다). 토큰은 argv·출력에 쓰지 않는다.
+func verifyAndSave(d tokenDeps, claude string, cfg client.Config, say func(string, ...any)) int {
+	tok := cfg.Token
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := d.verify(ctx, cfg); err != nil {
@@ -117,7 +139,8 @@ func tokenMain(args []string, d tokenDeps) int {
 
 	body, err := json.Marshal(map[string]string{"token": tok})
 	if err != nil {
-		return fail("토큰 인코딩 실패")
+		say("baton: 토큰 인코딩 실패")
+		return 1
 	}
 	saveCtx, saveCancel := context.WithTimeout(context.Background(), 30*time.Second) // 확인에 쓴 시간과 무관하게 저장 한도를 따로 준다
 	defer saveCancel()
@@ -129,7 +152,6 @@ func tokenMain(args []string, d tokenDeps) int {
 		}
 		return 1
 	}
-	fmt.Fprintln(d.stdout, "토큰을 바꿨다. Claude Code 를 다시 시작하고(/restart, Windows 는 /exit 후 claude --continue) 메일 받을 세션에서 /baton:join 하라.")
 	return 0
 }
 
@@ -157,9 +179,9 @@ func readToken(d tokenDeps, useStdin bool) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
-// loadPluginConfig 는 `claude plugin configure --json` 의 inputs 에서 server_url·ca_sha256 만 읽는다.
-// 출력에는 token 필드가 있을 수 있으나 구조체에 담지 않고 어디에도 쓰지 않는다. BATON_* 환경변수가 있으면 그것이 우선한다.
-func loadPluginConfig(d tokenDeps, claude, dataFlag string) (client.Config, error) {
+// loadPluginConfig 는 `claude plugin configure --json` 의 inputs 에서 server_url·ca_sha256 을 읽고, 이 PC 의 토큰 소유자 id 를
+// 돌려준다(pair 요청의 사람 힌트). 진짜 claude 는 token 을 마스킹해 내므로 DATA/owner 를 대신 읽는다. 토큰 값은 구조체에 담지 않고 어디에도 쓰지 않는다. BATON_* 환경변수가 있으면 그것이 우선한다.
+func loadPluginConfig(d tokenDeps, claude, dataFlag string) (client.Config, string, error) {
 	var cfg client.Config
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -174,24 +196,40 @@ func loadPluginConfig(d tokenDeps, claude, dataFlag string) (client.Config, erro
 		if detail != "" {
 			msg += ": " + detail
 		}
-		return cfg, errors.New(msg)
+		return cfg, "", errors.New(msg)
 	}
 	out = jsonObject(out)
 	var doc struct {
 		Inputs struct {
 			ServerURL string `json:"server_url"`
 			CASHA256  string `json:"ca_sha256"`
+			Token     string `json:"token"`
 		} `json:"inputs"`
 	}
 	if err := json.Unmarshal(out, &doc); err != nil {
-		return cfg, errors.New("claude plugin configure --json 출력을 해석하지 못했다")
+		return cfg, "", errors.New("claude plugin configure --json 출력을 해석하지 못했다")
 	}
 	cfg.ServerURL = firstNonEmpty(d.getenv("BATON_SERVER"), doc.Inputs.ServerURL, client.DefaultServer)
 	cfg.CASHA256 = client.NormalizeSHA(firstNonEmpty(d.getenv("BATON_CA_SHA256"), doc.Inputs.CASHA256))
 	cfg.DataDir = firstNonEmpty(dataFlag, d.getenv("BATON_DATA"), d.getenv("CLAUDE_PLUGIN_DATA"), defaultDataDir(d.getenv))
 	cfg.CAPath = firstNonEmpty(d.getenv("BATON_CA"), filepath.Join(cfg.DataDir, "ca.pem"))
-	return cfg, nil
+	hint := personHint(doc.Inputs.Token) // 진짜 claude 는 token 을 "" 로 마스킹하므로 보통 비어 있다
+	if hint == "" {
+		hint = client.LoadOwner(cfg.DataDir) // 훅·bridge·저장 성공 때 남긴 DATA/owner
+	}
+	return cfg, hint, nil
 }
+
+// personHint 는 기존 토큰에서 소유자 id(btk_<id>_ 접두)만 꺼낸다. 토큰의 나머지는 어디에도 담거나 쓰지 않는다.
+func personHint(tok string) string {
+	m := personPrefix.FindStringSubmatch(tok)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+var personPrefix = regexp.MustCompile(`^btk_([a-z][a-z0-9]{1,15})_`)
 
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {

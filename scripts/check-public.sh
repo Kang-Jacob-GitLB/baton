@@ -8,6 +8,7 @@
 #   BATON_EXPORT_ALLOW_NO_DENYLIST=1  거부 목록이 없거나 비어도 경고만 하고 진행(시험용. 기본은 fail-closed)
 #   CHECK_PUBLIC_REQUIRE_CLEAN=1      추적 파일에 미커밋 변경이 있으면 실패(기본은 경고만. 공개 직전에는 1 로 돈다)
 # 허용: docs/images/ 바로 아래 *.png 는 시그니처·청크 목록·크기(1 MiB)를 검사하고 통과하면 텍스트 검사를 하지 않는다(메타데이터 청크가 있으면 거부).
+# 허용: internal/console/static/fonts/ 바로 아래 *.woff2 는 wOF2 시그니처·헤더 길이=파일 크기·크기(512 KiB)를 검사하고 통과하면 텍스트 검사를 하지 않는다(다른 경로의 글꼴 파일은 거부).
 # 거부: ELF·PE·Mach-O 매직, 알 수 없는 바이너리(NUL, UTF-8 이 아님, \t\r\n\f 외 제어 문자), *.pem *.key *.p12 *.pfx *.ppk *.asc *.gpg *.kdbx *.exe(대소문자 무시),
 #       PRIVATE/SECRET KEY 블록(BEGIN ... PRIVATE KEY·SECRET KEY: RSA·EC·OPENSSH·ENCRYPTED·PGP·SSH2 등)과 PuTTY 키 파일, btk_ 토큰,
 #       사설 IP(RFC1918, 100.64.0.0/10, IPv6 ULA fc00::/7), 거부 목록 호스트명(파일·디렉터리 이름 포함),
@@ -178,6 +179,20 @@ png_check() {
   return 0
 }
 
+# internal/console/static/fonts/ 바로 아래의 *.woff2 만 허용한다. wOF2 시그니처, 헤더 length 필드(오프셋 8, 빅엔디언)가 실제 크기와 같은지, 크기 상한(512 KiB)을 본다.
+# 압축된 본문은 읽을 수 없으니 토큰·개인 키 문자열만 바이너리로 찾는다(글꼴 이름 표는 fonts/README.md 의 서브셋 명령으로 필요한 항목만 남긴다).
+FONT_DIR=internal/console/static/fonts
+FONT_MAX=524288
+font_check() {
+  FONT_ERR=
+  _sz=$(wc -c < "$1" | tr -d ' ')
+  if [ "$_sz" -gt "$FONT_MAX" ]; then FONT_ERR="크기가 ${FONT_MAX} 바이트를 넘는다"; return 1; fi
+  if [ "$(od -An -v -tx1 -N4 "$1" | tr -d ' \n')" != 774f4632 ]; then FONT_ERR="wOF2 시그니처가 아니다"; return 1; fi
+  _len=$((0x$(od -An -v -tx1 -j 8 -N4 "$1" | tr -d ' \n')))
+  if [ "$_len" -ne "$_sz" ]; then FONT_ERR="헤더 길이($_len)가 파일 크기($_sz)와 다르다"; return 1; fi
+  return 0
+}
+
 has_personal() {
   grep -Eoa -e "$EMAIL_RE" "$1" 2>/dev/null | grep -Eiv "$EMAIL_OK" | sed 's/^/메일 주소 /' || true
   grep -Eoa -e "$HOME_USER_RE" "$1" 2>/dev/null | grep -Eiv "$HOME_USER_OK" | sed 's/^[^/A-Za-z]*//; s/^/개인 홈 경로 /' || true
@@ -251,6 +266,16 @@ while IFS= read -r tl; do
       if LC_ALL=C grep -aEq -e "$PRIVKEY" "$f"; then bad "$rel: PRIVATE KEY 블록"; fi
       continue
       ;;
+  esac
+  case $lrel in
+    "$FONT_DIR"/*/*) bad "$rel: 글꼴은 $FONT_DIR 바로 아래에만 둘 수 있다"; continue ;;
+    "$FONT_DIR"/*.woff2)
+      if font_check "$f"; then :; else bad "$rel: woff2 거부: $FONT_ERR"; fi
+      if LC_ALL=C grep -aEq "$TOKEN" "$f"; then bad "$rel: btk_ 토큰 패턴"; fi
+      if LC_ALL=C grep -aEq -e "$PRIVKEY" "$f"; then bad "$rel: PRIVATE KEY 블록"; fi
+      continue
+      ;;
+    *.woff2|*.woff|*.ttf|*.otf|*.ttc) bad "$rel: 허용되지 않는 글꼴 파일(허용 위치 $FONT_DIR/*.woff2)"; continue ;;
   esac
   magic=$(od -An -tx1 -N4 "$f" | tr -d ' \n')
   case $magic in

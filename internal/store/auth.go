@@ -57,12 +57,12 @@ func (t *Tx) checkEnabled(id string) error {
 }
 
 // ErrInvalidLabel 은 토큰 라벨이 규칙(최대 40자, 제어문자 없음)을 어길 때의 오류다.
-var ErrInvalidLabel = errors.New("라벨은 40자 이하이고 제어문자를 포함할 수 없다")
+var ErrInvalidLabel = errors.New("라벨은 40자 이하이고 제어·서식 문자(방향 전환·폭 0 등)를 포함할 수 없다")
 
 // CleanLabel 은 라벨의 앞뒤 공백을 지우고 규칙을 확인한다.
 func CleanLabel(l string) (string, error) {
 	l = strings.TrimSpace(l)
-	if utf8.RuneCountInString(l) > MaxTokenLabel || strings.IndexFunc(l, unicode.IsControl) >= 0 {
+	if utf8.RuneCountInString(l) > MaxTokenLabel || strings.IndexFunc(l, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) >= 0 {
 		return "", ErrInvalidLabel
 	}
 	return l, nil

@@ -61,11 +61,19 @@ func LoadConfig() Config {
 
 // Validate 는 서버 호출에 필요한 값이 모두 있는지 본다.
 func (c Config) Validate() error {
-	if u, err := url.Parse(c.ServerURL); err != nil || u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("baton: server_url 은 https:// 주소여야 한다: %q", c.ServerURL)
+	if err := c.validateServer(); err != nil {
+		return err
 	}
 	if c.Token == "" {
 		return errors.New("baton: 토큰이 설정되지 않았다 (BATON_TOKEN 또는 플러그인 token 옵션)")
+	}
+	return nil
+}
+
+// validateServer 는 토큰을 뺀 서버 호출 설정(주소·CA 경로)을 본다.
+func (c Config) validateServer() error {
+	if u, err := url.Parse(c.ServerURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("baton: server_url 은 https:// 주소여야 한다: %q", c.ServerURL)
 	}
 	if c.CAPath == "" {
 		return errors.New("baton: CA 경로를 알 수 없다 (BATON_CA 또는 CLAUDE_PLUGIN_DATA/ca.pem)")

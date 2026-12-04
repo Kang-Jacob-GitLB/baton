@@ -62,3 +62,5 @@ Claude Code 로 이 저장소를 고칠 때의 지침은 [CLAUDE.md](CLAUDE.md).
 ## 라이선스
 
 없음 — 코드 열람과 빌드 검증을 위해 공개한다. 별도 허락 없는 재사용·재배포는 허용하지 않는다.
+
+단, 웹 콘솔에 내장한 글꼴(Barlow Condensed, Noto Sans KR)은 각자의 SIL Open Font License 1.1 을 따른다. 원문과 출처는 [internal/console/static/fonts/](internal/console/static/fonts/README.md).
