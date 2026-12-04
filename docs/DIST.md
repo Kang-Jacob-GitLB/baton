@@ -426,6 +426,8 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 | `hook session-start`에서 설치 실패(설정 미입력, 서버 불통, 404, 지문 불일치, TLS 실패, 도구 없음, OS 미지원) | **0** | 24시간에 한 번만 `systemMessage` JSON 1줄("baton: 원인. /baton:doctor"). 판정: sh는 `.bootstrap-notice` 안의 epoch(첫 줄)가 24시간 안이면 건너뛰고, Go 런처는 `.bootstrap-notice` 파일 mtime이 24시간 안이면 건너뛴다. 원인은 `.bootstrap-error`에 1줄 | 24시간 1회, 그 사이는 조용히 재시도. 설치 잠금 대기 시간초과(`lock_timeout`, sh·Windows 모두)는 실패가 아니라 다른 설치가 진행 중이라는 뜻이라 안내하지 않고 24시간 억제도 걸지 않는다 |
 | `hook session-start`에서 본 바이너리 파일은 있으나 `version` 확인 실패(깨짐) → replace 설치도 실패하거나, 바꾼 뒤에도 실행되지 않음 | **0** | 위 행과 같은 `systemMessage` 1줄, 같은 24시간 1회 규칙. 깨진 본 바이너리는 실행하지 않으므로 stdout 문서는 이 안내 하나뿐이다. sh의 원인은 `broken`("설치한 본 바이너리가 실행되지 않음. 재설치 필요")이고 24시간 안에 이미 안내했으면 조용히 끝내고 그 시각을 그대로 되돌려 두며, 아니면 안내한다(replace 설치 성공이 `.bootstrap-notice`를 지우므로 미리 읽어 두었다가 되돌린다). Go 런처는 replace 설치가 낸 오류(`exec_failed` 등)를 그대로 안내한다 | 24시간 1회 |
 
+- **`hook session-start` 의 설치 실패 쿨다운(L4/sh-L4)**: 같은 설정(`server_url`·`ca_sha256` 정규화 값)으로 직전 설치가 5분 안에 실패했으면 네트워크를 쓰지 않고 그 원인으로만 안내한다(24시간 1회 규칙은 그대로). 서버가 죽었을 때 세션을 열 때마다 시간 초과(최대 18초)를 되풀이하지 않게 하려는 것이다. 설정을 고치면 키가 달라져 바로 다시 시도한다. 키는 `.bootstrap-error` 에 `<server>|<ca_sha256>` 로 기록한다(sh 는 4번째 줄, Go 는 2번째 줄). `launcher check`·`reinstall` 은 쿨다운을 무시한다. 서버가 되살아난 뒤 같은 설정으로 5분 안에 열면 `/baton:doctor`(reinstall)가 필요하다.
+- **Windows Ctrl-C(L4)**: Go 런처는 자식이 도는 동안 Ctrl-C 를 받아 무시한다(같은 콘솔의 자식이 직접 받아 콘솔 모드를 되돌린다).
 - `hook wait`의 설치 실패 쿨다운(직전 실패 후 5분. `bridge`는 30초)도 같다: sh는 `.bootstrap-error` 둘째 줄의 epoch, Go 런처는 `.bootstrap-error` 파일 mtime으로 판정한다. `lock_timeout`은 두 파일 모두 남기지 않는다.
 - 런처 자체 오류는 `hook *` 경로에서 exit 0 + stderr 1줄, 그 밖 경로는 exit 1(8.1). 런처 자신은 훅 경로에서 종료 코드 1·2를 쓰지 않는다(`hook wait`의 `WakeHint` 깨우기 2만 예외이고, 본 바이너리의 그 밖의 rc≠0은 stderr 1줄 + 0으로 바꾼다. 8.1). 0·2 외 종료는 매 세션 "(훅 이름) hook error … Failed with non-blocking status code" 안내가 된다 [문서: hooks Exit code output].
 - stdout은 ASCII만 쓴다. 한국어 문구는 유니코드 이스케이프(역슬래시 u + hex 4자리)로 미리 바꾼 상수로 둔다(해석 불가 JSON은 실패로 계산된다 [같은 문서]).
@@ -470,7 +472,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 ### 10.4 런처 ABI와 버전 (C-c)
 
-- **런처는 본 바이너리와 따로 버전을 매긴다.** 상수 `launcherVersion`(예: `L3`)과 정수 `LAUNCHER_ABI`(현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다(doctor·whoami 표시). 런처 동작이 바뀌면(bridge 설치 대기 예산·쿨다운, probe 재시도) 버전만 올리고(Go `L3`, sh `sh-L3`) ABI 는 그대로 1이다.
+- **런처는 본 바이너리와 따로 버전을 매긴다.** 상수 `launcherVersion`(예: `L4`)과 정수 `LAUNCHER_ABI`(현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다(doctor·whoami 표시). 런처 동작이 바뀌면(bridge 설치 대기 예산·쿨다운, probe 재시도) 버전만 올리고(Go `L4`, sh `sh-L4`) ABI 는 그대로 1이다.
 - **LAUNCHER_ABI 1이 묶는 것:**
   1. argv를 그대로 넘긴다. stdio 핸들을 그대로 상속한다. hook 은 자식 rc≠0 을 정규화한다(pretool 은 무바이너리 가드, prompt 는 무바이너리 prompt, wait 는 rc 2 이면서 stderr 에 `WakeHint` 가 있을 때만 2, 나머지는 stderr 1줄 + 종료 0). `bridge` 등 비hook 하위 명령만 자식(exec) 종료 코드를 그대로 돌려준다.
   2. 자식 env에 더하는 것은 `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, (`hook session-start` 진입 때 바이너리가 없었고 그 뒤 실행하게 되면) `BATON_JUST_INSTALLED=1`, (Go 런처는 모든 자식, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`에서만) `BATON_PARENT_PID`, (sh 런처가 `hook wait`에서만) `BATON_LAUNCHER_PID`뿐이다. POSIX sh 런처도 앞의 둘을 설정한다.

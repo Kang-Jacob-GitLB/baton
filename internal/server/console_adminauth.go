@@ -46,6 +46,11 @@ func (s *Server) adminAuth(h handler, csrfExempt bool) http.HandlerFunc {
 			} else if !adm {
 				return tx.DeleteAdminSession(cs.IDHash)
 			}
+			if dis, err := tx.PersonDisabled(cs.Person); err != nil {
+				return err
+			} else if dis {
+				return tx.DeleteAdminSession(cs.IDHash)
+			}
 			c = &reqCtx{person: cs.Person, ip: clientIP(r), cs: cs}
 			return nil
 		})
@@ -107,6 +112,11 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var body map[string]any
 	err := s.db.Update(func(tx *store.Tx) error {
+		if dis, err := tx.PersonDisabled(id); err != nil {
+			return err
+		} else if dis {
+			good = false
+		}
 		if good && admin {
 			cur, _, err := tx.PasswordHash(id)
 			if err != nil {

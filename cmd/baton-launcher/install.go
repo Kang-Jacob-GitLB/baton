@@ -210,6 +210,33 @@ func cleanupOld(data string) {
 	}
 }
 
+// sessionStartCooldown: 같은 설정으로 직전 설치가 이 시간 안에 실패했으면 session-start 가 네트워크를 쓰지 않는다(wait 와 같은 5분).
+// 설정(server_url·ca_sha256)을 고쳤으면 키가 달라 바로 다시 시도한다.
+const sessionStartCooldown = 5 * time.Minute
+
+// configKey 는 쿨다운이 같은 설정에 대한 것인지 가리는 키다. sh 의 cfg_key 와 같다.
+func configKey(cfg config) string { return cfg.server + "|" + cfg.caSHA }
+
+// cooldownError 는 같은 설정의 직전 실패가 쿨다운 안이면 그 원인을 돌려준다.
+func (a *app) cooldownError(cfg config) *installError {
+	if cfg.data == "" {
+		return nil
+	}
+	st, err := os.Stat(errorFile(cfg.data))
+	if err != nil || a.now().Sub(st.ModTime()) >= sessionStartCooldown {
+		return nil
+	}
+	b, err := os.ReadFile(errorFile(cfg.data))
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	if len(lines) < 2 || strings.TrimSpace(lines[0]) == "" || lines[1] != configKey(cfg) {
+		return nil
+	}
+	return &installError{"cooldown", strings.TrimSpace(lines[0])}
+}
+
 func errorFile(data string) string { return filepath.Join(data, "bin", ".bootstrap-error") }
 func justInstalledFile(data string) string {
 	return filepath.Join(data, "bin", ".just-installed")
@@ -222,7 +249,7 @@ func (a *app) recordFailure(cfg config, e *installError) {
 		return // 다른 세션이 설치 중일 뿐 실패가 아니다(wait 쿨다운에도 걸리지 않게 기록하지 않는다)
 	}
 	if os.MkdirAll(filepath.Join(cfg.data, "bin"), 0o700) == nil {
-		_ = os.WriteFile(errorFile(cfg.data), []byte(e.msg+"\n"), 0o600)
+		_ = os.WriteFile(errorFile(cfg.data), []byte(e.msg+"\n"+configKey(cfg)+"\n"), 0o600)
 	}
 }
 
@@ -258,6 +285,10 @@ func (a *app) announce(cfg config, e *installError) {
 func (a *app) hookSessionStart(cfg config, args []string, broken bool) int {
 	const sub = "hook session-start"
 	began := a.now()
+	if e := a.cooldownError(cfg); e != nil {
+		a.announce(cfg, e)
+		return 0
+	}
 	sha, e := a.prepare(cfg)
 	if e == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), a.sessionStartBudget)
@@ -294,7 +325,7 @@ func (a *app) errorSince(cfg config, since time.Time) *installError {
 		return nil
 	}
 	b, err := os.ReadFile(errorFile(cfg.data))
-	msg := strings.TrimSpace(string(b))
+	msg, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n") // 둘째 줄은 쿨다운용 설정 키다
 	if err != nil || msg == "" {
 		return nil
 	}

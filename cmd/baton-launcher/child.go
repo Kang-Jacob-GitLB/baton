@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"time"
@@ -56,7 +57,12 @@ func (a *app) runChild(path string, args []string, justInstalled bool) (int, err
 		cmd.Env = env
 		err := cmd.Start()
 		if err == nil {
+			// 자식이 도는 동안 Ctrl-C 는 런처가 받아 무시한다(같은 콘솔의 자식이 직접 받아 콘솔 모드·에코를 되돌리게 하려는 것이다.
+			// 런처가 먼저 죽으면 자식이 되돌리기 전에 셸이 돌아와 에코가 꺼진 채 남을 수 있다).
+			sig := make(chan os.Signal, 1)
+			signal.Notify(sig, os.Interrupt)
 			err = cmd.Wait()
+			signal.Stop(sig)
 			var ee *exec.ExitError
 			if errors.As(err, &ee) {
 				return ee.ExitCode(), nil

@@ -356,7 +356,7 @@ func TestConsoleAdminRevokeTokens(t *testing.T) {
 	if r := e.get(cc, "/console/api/me"); r.status != 401 {
 		t.Fatalf("콘솔 = %d", r.status)
 	}
-	// 활성 토큰이 없으면 비밀번호가 맞아도 개인 로그인은 안 된다(회수 = 웹 접근 차단).
+	// 전부 회수는 비밀번호도 지운다: 옛 비밀번호로는 로그인되지 않는다(복구는 새 가입 초대).
 	if r := e.c(creq{method: "POST", path: "/console/api/login", body: map[string]any{"id": "carol", "password": testPassword}}); r.status != 401 {
 		t.Fatalf("회수 뒤 로그인 = %d", r.status)
 	}

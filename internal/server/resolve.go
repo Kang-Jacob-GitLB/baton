@@ -19,6 +19,26 @@ var consoleRe = regexp.MustCompile(`^([a-z][a-z0-9]{1,15})\.console$`)
 // maxRecipients 는 한 메시지의 수신자 상한이다.
 const maxRecipients = 4
 
+// personRecipient 는 사람이 있고 비활성화(퇴사)되지 않았는지 확인한다. 없으면 404 recipient_not_found, 비활성이면 404 person_disabled 다
+// (후자는 "/baton:join 해야 받는다"는 안내가 붙는 recipient_not_found 와 구분한다).
+func personRecipient(tx *store.Tx, person string) *apiError {
+	ok, err := tx.PersonExists(person)
+	if err != nil {
+		return errf(http.StatusInternalServerError, "internal", err.Error())
+	}
+	if ok {
+		if dis, err := tx.PersonDisabled(person); err != nil {
+			return errf(http.StatusInternalServerError, "internal", err.Error())
+		} else if dis {
+			return errf(http.StatusNotFound, "person_disabled", fmt.Sprintf("퇴사·비활성 사람에게는 보낼 수 없다: %s", person))
+		}
+	}
+	if !ok {
+		return errf(http.StatusNotFound, "recipient_not_found", fmt.Sprintf("없는 사람: %s", person))
+	}
+	return nil
+}
+
 // resolveRecipients 는 PLAN 5.6 으로 수신자를 정식 세션 이름으로 푼다. 중복은 합친다.
 func resolveRecipients(tx *store.Tx, raw []string) ([]string, *apiError) {
 	var out []string
@@ -26,12 +46,8 @@ func resolveRecipients(tx *store.Tx, raw []string) ([]string, *apiError) {
 	for _, in := range raw {
 		in = strings.ToLower(strings.TrimSpace(in))
 		if cm := consoleRe.FindStringSubmatch(in); cm != nil { // 사람이 있는지만 본다
-			ok, err := tx.PersonExists(cm[1])
-			if err != nil {
-				return nil, errf(http.StatusInternalServerError, "internal", err.Error())
-			}
-			if !ok {
-				return nil, errf(http.StatusNotFound, "recipient_not_found", fmt.Sprintf("없는 사람: %s", cm[1]))
+			if aerr := personRecipient(tx, cm[1]); aerr != nil {
+				return nil, aerr
 			}
 			if !seen[in] {
 				seen[in] = true
@@ -47,12 +63,8 @@ func resolveRecipients(tx *store.Tx, raw []string) ([]string, *apiError) {
 		var name string
 		switch {
 		case host == "": // 사람만
-			ok, err := tx.PersonExists(person)
-			if err != nil {
-				return nil, errf(http.StatusInternalServerError, "internal", err.Error())
-			}
-			if !ok {
-				return nil, errf(http.StatusNotFound, "recipient_not_found", fmt.Sprintf("없는 사람: %s", person))
+			if aerr := personRecipient(tx, person); aerr != nil {
+				return nil, aerr
 			}
 			live, err := tx.LiveSessions(person, "", "")
 			if err != nil {
@@ -71,6 +83,9 @@ func resolveRecipients(tx *store.Tx, raw []string) ([]string, *apiError) {
 				return nil, e
 			}
 		case nstr != "": // 정식 이름
+			if aerr := personRecipient(tx, person); aerr != nil { // 비활성 사람의 옛 세션 이름으로도 보내지 못한다
+				return nil, aerr
+			}
 			n, _ := strconv.Atoi(nstr)
 			name = fmt.Sprintf("%s.%s.%s#%d", person, host, project, n)
 			_, ok, err := tx.SessionByName(name)

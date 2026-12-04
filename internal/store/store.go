@@ -296,6 +296,21 @@ var migrations = []string{
 		WHERE revoked=0 AND person IN (SELECT id FROM persons WHERE admin=1);
 	UPDATE invites SET revoked_at=CAST(strftime('%s','now') AS INTEGER)*1000000000
 		WHERE used_at=0 AND revoked_at=0 AND person IN (SELECT id FROM persons WHERE admin=1);`,
+	// v7: PC별 토큰 라벨, 사람 비활성화(퇴사). 컬럼 추가뿐이라 옛 바이너리로 되돌릴 때는 schema_version 의 v7 행만 지우면 된다
+	// (docs/SERVER.md). 되돌리면 옛 바이너리는 disabled 를 모르지만, 비활성화는 토큰·비밀번호·초대를 이미 회수해 두므로 접근은 열리지 않는다.
+	`ALTER TABLE tokens ADD COLUMN label TEXT NOT NULL DEFAULT '';
+	ALTER TABLE persons ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE persons ADD COLUMN disabled_at INTEGER NOT NULL DEFAULT 0;
+	-- 0.3.4 의 "토큰 전부 회수"는 비밀번호를 지우지 않았고(0.3.4 는 비밀번호 로그인이 최신 활성 토큰에 묶여 이 상태가 접근을 막았다),
+	-- 0.3.5 는 비밀번호 로그인을 토큰과 분리한다. 그대로 올리면 막혔던 계정이 되살아나므로 활성 토큰이 없는 비관리자의 비밀번호를 초기화한다
+	-- (복구는 새 초대). 대상 수는 감사에 남긴다.
+	INSERT INTO audit(at, actor, action, target, ip, detail_json)
+		SELECT CAST(strftime('%s','now') AS INTEGER)*1000000000, 'system', 'password.migrate_reset', '', '', '{"count":'||COUNT(*)||'}'
+		FROM persons WHERE admin=0 AND pw_hash<>'' AND NOT EXISTS(SELECT 1 FROM tokens k WHERE k.person=persons.id AND k.revoked=0 AND k.expires>CAST(strftime('%s','now') AS INTEGER)*1000000000)
+		HAVING COUNT(*)>0;
+	DELETE FROM console_sessions WHERE person IN (SELECT id FROM persons WHERE admin=0 AND pw_hash<>'' AND NOT EXISTS(SELECT 1 FROM tokens k WHERE k.person=persons.id AND k.revoked=0 AND k.expires>CAST(strftime('%s','now') AS INTEGER)*1000000000));
+	UPDATE persons SET pw_hash='', pw_set_via=''
+		WHERE admin=0 AND pw_hash<>'' AND NOT EXISTS(SELECT 1 FROM tokens k WHERE k.person=persons.id AND k.revoked=0 AND k.expires>CAST(strftime('%s','now') AS INTEGER)*1000000000);`,
 }
 
 // SchemaVersion 은 현재 코드가 기대하는 스키마 버전이다.

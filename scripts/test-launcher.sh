@@ -636,7 +636,7 @@ for entry in $SHELLS; do
   eq "그 밖 stdout ($name)" "" "$OUT"
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" -- launcher version
   eq "launcher version 종료 ($name)" 0 $RC
-  eq "launcher version 출력 ($name)" 'launcher=sh-L3 abi=1' "$OUT"
+  eq "launcher version 출력 ($name)" 'launcher=sh-L4 abi=1' "$OUT"
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" -- launcher bogus
   eq "launcher 모르는 하위 명령 ($name)" 1 $RC
 done
@@ -1334,7 +1334,7 @@ eq "예산 초과 종료 0" 0 $RC
 check "멈추는 서버: 총 ${spent}초 <= 예산 5 + 여유 4" test "$spent" -le 9
 has "멈추는 서버 안내" 'systemMessage' "$OUT"
 
-# wait 쿨다운: 직전 실패(.bootstrap-error)가 5분 이내면 네트워크 없이 종료 0, session-start 는 무시
+# wait 쿨다운: 직전 실패(.bootstrap-error)가 5분 이내면 네트워크 없이 종료 0. session-start 는 같은 설정(4번째 줄 키)일 때만 같은 쿨다운
 newcase cool
 run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MODE=net -- hook wait
 check "쿨다운 준비: 첫 wait 는 시도했다" test -s "$T/curl.log"
@@ -1343,8 +1343,20 @@ run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" -- hook wait
 eq "쿨다운 중 wait 종료 0" 0 $RC
 eq "쿨다운 중 wait stdout 없음" "" "$OUT"
 check "쿨다운 중 wait 는 네트워크를 쓰지 않는다" test ! -s "$T/curl.log"
+: > "$T/curl.log"
 run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" -- hook session-start
-has "쿨다운은 session-start 를 막지 않는다" 'JUST=1' "$OUT"
+has "같은 설정의 쿨다운 중 session-start 는 직전 원인으로 안내한다" 'systemMessage' "$OUT"
+check "같은 설정의 쿨다운 중 session-start 는 네트워크를 쓰지 않는다" test ! -s "$T/curl.log"
+newcase cool-key
+mkdir -p "$C/data/bin"
+printf 'recent\n%s\n{}\nother|key\n' "$(date +%s)" > "$C/data/bin/.bootstrap-error"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" -- hook session-start
+has "설정 키가 다르면 쿨다운이 session-start 를 막지 않는다" 'JUST=1' "$OUT"
+newcase cool-old
+mkdir -p "$C/data/bin"
+printf 'old\n%s\n{}\nother|key\n' "$(($(date +%s) - 301))" > "$C/data/bin/.bootstrap-error"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" -- hook session-start
+has "5분이 지나면 session-start 가 다시 설치한다" 'JUST=1' "$OUT"
 newcase cool2
 mkdir -p "$C/data/bin"
 printf 'old\n%s\n' "$(($(date +%s) - 301))" > "$C/data/bin/.bootstrap-error"

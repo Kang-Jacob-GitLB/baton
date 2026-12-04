@@ -384,13 +384,27 @@ func TestConsoleLoginRateLimit(t *testing.T) {
 func TestConsoleRevokeInvalidatesSession(t *testing.T) {
 	e := newEnv(t, time.Second, time.Millisecond)
 	tok := e.person("frank")
-	cs := e.consoleLogin(tok, "frank")
+	// 토큰을 증명으로 만든 세션(login/setup)은 그 토큰에 묶인다.
+	r := e.c(creq{method: "POST", path: "/console/api/login/setup", body: map[string]any{"id": "frank", "token": tok, "password": testPassword}})
+	if r.status != 200 || r.cookie == nil {
+		t.Fatalf("setup = %d %s", r.status, r.raw)
+	}
+	cs := csess{"frank", r.cookie.Value, r.body["csrf"].(string)}
+	// 비밀번호 로그인 세션은 토큰에 묶이지 않는다.
+	pw := e.consoleLogin(tok, "frank")
 	// admin 회수(다른 프로세스)를 흉내 낸다.
 	if err := e.db.Update(func(tx *store.Tx) error { _, err := tx.RevokePrefix(tok[:len("btk_frank_")+6]); return err }); err != nil {
 		t.Fatal(err)
 	}
 	if r := e.get(cs, "/console/api/me"); r.status != 401 || r.cookie == nil || r.cookie.MaxAge >= 0 {
 		t.Fatalf("회수 뒤 = %d %+v", r.status, r.cookie)
+	}
+	if r := e.get(pw, "/console/api/me"); r.status != 200 {
+		t.Fatalf("비밀번호 세션은 토큰 회수와 무관해야 한다: %d", r.status)
+	}
+	// 활성 토큰이 없어도 비밀번호로 다시 로그인된다(만료·회수로 잠기지 않는다).
+	if r := e.c(creq{method: "POST", path: "/console/api/login", body: e.loginBody("frank")}); r.status != 200 {
+		t.Fatalf("토큰 없이 로그인 = %d %s", r.status, r.raw)
 	}
 }
 

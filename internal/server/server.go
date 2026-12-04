@@ -319,6 +319,10 @@ func writeErr(w http.ResponseWriter, e *apiError) {
 }
 
 func internalErr(w http.ResponseWriter, l *log.Logger, err error) {
+	if errors.Is(err, store.ErrPersonDisabled) { // 비활성화된 사람에 대한 스토어 방어선에 걸린 것은 서버 오류가 아니라 인증 실패다
+		writeErr(w, errf(http.StatusUnauthorized, "invalid_credentials", "아이디 또는 비밀번호(토큰)가 맞지 않다"))
+		return
+	}
 	l.Printf("내부 오류: %v", err)
 	writeErr(w, errf(http.StatusInternalServerError, "internal", "서버 내부 오류"))
 }
@@ -374,18 +378,13 @@ type reqCtx struct {
 
 type handler func(http.ResponseWriter, *http.Request, *reqCtx)
 
-// lookupToken 은 해시로 활성 토큰을 찾고, IP 가 바뀌었거나 1분 넘게 지났으면 last_used 를 갱신한다.
-func (s *Server) lookupToken(tx *store.Tx, hash, ip string) (store.Token, bool, error) {
-	tk, found, err := tx.LookupToken(hash)
-	if err != nil || !found {
-		return store.Token{}, false, err
-	}
+// touchToken 은 IP 가 바뀌었거나 1분 넘게 지났으면 last_used(와 만료 연장)를 갱신한다. 관리자·비활성·다른 사람 토큰처럼 거부할 토큰은
+// 호출하지 않는다(거부된 토큰의 수명이 연장되면 안 된다).
+func (s *Server) touchToken(tx *store.Tx, tk store.Token, hash, ip string) error {
 	if tk.LastIP != ip || tx.Now().Sub(tk.LastUsed) > time.Minute {
-		if err := tx.TouchToken(hash, ip); err != nil {
-			return store.Token{}, false, err
-		}
+		return tx.TouchToken(hash, ip)
 	}
-	return tk, true, nil
+	return nil
 }
 
 // authenticate 는 Bearer 토큰을 검증한다. 실패 시 감사 로그를 남기고 401 을 쓴다.
@@ -397,12 +396,18 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*reqCtx, 
 	if ok && tok != "" {
 		hash := store.HashToken(strings.TrimSpace(tok))
 		err := s.db.Update(func(tx *store.Tx) error {
-			tk, found, err := s.lookupToken(tx, hash, ip)
+			tk, found, err := tx.LookupToken(hash)
 			if err != nil || !found {
 				return err
 			}
 			// 관리자는 토큰을 쓰지 않는다(옛 토큰이 남아 있어도 거부한다).
 			if adm, err := tx.PersonAdmin(tk.Person); err != nil || adm {
+				return err
+			}
+			if dis, err := tx.PersonDisabled(tk.Person); err != nil || dis { // 비활성화된 사람은 토큰이 남아 있어도 거부한다
+				return err
+			}
+			if err := s.touchToken(tx, tk, hash, ip); err != nil {
 				return err
 			}
 			c = &reqCtx{person: tk.Person, tokenHash: hash, ip: ip}

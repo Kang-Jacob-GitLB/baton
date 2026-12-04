@@ -216,7 +216,7 @@ func TestNoBinaryTable(t *testing.T) {
 		t.Errorf("bridge 스텁: %d %s", code, r.out.String())
 	}
 	// launcher version.
-	if code := r.run("launcher", "version"); code != 0 || r.out.String() != "launcher=L3 abi=1\n" {
+	if code := r.run("launcher", "version"); code != 0 || r.out.String() != "launcher=L4 abi=1\n" {
 		t.Errorf("launcher version: %d %q", code, r.out.String())
 	}
 }
@@ -303,7 +303,7 @@ func TestSessionStartFailures(t *testing.T) {
 			if !strings.Contains(msg.SystemMessage, tc.substr) {
 				t.Errorf("원인 문구에 %q 가 있어야 함: %s", tc.substr, msg.SystemMessage)
 			}
-			if b, _ := os.ReadFile(errorFile(r.data)); !strings.Contains(string(b), tc.substr) || strings.Count(string(b), "\n") != 1 {
+			if b, _ := os.ReadFile(errorFile(r.data)); !strings.Contains(string(b), tc.substr) || strings.Count(string(b), "\n") != 2 {
 				t.Errorf(".bootstrap-error: %q", b)
 			}
 			if fileExists(binaryPath(r.data, d.binSHA)) {
@@ -340,6 +340,7 @@ func TestSuccessClearsFailureFiles(t *testing.T) {
 		t.Fatal("실패 기록이 있어야 함")
 	}
 	d.status.Store(0)
+	r.clock = r.clock.Add(6 * time.Minute) // session-start 쿨다운(5분)이 지난 뒤
 	r.run("hook", "session-start")
 	if fileExists(errorFile(r.data)) || fileExists(noticeFile(r.data)) {
 		t.Error("성공하면 실패 기록을 지운다")
@@ -495,16 +496,30 @@ func TestHookWait(t *testing.T) {
 	if code := r2.run("hook", "wait"); code != 0 || d.binHits.Load() != hits {
 		t.Errorf("쿨다운 중에는 요청이 없어야 함: code=%d hits=%d", code, d.binHits.Load()-hits)
 	}
-	// session-start 는 쿨다운을 무시하고 재시도한다.
+	// session-start 도 같은 설정이면 5분 쿨다운이다: 네트워크 없이 직전 원인으로 안내만 한다.
 	r2.run("hook", "session-start")
-	if d.binHits.Load() != hits+1 {
-		t.Errorf("session-start 는 쿨다운 무시: %d", d.binHits.Load()-hits)
+	if d.binHits.Load() != hits {
+		t.Errorf("session-start 쿨다운 중에는 요청이 없어야 함: %d", d.binHits.Load()-hits)
 	}
-	// 5분이 지나면 wait 도 다시 시도한다.
+	// 설정을 고쳤으면(ca_sha256 이 다르면) 쿨다운이 걸리지 않고 바로 다시 시도한다.
+	if st := r2.a.cooldownError(r2.a.config(launcherFlags{})); st == nil {
+		t.Error("같은 설정이면 cooldownError 가 있어야 함")
+	}
+	other := r2.a.config(launcherFlags{})
+	other.caSHA = strings.Repeat("0", 64)
+	if r2.a.cooldownError(other) != nil {
+		t.Error("설정 키가 다르면 쿨다운이 아니어야 함")
+	}
+	// 5분이 지나면 wait 도 session-start 도 다시 시도한다.
 	r2.clock = r2.clock.Add(6 * time.Minute)
 	r2.run("hook", "wait")
-	if d.binHits.Load() != hits+2 {
+	if d.binHits.Load() != hits+1 {
 		t.Errorf("쿨다운 뒤에는 재시도: %d", d.binHits.Load()-hits)
+	}
+	r2.clock = r2.clock.Add(6 * time.Minute)
+	r2.run("hook", "session-start")
+	if d.binHits.Load() != hits+2 {
+		t.Errorf("쿨다운 뒤 session-start 는 재시도: %d", d.binHits.Load()-hits)
 	}
 	// 잠금이 걸려 있으면 풀릴 때까지 기다렸다가 결과만 쓴다.
 	d.status.Store(0)

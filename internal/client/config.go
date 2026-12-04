@@ -38,7 +38,7 @@ func firstEnv(keys ...string) string {
 func LoadConfig() Config {
 	c := Config{
 		ServerURL: firstEnv("BATON_SERVER", "CLAUDE_PLUGIN_OPTION_SERVER_URL"),
-		Token:     firstEnv("BATON_TOKEN", "CLAUDE_PLUGIN_OPTION_TOKEN"),
+		Token:     strings.TrimSpace(firstEnv("BATON_TOKEN", "CLAUDE_PLUGIN_OPTION_TOKEN")), // 붙여넣기로 딸려온 공백·개행을 지운다
 		CAPath:    os.Getenv("BATON_CA"),
 		CASHA256:  NormalizeSHA(firstEnv("BATON_CA_SHA256", "CLAUDE_PLUGIN_OPTION_CA_SHA256")), // 모든 구현 공통 정규화
 		DataDir:   firstEnv("BATON_DATA", "CLAUDE_PLUGIN_DATA"),

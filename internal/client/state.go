@@ -1,6 +1,8 @@
 package client
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,17 @@ type SessionState struct {
 	// EndedBySelf 는 SessionEnd 가 서버 등록을 끝냈다는 표식이다. 재개 때 재등록이 실패해 이 상태가 남아 있으면,
 	// 다음 prompt 의 410 을 관리자 종료가 아니라 우리가 끝낸 것으로 보고 같은 키로 재등록을 시도한다.
 	EndedBySelf bool `json:"ended_by_self,omitempty"`
+	// TokenFP 는 등록 때 쓴 토큰의 지문(TokenFP)이다. 토큰을 바꾼 뒤 열려 있던 대화가 410 을 받았을 때 "토큰이 바뀌어 끊긴 것"인지 가려, 같은 키로 재등록하는 근거다.
+	TokenFP string `json:"token_fp,omitempty"`
+}
+
+// TokenFP 는 토큰의 짧은 지문이다(상태 파일에만 둔다. 토큰 자체는 쓰지 않는다). 토큰이 비면 빈 문자열.
+func TokenFP(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("baton-token-fp\x00" + token))
+	return hex.EncodeToString(sum[:6])
 }
 
 var sidRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)

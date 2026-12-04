@@ -30,6 +30,7 @@ const usage = `사용법: baton <서브커맨드> [인자]
   cert    issue --ca DIR --dns a,b --ip 1.2.3.4 --out DIR [--force]
   bridge  (MCP stdio)
   hook    session-start|prompt|wait|pretool|session-end
+  token   [--stdin]  (새 토큰을 에코 없이 입력받아 플러그인 설정에 저장. Claude Code 밖 터미널에서 실행)
   version
 `
 
@@ -61,6 +62,8 @@ func main() {
 		os.Exit(bridge.Main(args))
 	case "hook":
 		os.Exit(hook.Main(args))
+	case "token":
+		os.Exit(runToken(args))
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 	default:

@@ -299,8 +299,11 @@ func TestPasswordChange(t *testing.T) {
 	if x := e.c(creq{method: "POST", path: "/console/api/password/change", cookie: a.cookie, body: map[string]any{"current": testPassword, "new": newPW}}); x.status != 403 {
 		t.Fatalf("CSRF 없음 = %d", x.status)
 	}
-	if x := ch(a, testPassword, newPW); x.status != 204 {
+	if x := ch(a, testPassword, newPW); x.status != 200 || x.body["tokens_revoked"].(float64) != 1 {
 		t.Fatalf("변경 = %d %s", x.status, x.raw)
+	}
+	if x := e.do("GET", "/v1/directory", tok, "", nil); x.status != 401 {
+		t.Fatalf("기본(revoke_tokens)이면 이 세션에 묶이지 않은 토큰이 회수돼야 한다: %d", x.status)
 	}
 	if !e.alive(a) || e.alive(b) {
 		t.Fatalf("현재 세션 유지=%v 다른 세션 삭제=%v", e.alive(a), !e.alive(b))

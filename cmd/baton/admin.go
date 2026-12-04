@@ -20,12 +20,14 @@ const adminUsage = `사용법: baton admin <명령> --db PATH
   init
   person add <id> [--admin] [--url URL]   (--admin 은 초대 없이 만든다. password set 으로 비밀번호를 정한다)
   person admin <id> on|off
+  person disable <id> | person enable <id>   (퇴사자 처리: 토큰·세션·초대·비밀번호를 회수하고 발송·로그인·목록에서 뺀다. enable 은 접근을 복구하지 않는다: 다시 invite issue)
   password set <id>                      (관리자 계정 전용. 터미널에서 대화형으로 입력한다: 파이프·echo 로 넘기지 말 것. 비밀번호를 두 번 읽는다)
   invite issue <person> [--reset] [--url URL]   (--reset: 비밀번호 재설정 링크. 관리자 계정에는 발급하지 않는다)
   invite revoke <person>
   invite list
   token issue <person>
   token revoke <prefix>
+  token revoke --all <person>            (계정 침해 대응: 토큰 전부·콘솔 세션·대기 초대를 회수하고 비밀번호를 지운다. 복구는 invite issue)
   audit [--limit N]
   session list --person P
   session end --person P | --name 정식이름
@@ -38,6 +40,7 @@ func runAdmin(args []string) int {
 	person := fs.String("person", "", "session 명령 대상 사람")
 	name := fs.String("name", "", "session end 대상 정식 세션 이름")
 	asAdmin := fs.Bool("admin", false, "person add: 웹 콘솔 관리자로 추가")
+	revokeAll := fs.Bool("all", false, "token revoke: 사람의 토큰 전부·콘솔 세션·대기 초대 회수와 비밀번호 삭제")
 	asReset := fs.Bool("reset", false, "invite issue: 가입 초대 대신 비밀번호 재설정 링크를 발급")
 	consoleURL := fs.String("url", os.Getenv("BATON_CONSOLE_URL"), "초대 링크의 서버 주소(예: https://host:7443). 기본은 환경변수 BATON_CONSOLE_URL")
 	pos, err := parseArgs(fs, args)
@@ -88,7 +91,7 @@ func runAdmin(args []string) int {
 			if *asAdmin {
 				fmt.Printf("관리자 계정은 초대를 만들지 않는다. 비밀번호를 정하라: baton admin password set %s --db %s\n", rest[0], *dbPath)
 			} else {
-				printInvite(rest[0], code, store.InviteJoin, *consoleURL)
+				printInvite(rest[0], code, store.InviteJoin, *consoleURL, -1)
 			}
 		}
 	case cmd == "person admin" && len(rest) == 2 && (rest[1] == "on" || rest[1] == "off"):
@@ -153,12 +156,37 @@ func runAdmin(args []string) int {
 		if err == nil {
 			fmt.Printf("%s 관리자: %s\n", rest[0], rest[1])
 		}
+	case cmd == "person disable" && len(rest) == 1:
+		var res store.DisableResult
+		err = db.Update(func(tx *store.Tx) error {
+			var err error
+			if res, err = tx.DisablePerson(rest[0]); err != nil {
+				return err
+			}
+			return tx.Audit("cli", "person.disable", rest[0], "", map[string]any{"revoked": res.Revoked, "ended_sessions": res.EndedSessions,
+				"console_sessions": res.ConsoleSessions, "invites_revoked": res.InvitesRevoked})
+		})
+		if err == nil {
+			fmt.Printf("%s 비활성화: 토큰 %d개 회수, 세션 %d개 종료, 콘솔 세션 %d개 삭제, 대기 초대 %d개 폐기, 비밀번호 삭제\n",
+				rest[0], res.Revoked, res.EndedSessions, res.ConsoleSessions, res.InvitesRevoked)
+		}
+	case cmd == "person enable" && len(rest) == 1:
+		err = db.Update(func(tx *store.Tx) error {
+			if err := tx.EnablePerson(rest[0]); err != nil {
+				return err
+			}
+			return tx.Audit("cli", "person.enable", rest[0], "", nil)
+		})
+		if err == nil {
+			fmt.Printf("%s 활성화(토큰·비밀번호는 복구되지 않는다. 접근하려면 baton admin invite issue %s)\n", rest[0], rest[0])
+		}
 	case cmd == "invite issue" && len(rest) == 1:
 		var code string
 		kind := store.InviteJoin
 		if *asReset {
 			kind = store.InviteReset
 		}
+		activeTokens := -1
 		err = db.Update(func(tx *store.Tx) error {
 			if adm, err := tx.PersonAdmin(rest[0]); err != nil {
 				return err
@@ -166,11 +194,16 @@ func runAdmin(args []string) int {
 				return errors.New("관리자 계정에는 초대를 발급하지 않는다(비밀번호는 password set)")
 			}
 			var err error
-			code, err = issueInvite(tx, rest[0], kind)
+			if code, err = issueInvite(tx, rest[0], kind); err != nil {
+				return err
+			}
+			if kind == store.InviteReset {
+				activeTokens, err = tx.ActiveTokenCount(rest[0])
+			}
 			return err
 		})
 		if err == nil {
-			printInvite(rest[0], code, kind, *consoleURL)
+			printInvite(rest[0], code, kind, *consoleURL, activeTokens)
 		}
 	case cmd == "password set" && len(rest) == 1:
 		if err = setAdminPassword(db, rest[0], os.Stdin); err == nil { // 출력은 커밋이 성공한 뒤에만 한다
@@ -213,6 +246,30 @@ func runAdmin(args []string) int {
 		})
 		if err == nil {
 			fmt.Println(tok) // 1회만 출력된다. 해시만 저장한다.
+		}
+	case cmd == "token revoke" && len(rest) == 1 && *revokeAll:
+		var res store.DisableResult
+		err = db.Update(func(tx *store.Tx) error {
+			if ok, err := tx.PersonExists(rest[0]); err != nil {
+				return err
+			} else if !ok {
+				return fmt.Errorf("사람 %q 이 없다: %w", rest[0], store.ErrNotFound)
+			}
+			if adm, err := tx.PersonAdmin(rest[0]); err != nil {
+				return err
+			} else if adm {
+				return errors.New("관리자는 password set 으로 비밀번호를 바꾸고 관리 세션을 끊는다(token revoke --all 은 일반 사람 전용이다)")
+			}
+			var err error
+			if res, err = tx.RevokeAllAccess(rest[0]); err != nil {
+				return err
+			}
+			return tx.Audit("cli", "token.revoke", rest[0], "", map[string]any{"scope": "all", "revoked": res.Revoked, "ended_sessions": res.EndedSessions,
+				"console_sessions": res.ConsoleSessions, "invites_revoked": res.InvitesRevoked, "password_cleared": true})
+		})
+		if err == nil {
+			fmt.Printf("%s 전부 회수: 토큰 %d개, 세션 %d개 종료, 콘솔 세션 %d개, 대기 초대 %d개 폐기, 비밀번호 삭제(복구: baton admin invite issue %s)\n",
+				rest[0], res.Revoked, res.EndedSessions, res.ConsoleSessions, res.InvitesRevoked, rest[0])
 		}
 	case cmd == "token revoke" && len(rest) == 1:
 		err = db.Update(func(tx *store.Tx) error {
@@ -282,10 +339,15 @@ func issueInvite(tx *store.Tx, person, kind string) (string, error) {
 }
 
 // printInvite 는 초대 링크를 출력한다. 코드는 이 출력에서만 보인다(해시만 저장).
-func printInvite(person, code, kind, baseURL string) {
+// activeTokens 는 재설정 링크 발급 시점의 활성 토큰 수다(가입 초대는 -1).
+func printInvite(person, code, kind, baseURL string, activeTokens int) {
 	base := strings.TrimRight(baseURL, "/")
 	if base == "" {
 		fmt.Fprintln(os.Stderr, "경고: --url 도 BATON_CONSOLE_URL 도 없어 상대 경로만 출력한다. 서버 주소를 앞에 붙여 전달하라")
+	}
+	if kind == store.InviteReset && activeTokens == 0 {
+		fmt.Printf("재설정 링크(24시간, 1회용, %s 는 활성 토큰이 없어 링크만으로 재설정한다. 재설정 뒤 24시간 동안은 새 토큰을 발급할 수 없다):\n%s/console/reset#%s\n", person, base, code)
+		return
 	}
 	if kind == store.InviteReset {
 		fmt.Printf("재설정 링크(24시간, 1회용, %s 의 토큰은 유지된다. 본인의 플러그인 토큰이 필요하다):\n%s/console/reset#%s\n", person, base, code)

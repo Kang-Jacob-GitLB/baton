@@ -53,7 +53,7 @@ func TestReissueCooldownAfterSetup(t *testing.T) {
 		t.Fatalf("setup 직후 reissue = %d %s", r.status, r.raw)
 	}
 	// 비밀번호를 바꿔도 지연은 풀리지 않는다.
-	if c := e.post(cs, "/console/api/password/change", map[string]any{"current": newPW, "new": "yet-another-pass"}); c.status != 204 {
+	if c := e.post(cs, "/console/api/password/change", map[string]any{"current": newPW, "new": "yet-another-pass"}); c.status != 200 {
 		t.Fatalf("change = %d %s", c.status, c.raw)
 	}
 	if r := e.post(cs, "/console/api/token/reissue", map[string]any{"password": "yet-another-pass"}); r.status != 403 || r.body["error"] != "reissue_cooldown" {

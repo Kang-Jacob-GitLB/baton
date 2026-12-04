@@ -956,7 +956,13 @@ func fastCarry(t *testing.T) {
 }
 
 func TestSessionStartUnjoinedNoServerCall(t *testing.T) {
-	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	// 등록·세션 API 는 부르지 않는다. 토큰 확인용 GET /v1/directory 한 번만 허용한다.
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/directory" {
+			t.Errorf("서버 호출 금지: %s %s", r.Method, r.URL.Path)
+		}
+		w.Write([]byte(`{}`))
+	})
 	cwd := t.TempDir()
 	code, out, _ := runHook(t, "session-start", Input{SessionID: "frank-1", CWD: cwd, Source: "startup", TranscriptPath: eligibleEnv(t)}, cfg)
 	if code != 0 || out != "" {
@@ -1009,6 +1015,10 @@ func TestSessionStartCompactJoinedKeepsKey(t *testing.T) {
 func TestSessionStartLegacyStateNotRegistered(t *testing.T) {
 	var endKey atomic.Value
 	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/directory" { // 토큰 확인
+			w.Write([]byte(`{}`))
+			return
+		}
 		if r.URL.Path != "/v1/sessions/end" {
 			t.Errorf("서버 호출 금지: %s", r.URL.Path)
 		}
@@ -1035,7 +1045,7 @@ func TestSessionStartLegacyStateNotRegistered(t *testing.T) {
 }
 
 func TestSessionStartForkNotRegistered(t *testing.T) {
-	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	cfg := fakeCfg(t, onlyTokenCheck(t))
 	// fork 는 새 대화다. 같은 sid 의 join 기록이 어떻게든 있어도 등록하지 않는다.
 	joinSession(t, cfg, "bob-2", "k")
 	_, out, _ := runHook(t, "session-start", Input{SessionID: "bob-2", CWD: t.TempDir(), Source: "fork", TranscriptPath: eligibleEnv(t)}, cfg)
@@ -1086,7 +1096,7 @@ func TestClearCarrySamePid(t *testing.T) {
 func TestClearCarryOtherPidIgnored(t *testing.T) {
 	fastCarry(t)
 	t.Setenv("BATON_PARENT_PID", "4242")
-	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	cfg := fakeCfg(t, onlyTokenCheck(t))
 	joinSession(t, cfg, "alice-old", "k-old")
 	client.SaveCarry(cfg.DataDir, 4243, client.Carry{OldSID: "alice-old"})
 	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
@@ -1101,7 +1111,7 @@ func TestClearCarryOtherPidIgnored(t *testing.T) {
 func TestClearCarryStale(t *testing.T) {
 	fastCarry(t)
 	t.Setenv("BATON_PARENT_PID", "4242")
-	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	cfg := fakeCfg(t, onlyTokenCheck(t))
 	joinSession(t, cfg, "alice-old", "k-old")
 	client.SaveCarry(cfg.DataDir, 4242, client.Carry{OldSID: "alice-old", At: time.Now().Add(-2 * time.Minute)})
 	_, out, _ := runHook(t, "session-start", Input{SessionID: "alice-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
@@ -1113,7 +1123,7 @@ func TestClearCarryStale(t *testing.T) {
 func TestClearCarryFallbackAmbiguousRejected(t *testing.T) {
 	fastCarry(t)
 	t.Setenv("BATON_PARENT_PID", "") // pid 를 모르는 폴백
-	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	cfg := fakeCfg(t, onlyTokenCheck(t))
 	tp := eligibleEnv(t)
 	dir := filepath.Dir(tp)
 	joinSession(t, cfg, "alice-old1", "k1")
@@ -1310,7 +1320,7 @@ func TestClearDirectHandoffRequiresSameTranscriptDir(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("BATON_PARENT_PID", "4242")
-			cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+			cfg := fakeCfg(t, onlyTokenCheck(t))
 			joinSession(t, cfg, "alice-old", "k-old")
 			client.SaveCurrent(cfg.DataDir, 4242, "alice-old")
 			if seen != nil {
@@ -1595,12 +1605,118 @@ func TestPrompt410AfterSelfEndReregisterFails(t *testing.T) {
 	}
 }
 
+// 토큰을 바꾼 뒤 열려 있던 대화(상태 파일의 토큰 지문이 현재 토큰과 다름)의 410 은 같은 키로 조용히 재등록한다.
+func TestPrompt410AfterTokenChangeReregisters(t *testing.T) {
+	rr := &registerRecorder{}
+	reg := rr.handler("k-new")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sessions/heartbeat" {
+			w.WriteHeader(410)
+			return
+		}
+		reg(w, r)
+	})
+	st, _ := client.LoadState(cfg.DataDir, sid)
+	st.TokenFP = client.TokenFP("btk_old_" + strings.Repeat("A", 43))
+	client.SaveState(cfg.DataDir, sid, st)
+	_, out, _ := runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "hi"}, cfg)
+	if out != "" || rr.count() != 1 || rr.bodies[0]["prev_session_key"] != "abc" {
+		t.Fatalf("조용히 재등록돼야 한다: out=%q bodies=%v", out, rr.bodies)
+	}
+	if st, _ := client.LoadState(cfg.DataDir, sid); st.SessionKey != "k-new" || st.TokenFP != client.TokenFP(cfg.Token) {
+		t.Fatalf("상태: %+v", st)
+	}
+}
+
+// 토큰이 그대로인 410(관리자 종료 등)은 재등록하지 않는다.
+func TestPrompt410SameTokenDoesNotReregister(t *testing.T) {
+	rr := &registerRecorder{}
+	reg := rr.handler("k-new")
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/sessions/heartbeat" {
+			w.WriteHeader(410)
+			return
+		}
+		reg(w, r)
+	})
+	st, _ := client.LoadState(cfg.DataDir, sid)
+	st.TokenFP = client.TokenFP(cfg.Token)
+	client.SaveState(cfg.DataDir, sid, st)
+	_, out, _ := runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "hi"}, cfg)
+	if rr.count() != 0 || !strings.Contains(out, "/baton:join") {
+		t.Fatalf("재등록하면 안 된다: out=%q n=%d", out, rr.count())
+	}
+}
+
+// 서버가 연속으로 응답하지 않으면 쿨다운 동안 prompt 가 서버를 부르지 않는다. 서버가 응답하면 풀린다.
+func TestPromptServerDownCooldown(t *testing.T) {
+	var calls int
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(200)
+		w.Write([]byte(`{"unread":0}`))
+	})
+	for i := 0; i < client.DownAfter; i++ {
+		client.NoteServerFailure(cfg.DataDir, time.Now())
+	}
+	runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "hi"}, cfg)
+	if calls != 0 {
+		t.Fatalf("쿨다운 중에 서버를 불렀다: %d", calls)
+	}
+	// 쿨다운이 지난 뒤(마지막 실패가 오래전)에는 부르고, 응답하면 기록이 지워진다.
+	client.NoteServerFailure(cfg.DataDir, time.Now().Add(-time.Hour))
+	runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "hi"}, cfg)
+	if calls != 1 || client.ServerDown(cfg.DataDir, time.Now()) {
+		t.Fatalf("쿨다운 해제: calls=%d", calls)
+	}
+}
+
+// 세션 도중 토큰이 폐기돼 heartbeat 가 401 이면 사람 입력에서 한 번만 안내한다(상태 표식으로 반복 방지).
+func TestPromptTokenRevoked401NoticeOnce(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		w.Write([]byte(`{"error":"unauthorized"}`))
+	})
+	_, out, _ := runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "hi"}, cfg)
+	if !strings.Contains(out, "/baton:token") {
+		t.Fatalf("첫 401 에 안내가 없다: %q", out)
+	}
+	_, out, _ = runHook(t, "prompt", Input{SessionID: sid, CWD: t.TempDir(), Prompt: "again"}, cfg)
+	if out != "" {
+		t.Fatalf("같은 토큰의 401 안내가 반복됐다: %q", out)
+	}
+}
+
+// 미가입 세션의 시작 토큰 확인은 몇 분 캐시하고 compact 시작에서는 건너뛴다.
+func TestSessionStartTokenCheckCachedAndSkippedOnCompact(t *testing.T) {
+	var calls int
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Write([]byte(`{}`))
+	})
+	client.RemoveSession(cfg.DataDir, sid) // 미가입
+	in := Input{SessionID: sid, CWD: t.TempDir(), Source: "startup", TranscriptPath: eligibleEnv(t)}
+	runHook(t, "session-start", in, cfg)
+	runHook(t, "session-start", in, cfg)
+	if calls != 1 {
+		t.Fatalf("캐시 안에서 directory 를 %d번 불렀다", calls)
+	}
+	cfg2 := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { calls++; w.Write([]byte(`{}`)) })
+	client.RemoveSession(cfg2.DataDir, sid)
+	calls = 0
+	in.Source = "compact"
+	runHook(t, "session-start", in, cfg2)
+	if calls != 0 {
+		t.Fatalf("compact 시작이 토큰을 확인했다: %d", calls)
+	}
+}
+
 func TestClearNoJoinedSkipsCarryWait(t *testing.T) {
 	ow, op := carryWait, carryPoll
 	carryWait, carryPoll = 5*time.Second, 10*time.Millisecond
 	t.Cleanup(func() { carryWait, carryPoll = ow, op })
 	t.Setenv("BATON_PARENT_PID", "4242")
-	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	cfg := fakeCfg(t, onlyTokenCheck(t))
 	client.RemoveSession(cfg.DataDir, sid) // join 기록이 하나도 없다.
 	begin := time.Now()
 	runHook(t, "session-start", Input{SessionID: "frank-9", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
@@ -1820,7 +1936,7 @@ func TestClearPrevUnjoinedNoWait(t *testing.T) {
 	carryWait, carryPoll = 5*time.Second, 10*time.Millisecond
 	t.Cleanup(func() { carryWait, carryPoll = ow, op })
 	t.Setenv("BATON_PARENT_PID", "4242")
-	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지: %s", r.URL.Path) })
+	cfg := fakeCfg(t, onlyTokenCheck(t))
 	client.SaveCurrent(cfg.DataDir, 4242, "frank-old") // sess-1 은 join 상태지만 이 프로세스의 직전 대화가 아니다.
 	begin := time.Now()
 	_, out, _ := runHook(t, "session-start", Input{SessionID: "frank-new", CWD: t.TempDir(), Source: "clear", TranscriptPath: eligibleEnv(t)}, cfg)
@@ -1867,5 +1983,66 @@ func TestClearHandoffFailureKeepsCarryForGC(t *testing.T) {
 				t.Fatal("실패한 인계가 옛 join 기록을 지웠다")
 			}
 		})
+	}
+}
+
+// 세션 시작에서 서버가 토큰을 401 로 거부하면 사용자에게 보이는 systemMessage 로 /baton:token 을 안내한다.
+// 미등록 세션은 GET /v1/directory 로, 등록 세션은 재등록 응답 401 로 알아낸다(서버를 두 번 부르지 않는다).
+func TestSessionStartTokenRejectedNotice(t *testing.T) {
+	for _, joined := range []bool{false, true} {
+		calls := 0
+		cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			w.WriteHeader(401)
+			w.Write([]byte(`{"error":"unauthorized"}`))
+		})
+		id := "tk-" + map[bool]string{false: "u", true: "j"}[joined]
+		if joined {
+			client.SetJoined(cfg.DataDir, id)
+		}
+		c, out, _ := runHook(t, "session-start", Input{SessionID: id, Source: "resume", CWD: t.TempDir(), TranscriptPath: eligibleEnv(t)}, cfg)
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(out), &doc); err != nil {
+			t.Fatalf("joined=%v: 출력 %q", joined, out)
+		}
+		msg, _ := doc["systemMessage"].(string)
+		if c != 0 || !strings.Contains(msg, "/baton:token") || !strings.Contains(msg, "거부") || strings.Contains(out, cfg.Token) {
+			t.Errorf("joined=%v: %d %s", joined, c, out)
+		}
+		if calls != 1 {
+			t.Errorf("joined=%v: 서버 호출 %d회(1회여야 한다)", joined, calls)
+		}
+	}
+}
+
+// 서버 오류(500)·연결 불가는 토큰 거부로 오인시키지 않는다. 토큰 미설정은 서버를 부르지 않는다.
+func TestSessionStartNoTokenNoticeOnOtherFailures(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) })
+	_, out, _ := runHook(t, "session-start", Input{SessionID: "tk-5", Source: "startup", CWD: t.TempDir(), TranscriptPath: eligibleEnv(t)}, cfg)
+	if strings.Contains(out, "/baton:token") {
+		t.Errorf("500 이 토큰 거부로 안내됐다: %s", out)
+	}
+	cfg.ServerURL = "https://127.0.0.1:1" // 연결 거부
+	_, out, _ = runHook(t, "session-start", Input{SessionID: "tk-6", Source: "startup", CWD: t.TempDir(), TranscriptPath: eligibleEnv(t)}, cfg)
+	if strings.Contains(out, "/baton:token") {
+		t.Errorf("연결 실패가 토큰 거부로 안내됐다: %s", out)
+	}
+	cfg = fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("토큰 미설정인데 서버 호출: %s", r.URL.Path)
+	})
+	cfg.Token = ""
+	_, out, _ = runHook(t, "session-start", Input{SessionID: "tk-7", Source: "startup", CWD: t.TempDir(), TranscriptPath: eligibleEnv(t)}, cfg)
+	if out != "" {
+		t.Errorf("토큰 미설정 출력: %s", out)
+	}
+}
+
+// onlyTokenCheck 는 등록·세션 API 를 금지하고 세션 시작의 토큰 확인(GET /v1/directory)만 허용하는 대역이다.
+func onlyTokenCheck(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/directory" {
+			t.Errorf("서버 호출 금지: %s %s", r.Method, r.URL.Path)
+		}
+		w.Write([]byte(`{}`))
 	}
 }

@@ -221,6 +221,11 @@ func (t *Tx) CreateInviteKind(person, createdBy, kind string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if ok {
+		if err := t.checkEnabled(person); err != nil {
+			return "", err
+		}
+	}
 	if !ok {
 		return "", fmt.Errorf("사람 %q 이 없다: %w", person, ErrNotFound)
 	}
@@ -318,6 +323,12 @@ func (t *Tx) InviteState(code string) (person, kind, reason string, err error) {
 // 종류가 다른 코드는 소모하지 않고 InviteUnknown 으로 거절한다. 실패하면 ok=false 와 사유(Invite* 상수)다.
 func (t *Tx) RedeemInvite(code, kind, ip string) (person, reason string, ok bool, err error) {
 	hash := HashToken(code)
+	var owner string
+	if e := t.tx.QueryRow(`SELECT person FROM invites WHERE hash=?`, hash).Scan(&owner); e == nil {
+		if err := t.checkEnabled(owner); err != nil { // 비활성화된 사람의 초대는 소모하지 않는다
+			return "", "", false, err
+		}
+	}
 	r, err := t.tx.Exec(`UPDATE invites SET used_at=?, used_ip=? WHERE hash=? AND kind=? AND used_at=0 AND revoked_at=0 AND expires>?`,
 		ts(t.now), ip, hash, kind, ts(t.now))
 	if err != nil {

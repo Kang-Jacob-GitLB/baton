@@ -41,6 +41,33 @@ type Client struct {
 // ErrCAMismatch 는 ca.pem 의 SHA-256 이 기대 지문(ca_sha256)과 다를 때의 오류다.
 var ErrCAMismatch = errors.New("baton: CA 지문 불일치: 관리자에게 확인")
 
+// CertError 는 서버 인증서를 ca.pem 으로 검증하지 못한 오류다(서버 CA 가 교체됐거나 ca.pem 이 낡았을 때 나온다).
+type CertError struct{ Err error }
+
+func (e *CertError) Error() string {
+	return "baton: ca_mismatch: 서버 인증서를 ca.pem 으로 검증하지 못했다. 서버 CA 가 교체됐을 수 있다: 관리자에게 새 ca_sha256 을 받아 /plugin 설정을 바꾸고 Claude Code 를 다시 시작하라 (" + e.Err.Error() + ")"
+}
+
+func (e *CertError) Unwrap() error { return e.Err }
+
+// isCertError 는 서버 인증서가 ca.pem 의 체인으로 검증되지 않는 오류(CA 교체·낡은 ca.pem)인지 본다.
+// 호스트명 불일치·만료 같은 다른 인증서 오류는 "CA 교체" 안내가 틀리므로 여기에 넣지 않고 원문 그대로 둔다.
+func isCertError(err error) bool {
+	var ua x509.UnknownAuthorityError
+	return errors.As(err, &ua)
+}
+
+// isX509Error 는 인증서 검증 계열 오류 전체(체인·호스트명·만료 등)인지 본다.
+func isX509Error(err error) bool {
+	var (
+		ua x509.UnknownAuthorityError
+		ci x509.CertificateInvalidError
+		he x509.HostnameError
+		cv *tls.CertificateVerificationError
+	)
+	return errors.As(err, &ua) || errors.As(err, &ci) || errors.As(err, &he) || errors.As(err, &cv)
+}
+
 // TLSConfig 는 caPath 의 인증서만 신뢰하고 TLS 1.3 이상만 허용하는 설정을 만든다.
 // wantSHA 가 비어 있지 않으면 파일 바이트의 SHA-256 을 먼저 대조한다(NormalizeSHA 로 정규화한 값과).
 func TLSConfig(caPath, wantSHA string) (*tls.Config, error) {
@@ -63,6 +90,7 @@ func TLSConfig(caPath, wantSHA string) (*tls.Config, error) {
 
 // New 는 ca.pem 만 신뢰하고 TLS 1.3 이상만 허용하는 클라이언트를 만든다.
 func New(cfg Config) (*Client, error) {
+	cfg.Token = strings.TrimSpace(cfg.Token) // LoadConfig 를 거치지 않은 설정도 같은 규칙이다
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -105,6 +133,9 @@ func (c *Client) Do(ctx context.Context, method, path, session string, body, out
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if isCertError(err) {
+			return &CertError{Err: err}
+		}
 		return err
 	}
 	defer resp.Body.Close()

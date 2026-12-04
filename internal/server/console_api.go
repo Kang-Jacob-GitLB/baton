@@ -496,7 +496,24 @@ func (s *Server) handleConsoleReply(w http.ResponseWriter, r *http.Request, c *r
 			aerr = errf(http.StatusBadRequest, "no_recipient", "답장할 수신자가 없다")
 			return nil
 		}
-		req = sendReq{To: to, Kind: "reply", Subject: replySubject(parent.Subject), Text: body.Text, ReplyTo: id, AckRequired: body.AckRequired}
+		// 비활성(퇴사) 사람은 빼고 보낸다. 전원이 비활성이면 404 person_disabled.
+		var live, skipped []string
+		for _, n := range to {
+			p, _, _ := strings.Cut(n, ".")
+			if dis, err := tx.PersonDisabled(p); err != nil {
+				return err
+			} else if dis {
+				skipped = append(skipped, n)
+			} else {
+				live = append(live, n)
+			}
+		}
+		if len(live) == 0 {
+			aerr = errf(http.StatusNotFound, "person_disabled", "퇴사·비활성 사람에게는 보낼 수 없다")
+			return nil
+		}
+		to = live
+		req = sendReq{To: to, Kind: "reply", Subject: replySubject(parent.Subject), Text: body.Text, ReplyTo: id, AckRequired: body.AckRequired, skipped: skipped}
 		sess, err = tx.EnsureConsoleSession(c.person)
 		return err
 	})

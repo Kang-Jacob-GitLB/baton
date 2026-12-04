@@ -347,7 +347,7 @@
 | 서버 저장 | SHA-256 해시와 person, 발급·만료·마지막 사용 시각·마지막 IP. 평문은 보관하지 않는다. [설계 판단] |
 | 발급 | 관리자가 `baton admin token issue <person>`을 실행한다. 출력은 1회만 나온다. 전달은 조직의 메신저 DM이나 대면으로 한다(초대 링크 방식은 5.13절). 전달 채널은 열린 질문(13절 질문 3). [설계 판단] |
 | 회수 | `admin token revoke <prefix>`로 즉시 무효화한다. 그 사람의 /wait를 모두 끊고 감사 로그에 남긴다. [설계 판단] |
-| 회전 | 사람당 활성 토큰은 최대 2개다(교체 중 겹침 허용). 만료 기본 180일, 만료 14일 전부터 UserPromptSubmit 다이제스트에 경고 [설계 판단] |
+| 회전 | 사람당 활성 토큰은 최대 5개다(0.3.5: PC 마다 하나, 라벨·개별 회수는 콘솔). 만료는 마지막 사용 후 180일(인증 성공 때 하루 한 번 연장), 만료 14일 전부터 UserPromptSubmit 다이제스트에 경고 [설계 판단] |
 | 바인딩 | 토큰은 사람에, 세션은 `session_key`에 묶는다. 토큰이 새 호스트·IP에서 처음 쓰이면 그 사람의 기존 세션 전체에 system 메시지를 보낸다(6.3절). |
 | 클라이언트 저장 | 플러그인 `userConfig.token`에 `sensitive: true`를 걸면 "platform's secure credential store"에 저장된다 [문서: https://code.claude.com/docs/en/plugins-reference Where values are stored]. **OS별 실제 저장소(키체인, 자격증명 관리자, 파일)는 문서에 없어 미확인**이며 M0에서 확인한다. |
 | 프로세스 전달 | 브리지: `.mcp.json`의 `"env": {"BATON_TOKEN": "${user_config.token}"}`. 훅: `CLAUDE_PLUGIN_OPTION_TOKEN` 환경변수 [문서: plugins-reference Reference a saved value]. argv에는 넣지 않는다(프로세스 목록 노출 방지). `${user_config.KEY}`는 exec form 훅 `args`에도 치환되지만(확인됨, 문서) 토큰은 argv에 넣지 않는 원칙을 유지한다. 변수명은 Claude Code가 비우는 목록(ANTHROPIC_API_KEY, NPM_TOKEN 등) 밖이다 [문서: https://code.claude.com/docs/en/mcp 원격 url/headers 환경변수 확장]. |

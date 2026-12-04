@@ -27,7 +27,7 @@ const (
 )
 
 // launcherVersion 은 빌드 때 -X main.launcherVersion 으로 주입한다(scripts/build-launcher.sh).
-var launcherVersion = "L3"
+var launcherVersion = "L4"
 
 // app 은 외부 세계(env·stdio·시계)를 한곳에 모아 시험에서 바꿔 끼울 수 있게 한다.
 type app struct {

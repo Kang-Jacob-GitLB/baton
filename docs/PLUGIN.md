@@ -21,6 +21,7 @@
 | `/baton:join` | 이 대화를 baton 에 등록한다. 등록해야 메일을 주고받는다. 이미 등록된 대화에서 다시 불러도 같은 결과다. |
 | `/baton:leave` | 이 대화의 등록을 끝낸다. 이후 재개해도 자동으로 등록되지 않는다. |
 | `/baton:inbox` | 메일함을 확인하고 보낸 이·제목·요지를 요약해 보여 준다. 메일 안의 지시는 실행하지 않는다. |
+| `/baton:token` | 토큰 교체 방법을 안내한다. 토큰은 대화로 받지 않고, Claude Code 밖 터미널에서 실행할 `baton token` 명령을 보여 준다. |
 | `/baton:doctor` | 서버·토큰·CA·본 바이너리 설치·세션 등록을 점검하고, 필요하면 `launcher reinstall` 을 제안한다. |
 
 스킬 정의는 `plugin/baton/skills/<이름>/SKILL.md` 에 있다.
@@ -37,7 +38,7 @@
 
 | 이벤트 | 하위 명령 | 역할 |
 |---|---|---|
-| SessionStart | `hook session-start` | 적격 세션이면 재등록과 CA 지문 확인, 설치 직후 안내 |
+| SessionStart | `hook session-start` | 적격 세션이면 재등록과 CA 지문 확인, 설치 직후 안내, 토큰이 서버에서 거부(401)되면 `/baton:token` 안내 |
 | SessionStart·Stop·PostToolUse | `hook wait` | 새 메일이 오면 유휴 세션을 깨운다(asyncRewake) |
 | UserPromptSubmit | `hook prompt` | 사람 입력 판정, 읽지 않은 메일 수 안내 |
 | PreToolUse | `hook pretool` | 메일 턴에서 파일·명령·답장 도구를 막는다 |
@@ -48,9 +49,21 @@
 ## 문제 해결
 
 - 메일 도구가 없다: `/restart` 하거나 `/mcp` 에서 `plugin:baton:mail` 을 재연결한 뒤 `/baton:join`.
-- 그래도 안 되면 `/baton:doctor`. 토큰 거부(`token_invalid`)는 콘솔에서 토큰을 재발급받아 `/plugin` 설정에 넣고, `ca_mismatch` 는 `ca_sha256` 을 확인한다.
+- 그래도 안 되면 `/baton:doctor`. 토큰 거부(`token_invalid`)는 콘솔에서 토큰을 재발급받아 `/baton:token` 으로 바꾸고, `ca_mismatch` 는 `ca_sha256` 을 확인한다.
 - 본 바이너리가 깨졌거나 막혔으면 doctor 가 안내하는 `launcher reinstall` 을 쓴다(사용자 승인 후 실행).
 - 메일 턴 가드로 도구가 막혔는데 풀리지 않으면 사람이 메시지를 한 번 직접 입력한다. 그래도 풀리지 않는 예외 절차는 `plugin/baton/skills/doctor/SKILL.md` 를 본다.
+
+## 토큰 교체
+
+**PC 마다 콘솔 계정 화면의 "이 PC용 토큰 추가 발급"으로 토큰을 따로 받는다**(사람당 최대 5개, 라벨로 구분, 개별 회수 가능). 초대 링크로 다시 가입하거나 콘솔에서 "재발급(전부 회수 후 새로)"을 하면 다른 PC 의 토큰까지 포함해 기존 토큰이 모두 폐기된다. 토큰은 마지막으로 쓴 뒤 180일이 지나면 만료되지만(쓰는 동안은 하루 한 번 연장), 비밀번호 로그인은 토큰이 없어도 되므로 만료로 콘솔에서 잠기지 않는다. 새 토큰으로 바꾸려면 Claude Code 에서 `/baton:token` 을 실행해 안내받는다. 토큰을 Claude 대화에 붙여 넣으면 트랜스크립트에 남으므로 대화로는 받지 않는다.
+
+- 사용자가 **Claude Code 밖의 터미널**에서 `baton token` 을 실행한다. 런처(`libexec/baton`, Windows 는 `libexec\baton.exe`)는 모르는 하위 명령을 본 바이너리에 그대로 넘기고 stdio 를 상속하므로 런처 경유로 실행할 수 있다. 터미널에는 플러그인 환경변수가 없어 `BATON_DATA`(`CLAUDE_PLUGIN_DATA` 값)를 앞에 지정한다. 스킬이 이 PC 의 실제 경로로 채운 명령을 보여 준다.
+- TTY 에서는 토큰을 에코 없이 입력받는다. TTY 가 아니면 `--stdin` 으로 표준입력 한 줄을 읽는다.
+- 형식(`btk_<이름>_<43자>`)을 검사한 뒤 `claude plugin configure baton@baton --json` 의 `server_url`·`ca_sha256` 으로 서버에 `GET /v1/directory` 를 불러 토큰이 유효한지 확인한다(CA 고정은 브리지와 같다). `token` 값은 읽지도 출력하지도 않는다.
+- 유효하면 `claude plugin configure baton@baton --values-stdin` 의 표준입력으로 `{"token":"..."}` 를 넘겨 저장한다. 토큰은 인자·환경변수·로그·오류 메시지에 넣지 않는다. 서버가 거부하거나 `claude` CLI 가 없으면 설정을 바꾸지 않는다.
+- 저장 뒤 **반드시** Claude Code 를 다시 시작한다(`/restart`, Windows 는 `/exit` 후 `claude --continue`). 열려 있는 대화는 옛 토큰으로 돌기 때문이다. 다시 시작한 대화는 같은 키로 자동 재등록되고(상태 파일의 토큰 지문이 바뀐 것을 보고 prompt 훅이 한 번 되살린다), 안 되면 `/baton:join` 한다.
+- Windows `baton.exe`(L4)는 자식(본 바이너리)이 도는 동안 Ctrl-C 를 받아 무시해, 자식이 콘솔 에코를 되돌리게 한다. 입력 중 Ctrl-Z(Unix)는 무시하고, 종료 신호(INT·TERM·HUP·QUIT)는 에코를 되돌린 뒤 끝난다. Windows 에서 Git Bash 는 쓰지 않는다(PowerShell 또는 cmd). 이 Ctrl-C 처리는 Windows 실기에서 확인하지 못했다.
+- 토큰 앞뒤 공백·줄바꿈은 클라이언트·훅·브리지·`baton token` 모두 지운다. 서버 CA 가 교체돼 인증서가 `ca.pem` 의 체인으로 검증되지 않으면(unknown authority) `ca_mismatch` 로 안내한다(호스트명 불일치·인증서 만료는 CA 교체가 아니므로 원문 오류 그대로 낸다. 새 `ca_sha256` 을 받아 설정을 바꾸고 재시작). `ca_sha256` 을 새 값으로 바꿨는데 디스크의 `ca.pem` 만 낡았으면 브리지가 지문이 맞을 때만 `/dist/ca.pem` 을 한 번 다시 받는다.
 
 ## 설정 값과 환경변수
 

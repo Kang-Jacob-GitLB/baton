@@ -3,7 +3,7 @@
 # 빠른 경로: ROOT/dist.sha256 의 기대 SHA 와 같은 본 바이너리가 DATA/bin/v/<sha>/baton 에 있으면 exec 한다.
 # hook 이 아닌 하위 명령은 fork 없이 exec 한다. hook 은 사전 검사(binary_runnable)를 하고 자식으로 돌려 종료 코드를 정규화한다(8.1).
 # 없으면 하위 명령별로 설치(bootstrap.sh)·통과·스텁 MCP 로 응답한다. stdout 에는 표에 적은 것 외에 쓰지 않는다.
-LAUNCHER_VERSION=sh-L3
+LAUNCHER_VERSION=sh-L4
 LAUNCHER_ABI=1
 ALLOWED_NAMES='baton-darwin-amd64 baton-darwin-arm64 baton-linux-amd64 baton-linux-arm64 baton-windows-amd64.exe'
 

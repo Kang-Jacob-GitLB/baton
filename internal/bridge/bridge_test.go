@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
@@ -436,6 +438,44 @@ func TestWhoamiUnjoined(t *testing.T) {
 	}
 }
 
+// noAPICalls 는 /v1 호출을 금지하는 가짜 서버 핸들러다. CA 지문 불일치 때의 ca.pem 재수령(/dist/ca.pem)은 막지 않는다(다른 내용을 준다).
+func noAPICalls(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dist/ca.pem" {
+			w.Write([]byte("not the pinned ca"))
+			return
+		}
+		t.Errorf("서버 호출 금지: %s", r.URL.Path)
+	}
+}
+
+// ca.pem 이 낡았고 ca_sha256 은 새 CA 의 지문이면, client() 가 /dist/ca.pem 을 한 번 다시 받아 복구한다. 지문이 안 맞는 파일은 설치하지 않는다.
+func TestClientRefetchesCAOnMismatch(t *testing.T) {
+	var goodCA []byte // 서버가 /dist/ca.pem 으로 주는 실제 CA(setup 이 디스크에 쓴 파일과 같다)
+	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dist/ca.pem":
+			w.Write(goodCA)
+		case "/v1/directory":
+			w.Write([]byte(`{"sessions":[]}`))
+		default:
+			t.Errorf("예상 밖 경로: %s", r.URL.Path)
+		}
+	})
+	goodCA, _ = os.ReadFile(s.cfg.CAPath)
+	sum := sha256.Sum256(goodCA)
+	s.cfg.CASHA256 = hex.EncodeToString(sum[:])
+	if err := os.WriteFile(s.cfg.CAPath, []byte("stale"), 0o600); err != nil { // 디스크의 ca.pem 만 낡았다
+		t.Fatal(err)
+	}
+	if out, isErr := callText(t, s, "whoami", `{"session_ref":"`+sid+`"}`); isErr || !strings.Contains(out, "server_check=ok") {
+		t.Fatalf("복구 실패: isError=%v %s", isErr, out)
+	}
+	if b, _ := os.ReadFile(s.cfg.CAPath); !bytes.Equal(b, goodCA) {
+		t.Fatal("ca.pem 이 교체되지 않았다")
+	}
+}
+
 func TestWhoamiUnjoinedServerCheckFailures(t *testing.T) {
 	// 토큰 거부
 	s := setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) {
@@ -452,7 +492,7 @@ func TestWhoamiUnjoinedServerCheckFailures(t *testing.T) {
 		t.Fatalf("unreachable: isError=%v %s", isErr, out)
 	}
 	// CA 불일치
-	s = setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지") })
+	s = setupUnjoined(t, noAPICalls(t))
 	s.cfg.CASHA256 = strings.Repeat("0", 64)
 	if out, isErr := callText(t, s, "whoami", `{"session_ref":"`+sid+`"}`); isErr || !strings.Contains(out, "server_check=ca_mismatch") {
 		t.Fatalf("ca: isError=%v %s", isErr, out)
@@ -473,7 +513,7 @@ func TestJoinErrorMessages(t *testing.T) {
 		t.Fatalf("연결: isError=%v %s", isErr, out)
 	}
 	// CA 불일치
-	s = setupUnjoined(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("서버 호출 금지") })
+	s = setupUnjoined(t, noAPICalls(t))
 	seed(s)
 	s.cfg.CASHA256 = strings.Repeat("0", 64)
 	if out, isErr := callText(t, s, "join", `{"session_ref":"`+sid+`"}`); !isErr || !strings.Contains(out, "/plugin 에서 ca_sha256 설정을 확인하라") {

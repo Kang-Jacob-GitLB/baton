@@ -118,8 +118,17 @@ const SetupCooldown = 24 * time.Hour
 
 // SetPassword 는 비밀번호 해시를 무조건 덮어쓴다(가입·재설정 초대처럼 권한이 이미 확인된 경로). 없는 사람이면 ErrNotFound.
 // setup 경로 표시(pw_set_via)는 지운다.
-func (t *Tx) SetPassword(id, hash string) error {
-	r, err := t.tx.Exec(`UPDATE persons SET pw_hash=?, pw_set_at=?, pw_set_via='' WHERE id=?`, hash, ts(t.now), id)
+func (t *Tx) SetPassword(id, hash string) error { return t.SetPasswordVia(id, hash, "") }
+
+// SetPasswordVia 는 SetPassword 에 경로 표시(pw_set_via)를 준다. "setup" 이면 setup 과 같은 24시간 토큰 발급 지연(SetupCooldown)이 걸린다
+// (토큰이 하나도 없는 사람이 링크만으로 재설정한 경우). 비활성화된 사람에게 비밀번호를 정하는 것은 ErrPersonDisabled 다(지우는 것, hash=="" 은 허용).
+func (t *Tx) SetPasswordVia(id, hash, via string) error {
+	if hash != "" {
+		if err := t.checkEnabled(id); err != nil {
+			return err
+		}
+	}
+	r, err := t.tx.Exec(`UPDATE persons SET pw_hash=?, pw_set_at=?, pw_set_via=? WHERE id=?`, hash, ts(t.now), via, id)
 	if err != nil {
 		return err
 	}
@@ -132,6 +141,9 @@ func (t *Tx) SetPassword(id, hash string) error {
 // SetPasswordIf 는 저장된 해시가 old 와 같을 때만(경합 확인) 바꾼다. 바꿨으면 true. old=="" 면 미설정일 때만이다.
 // 아직 지연 중인 setup 표시와 그 시각은 그대로 둔다(비밀번호를 바꿔 재발급 지연을 풀 수 없다). 지연이 끝났으면 표시를 지운다.
 func (t *Tx) SetPasswordIf(id, old, hash string) (bool, error) {
+	if err := t.checkEnabled(id); err != nil {
+		return false, err
+	}
 	keep := `(pw_set_via='setup' AND pw_set_at>?)`
 	cut := ts(t.now.Add(-SetupCooldown))
 	r, err := t.tx.Exec(`UPDATE persons SET pw_hash=?,
@@ -147,6 +159,9 @@ func (t *Tx) SetPasswordIf(id, old, hash string) (bool, error) {
 
 // SetPasswordSetup 은 비밀번호가 없는 사람의 비밀번호를 login/setup 으로 정한다(미설정일 때만). 바꿨으면 true.
 func (t *Tx) SetPasswordSetup(id, hash string) (bool, error) {
+	if err := t.checkEnabled(id); err != nil {
+		return false, err
+	}
 	r, err := t.tx.Exec(`UPDATE persons SET pw_hash=?, pw_set_at=?, pw_set_via='setup' WHERE id=? AND pw_hash=''`, hash, ts(t.now), id)
 	if err != nil {
 		return false, err
@@ -170,16 +185,4 @@ func (t *Tx) ReissueCooldown(id string) (time.Duration, error) {
 		return left, nil
 	}
 	return 0, nil
-}
-
-// LatestActiveToken 은 사람의 가장 최근 발급된 활성 토큰 해시를 돌려준다. 없으면 ok=false.
-// 비밀번호 로그인이 만드는 콘솔 세션은 이 토큰에 묶인다(토큰을 회수하면 그 세션도 끊긴다).
-func (t *Tx) LatestActiveToken(person string) (string, bool, error) {
-	var h string
-	err := t.tx.QueryRow(`SELECT hash FROM tokens WHERE person=? AND revoked=0 AND expires>? ORDER BY issued DESC, rowid DESC LIMIT 1`,
-		person, ts(t.now)).Scan(&h)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	return h, err == nil, err
 }

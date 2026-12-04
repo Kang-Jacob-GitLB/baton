@@ -50,7 +50,11 @@
     password_exists: '이미 비밀번호가 있습니다. 비밀번호로 로그인하세요. 잊었으면 관리자에게 재설정 링크를 요청하세요.',
     weak_password: '비밀번호는 10자 이상, 아이디를 포함하지 않게 정하세요.',
     wrong_id: '초대받은 아이디와 다릅니다. 아이디를 확인해 다시 입력하세요.',
-    reissue_cooldown: '비밀번호를 처음 정한 뒤 24시간 동안은 토큰을 재발급할 수 없습니다.'
+    reissue_cooldown: '비밀번호를 처음 정한 뒤 24시간 동안은 토큰을 발급할 수 없습니다.',
+    too_many_tokens: '활성 토큰이 가득 찼습니다. 쓰지 않는 PC 의 토큰을 먼저 회수하세요.',
+    invalid_label: '라벨은 40자 이하로 쓰세요.',
+    token_not_found: '이미 회수되었거나 없는 토큰입니다.',
+    person_disabled: '퇴사·비활성 처리된 사람이라 보낼 수 없습니다.'
   };
 
   // ---- DOM 도우미 (createElement + textContent 만 사용) -------------------
@@ -286,8 +290,27 @@
   function routeArt() {
     return h('div', { class: 'route-art', 'aria-hidden': 'true' }, [h('i'), h('i'), h('i')]);
   }
+  // 빈 상태 그림: 우표 붙은 봉투(장식, 텍스트 없음)
+  function envelopeArt() {
+    var s = sv('svg', { viewBox: '0 0 88 62', class: 'env-art', 'aria-hidden': 'true', focusable: 'false' });
+    s.appendChild(sv('rect', { x: 2, y: 6, width: 84, height: 54, rx: 6, class: 'env-b' }));
+    s.appendChild(sv('path', { d: 'M3 56 L33 31 M85 56 L55 31', class: 'env-s' }));
+    s.appendChild(sv('path', { d: 'M3 9 L44 40 L85 9', class: 'env-f' }));
+    s.appendChild(sv('rect', { x: 62, y: 14, width: 16, height: 19, rx: 1, class: 'env-st' }));
+    s.appendChild(sv('rect', { x: 66, y: 18, width: 8, height: 11, rx: 1, class: 'env-sti' }));
+    return s;
+  }
+  // 소인(우체국 도장): 상태와 보낸 날짜. 장식이며 같은 정보는 상태 배지에 이미 있다.
+  function postmark(m) {
+    var lab = { read: '읽음', acked: '확인', delivered: '전달' }[m.state];
+    var d = toDate(m.created_at);
+    if (!lab || !d) return null;
+    return h('span', { class: 'pmark pm-' + m.state, 'aria-hidden': 'true' }, [
+      h('i', { class: 'pm-t', text: 'BATON' }), h('b', { text: (d.getMonth() + 1) + '.' + p2(d.getDate()) }), h('i', { class: 'pm-s', text: lab })
+    ]);
+  }
   function emptyState(title, hint, art) {
-    return h('div', { class: 'empty' }, [art === 'route' ? routeArt() : svg('inbox', 'big'), h('b', { text: title }), hint ? h('p', { text: hint }) : null]);
+    return h('div', { class: 'empty' }, [art === 'route' ? routeArt() : envelopeArt(), h('b', { text: title }), hint ? h('p', { text: hint }) : null]);
   }
   function skelList(n) {
     var kids = [];
@@ -321,10 +344,17 @@
     return { node: ol, set: set };
   }
   // intro 가 true 면 왼쪽에 baton 설명 카드를 붙여 2단으로 놓는다(좁은 화면에서는 위아래).
+  // 로그인·가입·재설정 공통 카드: 위 항공우편 띠 + 머리(우표 로고·제목·부제) + 점선 절취선(양옆 노치) + 본문. 관리 화면의 초대 결과 카드(.ticket)와 같은 형태.
   function authCard(kids, wide, intro) {
-    var card = h('div', { class: 'auth-card' + (wide ? ' wide' : '') }, [
-      h('div', { class: 'auth-brand' }, [logo('big'), h('span', { class: 'wm', text: 'baton' })]),
-      kids
+    kids = Array.isArray(kids) ? kids : [kids];
+    var n = 0;
+    while (n < kids.length && kids[n] && (kids[n].tagName === 'H1' || kids[n].tagName === 'P')) n++;
+    var head = kids.slice(0, n), body = kids.slice(n);
+    var card = h('div', { class: 'auth-card ticket-card' + (wide ? ' wide' : '') }, [
+      h('div', { class: 'auth-brand' }, [h('span', { class: 'stampwrap', 'aria-hidden': 'true' }, h('span', { class: 'stampbox' }, logo('big'))), h('span', { class: 'wm', text: 'baton' })]),
+      head,
+      body.length ? h('div', { class: 'perf', 'aria-hidden': 'true' }) : null,
+      body
     ]);
     return h('div', { class: 'auth' + (intro ? ' split' : '') }, intro ? [introCard(), card] : card);
   }
@@ -415,6 +445,11 @@
       });
     });
   }
+  var DRAFT_PREFIX = 'baton.draft|';
+  function draftSave(k, v) { try { if (v) sessionStorage.setItem(k, v); else sessionStorage.removeItem(k); } catch (x) { /* 저장소 불가: 무시 */ } }
+  function draftLoad(k) { try { return sessionStorage.getItem(k) || ''; } catch (x) { return ''; } }
+  function draftClearAll() { try { Object.keys(sessionStorage).forEach(function (k) { if (k.indexOf(DRAFT_PREFIX) === 0) sessionStorage.removeItem(k); }); } catch (x) { /* 무시 */ } }
+  function draftPurgeOthers(person) { try { var mine = DRAFT_PREFIX + person + '|'; Object.keys(sessionStorage).forEach(function (k) { if (k.indexOf(DRAFT_PREFIX) === 0 && k.indexOf(mine) !== 0) sessionStorage.removeItem(k); }); } catch (x) { /* 저장소 불가: 무시 */ } }
   function sessionLost() {
     S.person = null; S.csrf = null; S.people = null;
     if (CUR !== 'console') return;
@@ -431,7 +466,7 @@
     if (d && d.admin_id) S.adm = { id: d.admin_id, csrf: d.csrf || (S.adm && S.adm.csrf) || '', expires: d.expires_at || null };
   }
   function setSession(d) {
-    if (d && d.person) S.person = d.person;
+    if (d && d.person) { S.person = d.person; draftPurgeOthers(d.person); } // 로그인·가입·재설정·me 어느 경로든 다른 사람의 초안은 지운다
     if (d && d.csrf) S.csrf = d.csrf;
     if (d && d.expires_at) S.expires = d.expires_at;
   }
@@ -576,7 +611,7 @@
   function doLogout() {
     S.lgen = (S.lgen || 0) + 1; pollStop();
     api('POST', '/logout', {}, { noauth: true }).then(done, done);
-    function done() { S.person = null; S.csrf = null; S.people = null; location.hash = ''; showLogin('로그아웃했습니다.', true); }
+    function done() { draftClearAll(); S.person = null; S.csrf = null; S.people = null; location.hash = ''; showLogin('로그아웃했습니다.', true); }
   }
   // 관리 세션만 끝낸다(개인 로그인은 유지).
   function doAdminLogout() {
@@ -706,7 +741,7 @@
     return [
       gp('`/restart` 를 입력하세요. 지금 대화를 그대로 유지한 채 재시작합니다.'),
       codeBlock('/restart', '재시작 명령'),
-      gp('`/restart` 가 없으면(Windows 등) `/exit` 로 종료하고 `claude` 를 다시 실행하세요. `/reload-plugins` 로는 메일 도구가 켜지지 않으니 반드시 재시작하세요.'),
+      gp('`/restart` 가 없으면(Windows 등) `/exit` 로 종료한 뒤 `claude --continue` 로 다시 실행하세요(그래야 이 대화의 세션 등록이 유지됩니다). `/reload-plugins` 로는 메일 도구가 켜지지 않으니 반드시 재시작하세요.'),
       gp('첫 `/restart` 에서 실행 파일을 서버에서 받아 SHA-256 으로 검증·설치하고, 바로 메일 도구가 켜집니다. 도구가 안 보이면 `/mcp` 에서 `plugin:baton:mail` 을 재연결하세요.')
     ];
   }
@@ -719,9 +754,10 @@
       gp('등록을 풀려면 `/baton:leave` 를 실행합니다(이후 그 대화를 다시 열어도 등록되지 않습니다). 세션을 끝내면 서버의 등록은 끝나지만 기록은 남아, 그 대화를 다시 열면 다시 등록됩니다.')
     ];
   }
-  function tokenPanel(d, afterLabel, afterFn, firstLabel) {
+  function tokenPanel(d, afterLabel, afterFn, firstLabel, note) {
     var st = stepper([firstLabel || '토큰 발급', '토큰 복사', '플러그인 설치', '세션 등록'], 2);
     var ta = h('textarea', { class: 'token', readonly: true, rows: 1, 'aria-label': '발급된 토큰', spellcheck: 'false' });
+    d.token = String(d.token || '').trim(); // 복사·표시에 개행·공백이 섞이지 않게
     ta.value = d.token;
     // 한 줄에 들어가면 한 줄, 좁은 화면에서 넘치면 들어갈 만큼만 줄을 늘린다(빈 줄을 두지 않는다).
     function fitRows() {
@@ -777,12 +813,14 @@
     var node = h('div', { class: 'tp' }, [
       st.node,
       notice('이 토큰은 지금 한 번만 표시됩니다. 이 화면을 떠나면 다시 볼 수 없습니다.', 'warn'),
+      h('div', { class: 'perf', 'aria-hidden': 'true' }),
       h('h2', { class: 'sec', text: '새 토큰' }),
       ta,
       h('div', { class: 'acts' }, [btn('복사', 'go', copy), btn('전체 선택', 'ghost', function () { ta.focus(); ta.select(); })]),
       tip,
       h('h2', { class: 'sec', text: 'Claude Code 에 플러그인 설치하기' }),
-      h('p', { text: '아래 순서대로 하세요. 이전 토큰과 그 토큰으로 등록한 Claude 세션은 모두 무효가 되었습니다. 각 칸의 복사 버튼으로 값을 그대로 가져올 수 있습니다.' }),
+      h('p', { text: (note || '아래 순서대로 하세요. 이전 토큰과 그 토큰으로 등록한 Claude 세션은 모두 무효가 되었습니다.') + ' 각 칸의 복사 버튼으로 값을 그대로 가져올 수 있습니다.' }),
+      gp('PC 가 여러 대면 PC 마다 토큰을 추가로 발급해 쓰세요(계정 화면). 이미 설치한 PC 는 설치 단계를 건너뛰고, Claude Code 에서 `/baton:token` 으로 토큰만 바꾸면 됩니다. 안내대로 터미널에서 입력하고, 토큰을 Claude 대화에 붙여 넣지 마세요.'),
       inst,
       h('div', { class: 'acts end' }, btn(afterLabel, 'ghost', afterFn))
     ]);
@@ -866,30 +904,31 @@
     if (code) LINK = { kind: 'reset', code: code }; else if (LINK.kind === 'reset') code = LINK.code;
     if (!code) { noCode('비밀번호 재설정'); return; }
     var f1 = idField('rid', '아이디', { maxlength: 40 });
-    var f2 = field('rtok', '플러그인 토큰 (설정의 token 값)', 'text', 'off', SECRET);
+    var f2 = field('rtok', '플러그인 토큰 (있을 때만 — 없으면 비워 두세요)', 'text', 'off', SECRET);
     var f3 = field('rpw', '새 비밀번호 (10자 이상)', 'password', 'new-password');
     var f4 = field('rpw2', '새 비밀번호 확인', 'password', 'new-password');
     var box = h('div');
     var go1 = btn('비밀번호 바꾸고 로그인', 'go lg block', submit, { type: 'submit' });
     mount(authCard([
       h('h1', { text: '비밀번호 재설정' }),
-      h('p', { text: '관리자가 보낸 재설정 링크입니다. 본인 확인을 위해 플러그인 설정의 token 값이 필요합니다. 토큰은 그대로 유지됩니다.' }),
+      h('p', { text: '관리자가 보낸 재설정 링크입니다. 이미 발급받은 토큰이 있다면 본인 확인을 위해 플러그인 설정의 token 값을 입력하세요(토큰은 그대로 유지됩니다). 활성 토큰이 하나도 없으면 비워 두고 진행합니다.' }),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [f1.nodes, f2.nodes, f3.nodes, f4.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
     prefillId(code, 'reset', f1, f2.input);
     function submit() {
       clear(box);
       var id = idVal(f1), tk0 = f2.input.value.trim(), pw = f3.input.value;
-      if (!id || !tk0) { add(box, notice('아이디와 토큰을 입력하세요.', 'err')); return; }
+      if (!id) { add(box, notice('아이디를 입력하세요.', 'err')); return; }
       var pr = pwProblem(id, pw, f4.input.value);
       if (pr) { add(box, notice(pr, 'err')); return; }
       go1.disabled = true;
-      api('POST', '/invite/reset', { code: code, id: id, token: tk0, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
+      api('POST', '/invite/reset', tk0 ? { code: code, id: id, token: tk0, password: pw } : { code: code, id: id, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
         code = ''; LINK = { kind: '', code: '' }; f2.input.value = ''; f3.input.value = ''; f4.input.value = '';
         setSession(d);
         mount(authCard([
           h('h1', { text: '비밀번호를 바꿨습니다' }),
           notice('이제 새 비밀번호로 로그인됩니다. 다른 브라우저의 콘솔 세션은 종료되었습니다.'),
+          tk0 ? null : notice('활성 토큰이 없어 링크만으로 재설정했으므로, 보안상 24시간 동안은 새 토큰을 발급할 수 없습니다. 그 뒤 계정 화면의 "이 PC용 토큰 추가 발급"으로 받으세요.', 'warn'),
           h('div', { class: 'acts' }, btn('콘솔 열기', 'go lg block', function () { location.assign(CONSOLE_ROOT); }))
         ]));
       }, function (e) {
@@ -1385,7 +1424,8 @@
       var composer = null;
       if (mode === 'ok') {
         kids.push(h('section', { class: 'letter' }, [
-          h('div', { class: 'lh' }, [avatar(f.person), h('span', { class: 'lf' }, [h('b', { text: fromLabel(m) }), ' · ' + fmtRel(m.created_at)])]),
+          h('div', { class: 'lh' }, [avatar(f.person), h('span', { class: 'lf' }, [h('b', { text: fromLabel(m) }), ' · ' + fmtRel(m.created_at)]), postmark(m)]),
+          h('div', { class: 'perf', 'aria-hidden': 'true' }),
           h('div', { class: 'body', text: typeof m.text === 'string' && m.text ? m.text : '(본문 없음)' })
         ]));
         composer = (soft && composerDirty(curForm)) ? curForm : replyBox(m); // 답장 작성 중이면 그 영역은 갱신을 보류한다
@@ -1437,8 +1477,12 @@
         left.className = n >= 0 ? 'cnt' : 'cnt over';
         return n;
       }
-      ta.addEventListener('input', bytesLeft);
+      // 답장 초안: 세션이 만료돼도 잃지 않게 탭 저장소에 보관한다(사람 id·메시지별 키, 저장소가 막혀 있어도 동작).
+      var dkey = DRAFT_PREFIX + S.person + '|' + m.id;
+      ta.addEventListener('input', function () { bytesLeft(); draftSave(dkey, ta.value); });
       ta.addEventListener('keydown', function (ev) { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); doSend(); } });
+      var saved = draftLoad(dkey);
+      if (saved && !ta.value) ta.value = saved;
       bytesLeft();
       function doSend() {
         var t = ta.value;
@@ -1446,7 +1490,12 @@
         if (bytesLeft() < 0) return;
         send.disabled = true; clear(msg);
         var id0 = m.id;
-        api('POST', '/messages/' + pathId(id0) + '/reply', { text: t, ack_required: ackReq.checked }).then(function () {
+        api('POST', '/messages/' + pathId(id0) + '/reply', { text: t, ack_required: ackReq.checked }).then(function (r) {
+          draftSave(dkey, '');
+          var nm = function (v) { return (Array.isArray(v) ? v : []).map(function (x) { return typeof x === 'string' ? x : (x && (x.person || x.name || x.id)) || ''; }).filter(Boolean).join(', '); };
+          var sk = r ? nm(r.skipped) : '', en = r ? nm(r.ended) : '';
+          if (sk) toast('퇴사·비활성 수신자 ' + (r.skipped.length) + '명은 제외하고 보냈습니다: ' + sk, 'warn');
+          if (en) toast('종료된 세션(' + en + ') 앞으로 보냈습니다. 이어받는 대화가 받습니다.', 'warn');
           reload(); loadKpi(); select(id0);
         }, function (e) { send.disabled = false; add(msg, notice(errText(e), 'err')); });
       }
@@ -1471,6 +1520,7 @@
       }
       body.hidden = true;
       open.addEventListener('click', function () { setOpen(true); });
+      if (saved) { body.hidden = false; open.hidden = true; open.setAttribute('aria-expanded', 'true'); add(msg, notice('저장해 둔 답장 초안을 불러왔습니다.', 'warn')); }
       return form;
     }
 
@@ -1571,6 +1621,7 @@
     var c2 = field('pnew', '새 비밀번호 (10자 이상)', 'password', 'new-password');
     var c3 = field('pnew2', '새 비밀번호 확인', 'password', 'new-password');
     var pout = h('div');
+    var pall = h('input', { type: 'checkbox', id: 'pall', checked: true });
     var pgo = btn('비밀번호 변경', 'go', changePw, { type: 'submit' });
     function changePw() {
       clear(pout);
@@ -1578,20 +1629,22 @@
       var pr = pwProblem(S.person, c2.input.value, c3.input.value);
       if (pr) { add(pout, notice(pr, 'err')); return; }
       pgo.disabled = true;
-      api('POST', '/password/change', { current: c1.input.value, new: c2.input.value }).then(function () {
+      api('POST', '/password/change', { current: c1.input.value, new: c2.input.value, revoke_tokens: pall.checked }).then(function (r) {
         pgo.disabled = false;
         c1.input.value = ''; c2.input.value = ''; c3.input.value = '';
-        toast('비밀번호를 바꿨습니다. 다른 브라우저의 콘솔 세션은 종료되었습니다.');
+        var tr = r && typeof r.tokens_revoked === 'number' ? r.tokens_revoked : 0;
+        toast('비밀번호를 바꿨습니다. 다른 브라우저의 콘솔 세션은 종료되었습니다.' + (pall.checked ? ' 토큰 ' + tr + '개를 회수했습니다' + (tr ? '. 쓰던 PC 에서는 /baton:token 으로 새 토큰을 넣으세요.' : '.') : ''));
+        loadTokens();
       }, function (e) { pgo.disabled = false; add(pout, notice(e.code === 'invalid_credentials' ? '현재 비밀번호가 맞지 않습니다.' : errText(e), 'err')); });
     }
     var conf = h('input', { type: 'password', id: 'cf', autocomplete: 'current-password', spellcheck: 'false', 'aria-label': '현재 비밀번호 확인' });
     var out = h('div');
-    var go1 = btn('토큰 재발급', 'danger', reissue, { type: 'submit' });
+    var go1 = btn('전부 회수하고 새로 발급', 'danger', reissue, { type: 'submit' });
     function reissue() {
       clear(out);
       var typed = conf.value;
       if (!typed) { add(out, notice('현재 비밀번호를 입력하세요.', 'err')); return; }
-      if (!window.confirm('토큰을 재발급하면 기존 토큰이 모두 폐기되고 모든 PC 의 Claude 세션이 종료됩니다. 계속할까요?')) return;
+      if (!window.confirm('내 모든 PC 의 토큰이 폐기되고 Claude 세션이 종료됩니다. 쓰던 PC 마다 새 토큰으로 바꿔야 합니다. 계속할까요?')) return;
       go1.disabled = true;
       api('POST', '/token/reissue', { password: typed }).then(function (d) {
         conf.value = '';
@@ -1604,6 +1657,74 @@
         S.cleanup = tp.cleanup;
       }, function (e) { go1.disabled = false; add(out, notice(e.code === 'invalid_credentials' ? '현재 비밀번호가 맞지 않습니다.' : errText(e), 'err')); });
     }
+    // 내 토큰/PC: 목록·추가 발급·개별 회수. 목록의 id 는 평문 토큰이 아니라 식별자다.
+    var tkBody = h('div', { class: 'tkl-box', 'aria-live': 'polite' }, h('p', { class: 'hint', text: '불러오는 중' }));
+    var tkMax = 5, tkN = 0;
+    var lab = field('tklab', 'PC 이름(라벨, 선택)', 'text', 'off', { maxlength: 40, placeholder: '예: 사무실 노트북', autocapitalize: 'none' });
+    var tkpw = field('tkpw', '현재 비밀번호', 'password', 'current-password');
+    var addOut = h('div');
+    var addGo = btn('이 PC용 토큰 추가 발급', 'go', addToken, { type: 'submit' });
+    function loadTokens() {
+      api('GET', '/tokens').then(function (d) {
+        var list = (d && d.tokens) || [];
+        tkMax = (d && d.max) || 5; tkN = list.length;
+        var full = tkN >= tkMax;
+        addGo.disabled = full; clear(addOut);
+        if (full) add(addOut, notice('활성 토큰이 상한(' + tkMax + '개)에 닿았습니다. 쓰지 않는 PC 의 토큰을 위 목록에서 회수한 뒤 발급하세요.', 'warn'));
+        clear(tkBody);
+        add(tkBody, h('p', { class: 'hint', text: '활성 토큰 ' + list.length + ' / ' + tkMax + '개. 토큰은 쓸 때마다 만료일이 자동으로 연장되고, 오래 쓰지 않으면 만료됩니다.' }));
+        if (!list.length) { add(tkBody, h('p', { class: 'hint', text: '활성 토큰이 없습니다. 아래에서 새로 발급하세요.' })); return; }
+        add(tkBody, h('ul', { class: 'tkl' }, list.map(function (t) {
+          var rv = btn('회수', 'danger sm', function () {
+            if (!window.confirm((t.label || t.id) + ' 토큰을 회수할까요? 이 토큰을 쓰는 PC 의 Claude 세션이 끊기고 되돌릴 수 없습니다.' + (t.current ? ' 지금 이 콘솔 로그인에 묶인 토큰이라 로그아웃될 수 있습니다.' : ''))) return;
+            rv.disabled = true;
+            api('POST', '/tokens/revoke', { id: t.id }).then(function (r) {
+              toast('토큰을 회수했습니다.' + (r && r.ended_sessions ? ' Claude 세션 ' + r.ended_sessions + '개 종료.' : ''));
+              loadTokens();
+            }, function (e) { rv.disabled = false; toast('회수 실패: ' + errText(e), 'err'); if (e.code === 'token_not_found') loadTokens(); });
+          });
+          return h('li', { class: 'tk' }, [
+            h('div', { class: 'tk-m' }, [
+              h('b', { text: t.label || '(라벨 없음)' }), t.current ? pill2('이 로그인', 'route') : null,
+              h('div', { class: 'tk-id mono', text: t.id })
+            ]),
+            h('span', { class: 'vperf', 'aria-hidden': 'true' }),
+            h('dl', { class: 'kv tk-d' }, [
+              h('dt', { text: '발급' }), h('dd', { text: fmtRel(t.issued_at) }),
+              h('dt', { text: '마지막 사용' }), h('dd', { text: t.last_used_at ? fmtRel(t.last_used_at) : '사용 기록 없음' }),
+              h('dt', { text: '만료' }), h('dd', { text: fmtRel(t.expires_at) })
+            ].concat(t.last_ip ? [h('dt', { text: '마지막 IP' }), h('dd', { class: 'mono', text: t.last_ip })] : [])),
+            rv
+          ]);
+        })));
+      }, function (e) { clear(tkBody); add(tkBody, notice(errText(e), 'err')); });
+    }
+    function pill2(text, tone) { return h('span', { class: 'pill p-' + tone, text: text }); }
+    function addToken() {
+      clear(addOut);
+      var pw = tkpw.input.value, label = lab.input.value.trim();
+      if (!pw) { add(addOut, notice('현재 비밀번호를 입력하세요.', 'err')); return; }
+      addGo.disabled = true;
+      var body = { password: pw };
+      if (label) body.label = label;
+      api('POST', '/tokens', body).then(function (d) {
+        tkpw.input.value = ''; lab.input.value = '';
+        var tp = tokenPanel(d, '계정으로 돌아가기', function () { runCleanup(); showAccount(); }, '토큰 발급', '새 토큰을 추가로 발급했습니다' + (d.label ? '(' + d.label + ')' : '') + '. 기존 토큰과 다른 PC 의 Claude 세션은 그대로 유지됩니다.');
+        mount(h('div', { class: 'wrap narrowpage' }, [
+          h('h1', { text: '토큰 추가 발급 완료' }),
+          h('div', { class: 'card' }, tp.node)
+        ]));
+        S.cleanup = tp.cleanup;
+      }, function (e) {
+        addGo.disabled = false;
+        var m = e.code === 'invalid_credentials' ? '현재 비밀번호가 맞지 않습니다.'
+          : e.status === 429 ? '토큰 발급 시도가 너무 많습니다(시간당 3회). 잠시 후 다시 시도하세요.'
+          : errText(e);
+        add(addOut, notice(m, 'err'));
+        if (e.code === 'too_many_tokens') loadTokens();
+      });
+    }
+    loadTokens();
     var sesBody = h('div', { class: 'sbody', 'aria-live': 'polite' }, h('p', { class: 'hint', text: '불러오는 중' }));
     api('GET', '/team/sessions').then(function (d) {
       var mine = ((d && d.sessions) || []).filter(function (r) { return r.person === S.person; });
@@ -1626,12 +1747,24 @@
       ]),
       h('form', { class: 'card', on: { submit: function (ev) { ev.preventDefault(); changePw(); } } }, [
         h('h2', { text: '비밀번호 변경' }),
-        c1.nodes, c2.nodes, c3.nodes, pout,
+        c1.nodes, c2.nodes, c3.nodes,
+        h('label', { class: 'check', for: 'pall' }, [pall, '다른 PC 의 토큰도 모두 회수(권장)']),
+        h('p', { class: 'hint', text: '비밀번호가 새어 나갔을 수 있다면 켜 두세요. 회수한 PC 는 /baton:token 으로 새 토큰을 넣어야 합니다.' }), pout,
         h('div', { class: 'acts' }, pgo)
       ]),
+      h('div', { class: 'card' }, [
+        h('h2', { text: '내 토큰 / PC' }),
+        tkBody,
+        h('form', { class: 'tk-add', on: { submit: function (ev) { ev.preventDefault(); addToken(); } } }, [
+          h('h3', { text: '이 PC용 토큰 추가 발급' }),
+          h('p', { class: 'hint', text: 'PC 가 여러 대면 PC 마다 하나씩 발급하세요. 기존 토큰은 그대로 유지됩니다. 이미 설치한 PC 는 Claude Code 에서 /baton:token 으로 새 토큰만 바꾸면 됩니다.' }),
+          lab.nodes, tkpw.nodes, addOut,
+          h('div', { class: 'acts' }, addGo)
+        ])
+      ]),
       h('form', { class: 'card dangerzone', on: { submit: function (ev) { ev.preventDefault(); reissue(); } } }, [
-        h('h2', { text: '플러그인 토큰 재발급' }),
-        notice('기존 토큰과 다른 브라우저의 콘솔 세션이 모두 무효가 되고, 내 모든 PC 의 Claude 세션이 종료됩니다. 새 토큰을 플러그인 설정에 다시 넣어야 합니다.', 'warn'),
+        h('h2', { text: '전부 회수하고 새로 발급' }),
+        notice('위험: 이 계정의 모든 토큰(다른 PC 의 것 포함)과 다른 브라우저의 콘솔 세션이 무효가 되고, 모든 PC 의 Claude 세션이 종료됩니다. 한 PC 만 바꾸려면 위의 "이 PC용 토큰 추가 발급"과 개별 회수를 쓰세요.', 'warn'),
         h('label', { for: 'cf', text: '확인을 위해 현재 비밀번호를 입력하세요' }),
         conf, out,
         h('div', { class: 'acts' }, go1)
@@ -1640,18 +1773,38 @@
   }
 
   // ---- (6) 관리 (admin=true 일 때만) ----------------------------------------
-  // "DM 으로 보낼 문구". 초대 링크·CA 지문·서버 주소를 한 덩어리로 묶는다.
+  // "DM 으로 보낼 문구": Slack DM 에 붙여 넣는 mrkdwn(*굵게*, > 인용, `코드`). 가입 링크와 CA 확인만 담는다.
+  // 설치·설정·/baton:join 안내는 가입 뒤 화면이 맡는다. URL 은 단독 줄·코드 표기 없이 둬야 눌린다.
+  // 이미 토큰이 있는 사람에게 다시 가입 초대를 보낼 때: 가입하면 기존 토큰이 전부 폐기되므로 새 토큰 교체와 재시작을 안내한다.
+  function rejoinText(url, ca) {
+    var lines = [
+      '\u2709\uFE0F *baton 초대장을 다시 보내요*',
+      '> 이미 쓰던 계정을 새로 가입하는 초대예요.',
+      '',
+      '\uD83D\uDC49 *24시간 안에* 아래 링크에서 가입해 주세요.',
+      url,
+      '',
+      '\u26A0\uFE0F 가입하면 *기존 토큰이 모두 폐기*되고 Claude 세션이 끊겨요.',
+      '\u2022 가입 뒤 화면의 새 토큰을, 쓰던 *모든 PC* 에서 `/baton:token` 으로 바꿔 주세요.',
+      '\u2022 바꾼 뒤 `/restart` 로 재시작하세요(없으면 `/exit` 후 `claude --continue`).',
+      '\u2022 비밀번호만 잊었다면 새로 가입하지 말고 재설정 링크를 요청하세요.'
+    ];
+    if (ca) lines.push('', '\uD83D\uDD12 가입 화면의 CA 지문이 아래와 같은지 확인해 주세요.', '`' + ca + '`');
+    return lines.join('\n');
+  }
   function dmText(d) {
     var url = d.invite_url || '';
     if (url.charAt(0) === '/') url = location.origin + url;
     var ca = d.ca_sha256 || '';
-    var n = 1;
-    var lines = ['baton 초대입니다.',
-      (n++) + ') 아래 링크를 24시간 안에 열어 아이디와 비밀번호를 정하고 "가입"을 누르세요. 가입하면 플러그인에 넣을 토큰이 한 번 표시됩니다: ' + url];
-    if (ca) lines.push((n++) + ') 화면의 CA 지문이 이 값과 같은지 확인: ' + ca);
-    lines.push((n++) + ') Claude Code 에서 /plugin marketplace add ' + MARKET_REPO + ' 후 /plugin install ' + PLUGIN_REF +
-      ', 설정에 server_url=' + location.origin + ', token=(발급받은 값)' + (ca ? ', ca_sha256=' + ca : ''));
-    lines.push('플러그인 사용 안내: ' + REPO_URL + '/blob/main/docs/PLUGIN.md');
+    if (d.active_tokens > 0) return rejoinText(url, ca);
+    var lines = [
+      '\u2709\uFE0F *baton 초대장이 도착했어요*',
+      '> Claude Code 세션끼리 메일을 주고받는 팀 도구예요.',
+      '',
+      '\uD83D\uDC49 *24시간 안에* 아래 링크에서 가입해 주세요. 설치와 연결 방법은 가입 후 화면에서 안내해요.',
+      url
+    ];
+    if (ca) lines.push('', '\uD83D\uDD12 가입 화면의 CA 지문이 아래와 같은지 확인해 주세요.', '`' + ca + '`');
     return lines.join('\n');
   }
 
@@ -1671,6 +1824,8 @@
     'invite.rate_limited': ['alert', 'bad', '초대 요청 속도 제한'],
     'invite.dlp_revoked': ['alert', 'bad', '{t} 초대 자동 폐기(민감정보 감지)'],
     'person.add': ['userplus', 'invite', '{a}{i} {t} 팀원 추가'],
+    'person.disable': ['alert', 'bad', '{a}{i} {t} 비활성화(퇴사 처리)'],
+    'person.enable': ['userplus', 'invite', '{a}{i} {t} 활성화'],
     'person.admin': ['shield', 'auth', '{a}{i} {t} 관리자 권한 변경'],
     'token.issue': ['key', 'auth', '{a}{i} {t} 토큰 발급'],
     'token.reissue': ['key', 'auth', '{a}{i} 토큰 재발급'],
@@ -1754,6 +1909,12 @@
   function resetText(d, id) {
     var url = d.reset_url || '';
     if (url.charAt(0) === '/') url = location.origin + url;
+    if (d.active_tokens === 0) {
+      return ['baton 비밀번호 재설정 링크입니다(' + id + ').',
+        '24시간 안에 아래 링크를 열고 아이디와 새 비밀번호를 입력하세요(활성 토큰이 없어 토큰 칸은 비워 둡니다): ' + url,
+        '재설정 뒤 콘솔의 계정 화면에서 이 PC용 토큰을 새로 발급하세요.',
+        '\u26A0\uFE0F 이 링크를 가진 사람은 계정을 차지할 수 있어요. 본인에게만 보내세요.'].join('\n');
+    }
     return ['baton 비밀번호 재설정 링크입니다(' + id + ').',
       '1) 24시간 안에 아래 링크를 열고 아이디, 플러그인 설정의 token 값(본인 확인용), 새 비밀번호를 입력하세요: ' + url,
       '2) 토큰은 그대로 유지되므로 플러그인 설정은 바꾸지 않아도 됩니다.'].join('\n');
@@ -1776,7 +1937,7 @@
       runCleanup();
       resultFor = id;
       text = text || dmText(d);
-      var ta = h('textarea', { class: 'dm', readonly: true, rows: 7, 'aria-label': 'DM 으로 보낼 문구', spellcheck: 'false' });
+      var ta = h('textarea', { class: 'dm', readonly: true, rows: 9, 'aria-label': 'DM 으로 보낼 문구', spellcheck: 'false' });
       ta.value = text;
       var tip = h('div');
       var head = h('h2', { tabindex: '-1', text: title });
@@ -1792,7 +1953,7 @@
         notice('이 문구는 지금 한 번만 표시됩니다. 화면을 떠나거나 닫으면 다시 볼 수 없습니다(필요하면 새로 만드세요). 만료: ' + fmtTime(d.expires_at), 'warn'),
         h('div', { class: 'perf', 'aria-hidden': 'true' }),
         ta,
-        h('div', { class: 'acts' }, [btn('전체 복사', 'go lg', copy), btn('전체 선택', 'ghost', function () { ta.focus(); ta.select(); }), h('span', { class: 'sp' }), btn('닫기', 'ghost', function () { runCleanup(); })]),
+        h('div', { class: 'acts' }, [btn('전체 복사', 'go', copy), btn('전체 선택', 'ghost', function () { ta.focus(); ta.select(); }), h('span', { class: 'sp' }), btn('닫기', 'ghost', function () { runCleanup(); })]),
         tip
       ]));
       S.secretLive = true;
@@ -1800,9 +1961,11 @@
       head.focus();
     }
 
+    // 관리 화면에서만 붙는 안내(일반 화면의 답장·발송에는 보이지 않는다).
+    function admErr(e) { return e && e.code === 'person_disabled' ? '퇴사·비활성 처리된 사람입니다. 다시 쓰려면 먼저 활성화하고 새 초대를 만드세요.' : errText(e); }
     function act(label, fn, okMsg) {
       return fn().then(function (r) { if (!live()) return r; if (okMsg) toast(okMsg); loadPeople(); return r; },
-        function (e) { if (live()) toast(label + ' 실패: ' + errText(e), 'err'); });
+        function (e) { if (live()) toast(label + ' 실패: ' + admErr(e), 'err'); });
     }
 
     function inviteLabel(inv) {
@@ -1825,15 +1988,17 @@
       var cli = p.admin === true;
       var tok = p.active_tokens === undefined ? null : p.active_tokens;
       var ses = p.live_sessions === undefined ? null : p.live_sessions;
+      var off = p.disabled === true;
       var b1 = btn('초대 다시 만들기', 'ghost sm', function () {
+        if (tok > 0 && !window.confirm('가입하면 ' + p.id + ' 님의 모든 PC 토큰 ' + tok + '개가 폐기되고 Claude 세션이 끊깁니다. 비밀번호만 잊었다면 옆의 "비밀번호 재설정 링크"를 쓰세요. 그래도 초대를 만들까요?')) return;
         b1.disabled = true;
         api('POST', '/admin/persons/' + pathId(p.id) + '/invite', {}).then(function (r) {
           if (!live()) return;
           showResult(r, p.id, p.id + ' 님 초대');
           loadPeople();
           resultBox.scrollIntoView({ block: 'nearest' });
-        }, function (e) { b1.disabled = false; if (live()) toast('초대 만들기 실패: ' + errText(e), 'err'); });
-      }, cli ? { disabled: true } : null);
+        }, function (e) { b1.disabled = false; if (live()) toast('초대 만들기 실패: ' + admErr(e), 'err'); });
+      }, (cli || off) ? { disabled: true } : null);
       var b4 = btn('비밀번호 재설정 링크', 'ghost sm', function () {
         b4.disabled = true;
         api('POST', '/admin/persons/' + pathId(p.id) + '/reset', {}).then(function (r) {
@@ -1841,8 +2006,8 @@
           if (!live()) return;
           showResult(r, p.id, p.id + ' 님 비밀번호 재설정', resetText(r, p.id));
           resultBox.scrollIntoView({ block: 'nearest' });
-        }, function (e) { b4.disabled = false; if (live()) toast('재설정 링크 만들기 실패: ' + errText(e), 'err'); });
-      }, cli ? { disabled: true } : null);
+        }, function (e) { b4.disabled = false; if (live()) toast('재설정 링크 만들기 실패: ' + admErr(e), 'err'); });
+      }, (cli || off) ? { disabled: true } : null);
       var b2 = btn('초대 폐기', 'ghost sm', function () {
         if (!window.confirm(p.id + ' 님의 대기 중 초대를 폐기할까요?')) return;
         dropResult(p.id);
@@ -1851,11 +2016,19 @@
           .then(function () { if (live()) b2.disabled = false; });
       }, { disabled: pending && !cli ? null : true });
       var b3 = btn('토큰 전부 회수', 'danger sm', function () { openRevoke(p); }, cli ? { disabled: true } : (self ? { disabled: true, title: '본인은 계정 화면에서 재발급하세요' } : null));
+      var b5 = off
+        ? btn('활성화', 'ghost sm wide', cli ? function () {} : function () {
+          if (!window.confirm(p.id + ' 님을 다시 활성화할까요? 토큰과 비밀번호는 복구되지 않으므로, 쓰게 하려면 가입 초대를 새로 만들어야 합니다.')) return;
+          b5.disabled = true;
+          act('활성화', function () { return api('POST', '/admin/persons/' + pathId(p.id) + '/enable', {}); }, p.id + ' 님을 활성화했습니다. 다시 쓰려면 초대를 새로 만드세요.')
+            .then(function () { if (live()) b5.disabled = false; });
+        }, cli ? { disabled: true, title: '관리자 계정은 콘솔에서 할 수 없습니다(서버 CLI 로 하세요).' } : null)
+        : btn('비활성화(퇴사)', 'danger sm wide', function () { openDisable(p); }, cli ? { disabled: true, title: '관리자 계정은 콘솔에서 할 수 없습니다(서버 CLI 로 하세요).' } : (self ? { disabled: true, title: '본인은 비활성화할 수 없습니다' } : null));
       var invTone = st === 'pending' ? 'warn' : (st === 'used' ? 'ok' : 'off');
-      return h('article', { class: 'pc' }, [
+      return h('article', { class: 'pc' + (off ? ' off' : '') }, [
         h('div', { class: 'pc-h' }, [
           avatar(p.id, true),
-          h('div', { class: 'pc-id' }, [h('b', { text: p.id }), h('div', { class: 'tags' }, [self ? pill('나', 'off') : null, p.admin ? pill('관리자', 'route') : null, cli ? pill('CLI 전용', 'off') : null])])
+          h('div', { class: 'pc-id' }, [h('b', { text: p.id }), h('div', { class: 'tags' }, [off ? pill('비활성', 'warn') : null, self ? pill('나', 'off') : null, p.admin ? pill('관리자', 'route') : null, cli ? pill('CLI 전용', 'off') : null])])
         ]),
         h('div', { class: 'pills' }, [
           pill('활성 토큰 ' + (tok === null ? '-' : tok), tok > 0 ? 'ok' : 'off'),
@@ -1863,17 +2036,58 @@
           pill('초대 ' + inv[0] + (inv[1] ? ' · ' + inv[1] : ''), invTone),
           p.password_set === undefined ? null : pill(p.password_set ? '비밀번호 설정됨' : '비밀번호 미설정', p.password_set ? 'ok' : 'warn')
         ]),
-        h('div', { class: 'pc-a' }, [b1, b4, b2, b3])
+        h('div', { class: 'pc-a' }, (off ? [b5] : [b1, b4, b2, b3, b5]).concat(cli ? [h('p', { class: 'hint pc-note', text: '관리자 계정은 콘솔에서 관리하지 않습니다(서버 CLI).' })] : []))
       ]);
     }
 
+    var allPeople = [], pfilter = '';
+    function renderPeople() {
+      clear(tableBox);
+      if (!allPeople.length) { add(tableBox, emptyState('팀원이 없습니다', '위에서 첫 팀원을 추가하세요.')); return; }
+      var nOff = allPeople.filter(function (x) { return x.disabled === true; }).length;
+      if (pfilter === 'off' && !nOff) pfilter = '';
+      var chips = [['', '전체 ' + allPeople.length], ['on', '활성 ' + (allPeople.length - nOff)], ['off', '비활성 ' + nOff]];
+      var shown = allPeople.filter(function (x) { return pfilter === 'on' ? x.disabled !== true : pfilter === 'off' ? x.disabled === true : true; });
+      if (nOff) add(tableBox, h('div', { class: 'chips', role: 'group', 'aria-label': '팀원 상태 필터' }, chips.map(function (c) {
+        return h('button', { type: 'button', class: 'chip', 'aria-pressed': pfilter === c[0] ? 'true' : 'false', text: c[1], on: { click: function () { pfilter = c[0]; renderPeople(); } } });
+      })));
+      if (!shown.length) { add(tableBox, emptyState(pfilter === 'off' ? '비활성 팀원이 없습니다' : '활성 팀원이 없습니다')); return; }
+      add(tableBox, h('div', { class: 'pcs' }, shown.map(personCard)));
+    }
+    function openDisable(p) {
+      clear(revokeBox);
+      var conf = h('input', { type: 'text', id: 'dv', autocomplete: 'off', spellcheck: 'false', 'aria-label': '비활성화 대상 id 확인' });
+      var out = h('div');
+      var go1 = btn('비활성화', 'danger', submit, { type: 'submit' });
+      function submit() {
+        clear(out);
+        var typed = conf.value.trim();
+        if (typed !== p.id) { add(out, notice('대상 id(' + p.id + ')를 정확히 입력하세요.', 'err')); return; }
+        if (!window.confirm(p.id + ' 님을 비활성화합니다. 토큰이 모두 폐기되고 Claude·콘솔 세션이 끊기며 대기 초대도 폐기됩니다. 비밀번호도 지워지므로 다시 쓰려면 새 가입 초대가 필요합니다. 계속할까요?')) return;
+        go1.disabled = true;
+        dropResult(p.id);
+        api('POST', '/admin/persons/' + pathId(p.id) + '/disable', { confirm: typed }).then(function (d) {
+          if (!live()) return;
+          clear(revokeBox);
+          d = d || {};
+          toast(p.id + ' 님을 비활성화했습니다. 토큰 ' + (d.revoked || 0) + '개 폐기, 세션 ' + (d.ended_sessions || 0) + '개 종료, 대기 초대 ' + (d.invites_revoked || 0) + '건 폐기.');
+          loadPeople();
+        }, function (e) { go1.disabled = false; if (live()) add(out, notice(errText(e), 'err')); });
+      }
+      add(revokeBox, h('form', { class: 'card dangerzone', on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [
+        h('h2', { text: p.id + ' 님 비활성화(퇴사 처리)' }),
+        notice('토큰·Claude 세션·콘솔 세션·대기 초대가 모두 정리되고, 팀 현황과 디렉터리에서 사라집니다. 비밀번호도 지워지며, 다시 활성화해도 토큰과 비밀번호는 복구되지 않아 새 가입 초대가 필요합니다.', 'warn'),
+        h('label', { for: 'dv', text: '확인을 위해 대상 id 를 입력하세요' }),
+        conf, out,
+        h('div', { class: 'acts' }, [go1, btn('취소', 'ghost', function () { clear(revokeBox); })])
+      ]));
+      conf.focus();
+    }
     function loadPeople() {
       api('GET', '/admin/persons').then(function (d) {
         if (!live()) return;
-        var people = (d && d.people) || [];
-        clear(tableBox);
-        if (!people.length) { add(tableBox, emptyState('팀원이 없습니다', '위에서 첫 팀원을 추가하세요.')); return; }
-        add(tableBox, h('div', { class: 'pcs' }, people.map(personCard)));
+        allPeople = (d && d.people) || [];
+        renderPeople();
       }, function (e) { if (live()) { clear(tableBox); add(tableBox, notice(errText(e), 'err')); } });
     }
 
@@ -1886,19 +2100,20 @@
         clear(out);
         var typed = conf.value.trim();
         if (typed !== p.id) { add(out, notice('대상 id(' + p.id + ')를 정확히 입력하세요.', 'err')); return; }
-        if (!window.confirm(p.id + ' 님의 토큰을 전부 회수합니다. 그 토큰으로 등록한 Claude 세션도 종료됩니다. 계속할까요?')) return;
+        if (!window.confirm(p.id + ' 님의 토큰을 전부 회수합니다. 그 토큰으로 등록한 Claude 세션도 종료되고, 보내 둔 대기 초대도 폐기됩니다. 비밀번호도 지워져 다시 쓰려면 새 가입 초대가 필요합니다. 계속할까요?')) return;
         go1.disabled = true;
         dropResult(p.id);
-        api('POST', '/admin/persons/' + pathId(p.id) + '/tokens/revoke', { confirm: typed }).then(function () {
+        api('POST', '/admin/persons/' + pathId(p.id) + '/tokens/revoke', { confirm: typed }).then(function (d) {
           if (!live()) return;
           clear(revokeBox);
-          toast(p.id + ' 님의 토큰을 전부 회수했습니다.');
+          var ir = d && typeof d.invites_revoked === 'number' ? d.invites_revoked : null;
+          toast(p.id + ' 님의 토큰을 전부 회수했습니다.' + (ir === null ? '' : ' 대기 초대 ' + ir + '건도 폐기했습니다.'));
           loadPeople();
         }, function (e) { go1.disabled = false; if (live()) add(out, notice(errText(e), 'err')); });
       }
       add(revokeBox, h('form', { class: 'card dangerzone', on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [
         h('h2', { text: p.id + ' 님 토큰 전부 회수' }),
-        notice('활성 토큰 ' + (p.active_tokens === undefined ? '' : p.active_tokens + '개') + '가 폐기되고 그 사람의 Claude 세션이 종료됩니다. 되돌릴 수 없습니다.', 'warn'),
+        notice('활성 토큰 ' + (p.active_tokens === undefined ? '' : p.active_tokens + '개') + '가 폐기되고 그 사람의 Claude 세션이 종료됩니다. 보내 둔 대기 초대도 함께 폐기됩니다. 비밀번호도 지워져 다시 쓰려면 새 가입 초대가 필요합니다. 되돌릴 수 없습니다.', 'warn'),
         h('label', { for: 'rv', text: '확인을 위해 대상 id 를 입력하세요' }),
         conf, out,
         h('div', { class: 'acts' }, [go1, btn('취소', 'ghost', function () { clear(revokeBox); })])
@@ -1909,7 +2124,7 @@
     // 팀원 추가
     var idIn = h('input', { type: 'text', id: 'newid', autocomplete: 'off', spellcheck: 'false', maxlength: 40, 'aria-label': '새 팀원 id', placeholder: '예: dave' });
     var addOut = h('div');
-    var addBtn = btn('초대 만들기', 'go lg', addPerson, { type: 'submit' });
+    var addBtn = btn('초대 만들기', 'go', addPerson, { type: 'submit' });
     function addPerson() {
       var id = idIn.value.trim();
       clear(addOut);

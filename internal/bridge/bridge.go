@@ -21,6 +21,7 @@ import (
 	"unicode"
 
 	"baton/internal/client"
+	"baton/internal/fetch"
 )
 
 // Main 은 `baton bridge` 진입점이다.
@@ -40,8 +41,9 @@ type Server struct {
 	// 테스트에서 주입할 수 있다.
 	cl *client.Client
 
-	mu    sync.Mutex
-	cache map[string]Message // 이 프로세스에서 본 메시지(reply 대상 조회용)
+	mu      sync.Mutex
+	caTried bool               // CA 재수령을 이미 시도했다(프로세스당 1회)
+	cache   map[string]Message // 이 프로세스에서 본 메시지(reply 대상 조회용)
 }
 
 // Config 는 client.Config 의 별칭이다.
@@ -179,9 +181,13 @@ func errText(err error) string {
 		}
 		switch ae.Status {
 		case http.StatusUnauthorized:
-			out += "\n토큰이 거부됐다. 플러그인 token 옵션을 확인하라."
+			out += "\n토큰이 거부됐다. 콘솔에서 토큰을 재발급받아 /baton:token 으로 바꿔라(토큰을 대화에 붙여 넣지 않는다)."
 		}
 		return out
+	}
+	var ce *client.CertError
+	if errors.As(err, &ce) {
+		return ce.Error()
 	}
 	return "baton 호출 실패: " + err.Error()
 }
@@ -274,6 +280,12 @@ func (s *Server) callTool(name string, raw json.RawMessage) map[string]any {
 	return textResult(out, false)
 }
 
+// joinTimeout 은 join(등록) 한 번의 한도다. 서버가 응답하지 않을 때 도구 호출이 30초씩 붙잡히지 않게 한다.
+const joinTimeout = 10 * time.Second
+
+// caRefetchTimeout 은 client() 가 CA 지문 불일치를 만났을 때 ca.pem 을 다시 받는 시도의 한도다.
+const caRefetchTimeout = 5 * time.Second
+
 func (s *Server) client() (*client.Client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -281,6 +293,18 @@ func (s *Server) client() (*client.Client, error) {
 		return s.cl, nil
 	}
 	cl, err := client.New(s.cfg)
+	if errors.Is(err, client.ErrCAMismatch) && !s.caTried && s.cfg.CASHA256 != "" && s.cfg.DataDir != "" {
+		// 서버 CA 가 교체돼 ca_sha256 을 새 값으로 바꿨다면 DATA 의 ca.pem 만 낡았다. 설정한 지문과 일치할 때만 한 번 다시 받는다
+		// (FetchCA 가 지문을 검증하므로 중간자가 준 파일은 설치되지 않는다).
+		s.caTried = true
+		f := fetch.Fetcher{Server: s.cfg.ServerURL, DataDir: s.cfg.DataDir, CAPath: s.cfg.CAPath}
+		ctx, cancel := context.WithTimeout(context.Background(), caRefetchTimeout)
+		ferr := f.FetchCA(ctx, s.cfg.CASHA256)
+		cancel()
+		if ferr == nil {
+			cl, err = client.New(s.cfg)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -474,6 +498,7 @@ func (s *Server) post(ctx context.Context, cl *client.Client, key string, body m
 		ThreadID string   `json:"thread_id"`
 		To       []string `json:"to"`
 		Queued   []string `json:"queued"`
+		Ended    []string `json:"ended"`
 		AIHop    int      `json:"ai_hop"`
 	}
 	if err := cl.Do(ctx, "POST", "/v1/messages", key, body, &resp); err != nil {
@@ -483,15 +508,21 @@ func (s *Server) post(ctx context.Context, cl *client.Client, key string, body m
 	if len(resp.Queued) > 0 {
 		out += " (오프라인 대기: " + strings.Join(resp.Queued, ",") + ")"
 	}
+	if len(resp.Ended) > 0 {
+		out += "\n주의: 종료된 세션 앞으로 보냈다(" + strings.Join(resp.Ended, ",") + "). 같은 이름으로 다시 등록되는 세션이 없으면 아무도 읽지 않고 만료된다. 급하면 사람 이름이나 person.host.project 로 다시 보내라."
+	}
 	return out, nil
 }
 
 // joinErrText 는 join 의 오류를 사용자가 바로 고칠 수 있는 문구로 바꾼다. 서버가 돌려준 오류(APIError)는 그대로 쓴다.
 func joinErrText(err error) string {
 	var ae *client.APIError
+	var ce *client.CertError
 	switch {
 	case errors.As(err, &ae):
 		return errText(err)
+	case errors.As(err, &ce):
+		return ce.Error()
 	case errors.Is(err, client.ErrCAMismatch):
 		return "baton CA 지문이 맞지 않는다. /plugin 에서 ca_sha256 설정을 확인하라."
 	}
@@ -518,11 +549,14 @@ func (s *Server) serverCheck() string {
 	defer cancel()
 	err = cl.Do(ctx, "GET", "/v1/directory", "", nil, nil)
 	var ae *client.APIError
+	var ce *client.CertError
 	switch {
 	case err == nil:
 		return "server_check=ok"
+	case errors.As(err, &ce):
+		return "server_check=ca_mismatch (서버 인증서를 ca.pem 으로 검증하지 못했다. 서버 CA 가 교체됐을 수 있다: 새 ca_sha256 을 /plugin 에서 바꾸고 재시작하라)"
 	case errors.As(err, &ae) && ae.Status == http.StatusUnauthorized:
-		return "server_check=token_invalid (/plugin 에서 token 설정을 확인하라)"
+		return "server_check=token_invalid (콘솔에서 토큰을 재발급받아 /baton:token 으로 바꿔라)"
 	case errors.As(err, &ae):
 		return fmt.Sprintf("server_check=error (%d %s)", ae.Status, ae.Code)
 	}
@@ -550,13 +584,13 @@ func (s *Server) join(c callCtx) map[string]any {
 	if st, err := client.LoadState(s.cfg.DataDir, c.sid); err == nil {
 		prev = st.SessionKey
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), joinTimeout)
 	defer cancel()
 	res, err := client.Register(ctx, cl, c.sid, seen.CWD, "join", prev)
 	if err != nil {
 		return textResult(joinErrText(err), true)
 	}
-	if err := client.SaveState(s.cfg.DataDir, c.sid, client.SessionState{Name: res.Name, SessionKey: res.SessionKey, Server: s.cfg.ServerURL}); err != nil {
+	if err := client.SaveState(s.cfg.DataDir, c.sid, client.SessionState{Name: res.Name, SessionKey: res.SessionKey, Server: s.cfg.ServerURL, TokenFP: client.TokenFP(s.cfg.Token)}); err != nil {
 		return textResult(err.Error(), true)
 	}
 	if err := client.SetJoined(s.cfg.DataDir, c.sid); err != nil {

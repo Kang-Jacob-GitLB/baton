@@ -233,6 +233,7 @@ button.danger:hover { background: #fdf0f0; border-color: var(--danger); }
 button:disabled { opacity: .45; cursor: not-allowed; }
 button.ghost:disabled:hover, button.danger:disabled:hover { background: var(--panel); border-color: var(--rule-s); }
 button.sm { min-height: 32px; padding: 0 12px; font-size: 13px; }
+/* 버튼 크기는 2단: 기본 38px, 작은 것(sm) 32px. lg 는 화면 폭을 채우는 주 버튼(block)에만 쓴다. */
 button.lg { min-height: 46px; padding: 0 24px; font-size: 15px; }
 button.block { width: 100%; }
 button.link { border: 0; background: none; padding: 0; min-height: 0; font-weight: 700; color: var(--route-d); text-decoration: underline; text-underline-offset: 2px; text-align: left; font-size: inherit; cursor: pointer; }
@@ -291,7 +292,7 @@ dl.cfg dt { font-family: var(--mono); color: var(--mute); } dl.cfg dd { margin: 
 
 /* 로그인·초대 */
 .auth { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: linear-gradient(var(--sea), var(--sea)) 0 50% / 100% 3px no-repeat; }
-.auth-card { position: relative; overflow: hidden; width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--rule); border-radius: 18px; padding: 40px 36px 32px; box-shadow: 0 20px 40px -24px rgba(19, 36, 46, .45); }
+.auth-card { --px: 36px; position: relative; overflow: hidden; width: 100%; max-width: 440px; background: var(--panel); border: 1px solid var(--rule-s); border-radius: 16px; padding: 40px var(--px) 32px; box-shadow: 0 16px 32px -22px rgba(19, 36, 46, .5); }
 .auth-card.wide { max-width: 640px; }
 .auth.split { grid-template-columns: minmax(0, 300px) minmax(0, 600px); justify-content: center; align-items: start; align-content: center; gap: 24px; }
 .auth.split .auth-card, .auth.split .auth-card.wide { max-width: 600px; }
@@ -341,10 +342,9 @@ dl.cfg dt { font-family: var(--mono); color: var(--mute); } dl.cfg dd { margin: 
 .tk-h { display: flex; align-items: center; gap: 14px; }
 .tk-h .ic { width: 44px; height: 44px; padding: 10px; border-radius: 50%; background: var(--tint); color: var(--route); }
 .tk-h h2 { margin: 0; font-size: 19px; } .tk-exp { font-size: 13px; color: var(--mute); }
-.perf { position: relative; height: 0; margin: 16px -24px; border-top: 2px dashed var(--rule-s); }
+.perf { position: relative; height: 0; margin: 16px calc(var(--px, 24px) * -1); border-top: 2px dashed var(--rule-s); }
 .perf::before, .perf::after { content: ""; position: absolute; top: -12px; width: 22px; height: 22px; border-radius: 50%; background: var(--bg); border: 1px solid var(--rule-s); }
 .perf::before { left: -12px; } .perf::after { right: -12px; }
-.ticket .acts .go { min-width: 160px; }
 
 /* 감사 */
 .alog { list-style: none; margin: 0; padding: 0; }
@@ -530,7 +530,7 @@ button.gtoconsole:hover { background: #fff; }
   .det-scroll { overflow: visible; padding: 16px; }
   .composer { position: sticky; bottom: 0; z-index: 5; }
   .back { display: inline-flex; }
-  .auth-card { padding: 36px 24px 28px; }
+  .auth-card { --px: 24px; padding: 36px var(--px) 28px; }
   .profile { flex-direction: column; align-items: flex-start; }
 }
 @media (max-width: 560px) {
@@ -639,3 +639,77 @@ input.locked:disabled { opacity: 1; color: var(--ink); background: var(--soft); 
   .stbl .c-seen::before { content: "활동 "; }
   .stbl .c-reg { display: none; }
 }
+
+/* ---- 우편 모티프(절제): 우표 톱니 · 소인 · 봉투 ----------------------------------------
+   장식은 아바타·로고·소인·빈 상태에만 쓰고 표·본문은 그대로 둔다. 모두 aria-hidden. */
+.stamp, .stampbox {
+  --pf: 3px; /* 톱니 반지름 */
+  border-radius: 1px;
+  -webkit-mask:
+    linear-gradient(#000 0 0) center / calc(100% - 6px) calc(100% - 6px) no-repeat,
+    radial-gradient(circle at 50% 0, transparent 2.3px, #000 2.8px) top / 8px 6px repeat-x,
+    radial-gradient(circle at 50% 100%, transparent 2.3px, #000 2.8px) bottom / 8px 6px repeat-x,
+    radial-gradient(circle at 0 50%, transparent 2.3px, #000 2.8px) left / 6px 8px repeat-y,
+    radial-gradient(circle at 100% 50%, transparent 2.3px, #000 2.8px) right / 6px 8px repeat-y;
+  mask:
+    linear-gradient(#000 0 0) center / calc(100% - 6px) calc(100% - 6px) no-repeat,
+    radial-gradient(circle at 50% 0, transparent 2.3px, #000 2.8px) top / 8px 6px repeat-x,
+    radial-gradient(circle at 50% 100%, transparent 2.3px, #000 2.8px) bottom / 8px 6px repeat-x,
+    radial-gradient(circle at 0 50%, transparent 2.3px, #000 2.8px) left / 6px 8px repeat-y,
+    radial-gradient(circle at 100% 50%, transparent 2.3px, #000 2.8px) right / 6px 8px repeat-y;
+}
+.av.stamp { border-radius: 1px; box-shadow: inset 0 0 0 5px rgba(255, 255, 255, .55); }
+.stampbox { display: inline-flex; padding: 8px; background: #fff; box-shadow: inset 0 0 0 5px #fff, inset 0 0 0 6px var(--sea); flex: none; }
+/* 마스크(톱니)는 자기 그림자를 잘라 내므로 윤곽 그림자는 감싸는 요소에 준다. 흰 바탕에서 하늘 막대가 묻히지 않게 얇은 외곽선. */
+.stampwrap { display: inline-flex; flex: none; filter: drop-shadow(0 0 .6px rgba(19, 36, 46, .55)) drop-shadow(0 2px 3px rgba(19, 36, 46, .18)); }
+.stampbox .logo g rect { stroke: #5ea6c0; stroke-width: 1.2; }
+.stampbox .logo.big { width: 40px; height: 40px; }
+
+/* 소인: 둘레 이중 링 + 날짜. 읽음·전달은 하늘 잉크, 확인은 초록 잉크 */
+.pmark { --pm: #1c5a74; display: inline-flex; flex-direction: column; align-items: center; justify-content: center; flex: none; margin-left: auto; width: 60px; height: 60px; margin-top: -8px; margin-bottom: -6px; border-radius: 50%; border: 2px solid var(--pm); box-shadow: inset 0 0 0 3px #fff, inset 0 0 0 4px var(--pm); color: var(--pm); transform: rotate(-11deg); line-height: 1; opacity: .9; }
+.pmark.pm-acked { --pm: var(--ok); }
+.pmark i { font-style: normal; font-weight: 800; font-size: 7.5px; letter-spacing: .12em; }
+.pmark b { font-size: 13px; font-weight: 800; margin: 2px 0 3px; letter-spacing: -.02em; }
+.pmark .pm-s { font-size: 9px; letter-spacing: 0; padding-top: 2px; border-top: 1px solid var(--pm); }
+.pmark::before { content: ""; position: absolute; right: 100%; top: 50%; width: 34px; height: 14px; margin: -7px 2px 0 0; background: repeating-linear-gradient(to bottom, var(--pm) 0 2px, transparent 2px 6px); opacity: .55; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+.pmark { position: relative; }
+
+/* 빈 상태: 봉투 */
+.env-art { width: 88px; height: 62px; margin-bottom: 8px; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.env-b { fill: #fff; stroke: #9aaba3; stroke-width: 2; }
+.env-f, .env-s { stroke: #9aaba3; stroke-width: 2; }
+.env-s { opacity: .6; }
+.env-st { fill: var(--sea); stroke: var(--route); stroke-width: 1.5; stroke-dasharray: 2 2; }
+.env-sti { fill: #fff; stroke: none; opacity: .7; }
+.empty { position: relative; }
+@media (max-width: 560px) {
+  .pmark { width: 54px; height: 54px; }
+  .stampbox .logo.big { width: 34px; height: 34px; }
+}
+
+/* ---- 0.3.5: 내 토큰/PC · 비활성 팀원 ---- */
+.tkl { list-style: none; margin: 8px 0 16px; padding: 0; display: grid; gap: 8px; }
+.tk-add { border-top: 1px solid var(--rule); padding-top: 16px; }
+.tk-add h3 { margin: 0 0 4px; font-size: 15px; }
+.pc.off { background: var(--soft); border-style: dashed; }
+.pc.off .pc-h b, .pc.off .pills { opacity: .65; }
+.pc-a > button.wide { grid-column: 1 / -1; }
+/* ---- 티켓 언어 공통: 띠(stripe) · 점선 절취선(.perf, 양옆 노치) · 세로 절취선(.vperf) ---- */
+.letter { --px: 20px; }
+.letter .perf { margin: 12px calc(var(--px) * -1) 16px; }
+.letter .perf::before, .letter .perf::after { background: var(--bg); }
+.tp .perf { margin-top: 20px; margin-bottom: 20px; }
+.tk { display: grid; grid-template-columns: minmax(0, 1fr) 0 max-content auto; gap: 8px 20px; align-items: center; padding: 12px 20px; border: 1px solid var(--rule-s); border-radius: 12px; background: var(--soft); position: relative; overflow: hidden; }
+.tk-m { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.tk-id { flex-basis: 100%; font-size: 12px; color: var(--mute); }
+.vperf { align-self: stretch; position: relative; border-left: 2px dashed var(--rule-s); margin: -12px 0; }
+.vperf::before, .vperf::after { content: ""; position: absolute; left: -12px; width: 22px; height: 22px; border-radius: 50%; background: var(--panel); border: 1px solid var(--rule-s); box-sizing: border-box; }
+.vperf::before { top: -11px; } .vperf::after { bottom: -11px; }
+.tk .tk-d { grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 13px; }
+@media (max-width: 560px) {
+  .tk { grid-template-columns: 1fr; padding: 14px 16px; gap: 10px; }
+  .tk .vperf { align-self: auto; height: 0; margin: 2px -16px; border-left: 0; border-top: 2px dashed var(--rule-s); }
+  .tk .vperf::before { top: -11px; left: -12px; bottom: auto; } .tk .vperf::after { top: -11px; left: auto; right: -12px; bottom: auto; }
+  .tk > button { width: 100%; }
+}
+.pc-note { grid-column: 1 / -1; margin: 0; font-size: 12px; }

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"baton/internal/client"
@@ -51,6 +53,11 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 	if err != nil {
 		return 0
 	}
+	rewake := !human && isRewakePrompt(in.Prompt)
+	// 서버가 연속으로 응답하지 않으면 쿨다운 동안 입력마다 시간 초과를 기다리지 않는다. rewake heartbeat 는 서버의 메일 턴 기록에 필요해 건너뛰지 않는다.
+	if !rewake && client.ServerDown(cfg.DataDir, time.Now()) {
+		return 0
+	}
 	// 훅 전체 예산은 3초다. rewake heartbeat 는 서버의 메일 턴 기록에 필요하므로 실패하면
 	// 남은 예산 안에서 한 번 재시도한다. 첫 시도는 1.5초로 제한한다.
 	begin := time.Now()
@@ -59,7 +66,6 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 		Unread int `json:"unread"`
 	}
 	body := map[string]any{"human": human}
-	rewake := !human && isRewakePrompt(in.Prompt)
 	if rewake {
 		body["mail_turn"] = true // 서버도 이 시점에 메일 턴으로 기록한다.
 	}
@@ -75,15 +81,38 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 			err = attempt(left)
 		}
 	}
+	if client.IsUnreachable(err) {
+		client.NoteServerFailure(cfg.DataDir, time.Now())
+	} else {
+		client.NoteServerOK(cfg.DataDir) // 서버가 (오류로라도) 응답했다
+	}
 	if err != nil {
+		if errors.As(err, &ae) && ae.Status == 401 && human {
+			// 세션 도중 토큰이 폐기됐다. 같은 토큰으로는 한 번만 알린다(DATA/token-rejected 에 토큰 지문을 남긴다).
+			fpPath := filepath.Join(cfg.DataDir, "token-rejected")
+			fp := client.TokenFP(cfg.Token)
+			if b, rerr := os.ReadFile(fpPath); rerr != nil || strings.TrimSpace(string(b)) != fp {
+				_ = client.WriteFile0600(fpPath, []byte(fp+"\n"))
+				writeJSON(stdout, map[string]any{"hookSpecificOutput": map[string]any{
+					"hookEventName":     "UserPromptSubmit",
+					"additionalContext": msgTokenInvalid,
+				}})
+			}
+			return 0
+		}
 		if errors.As(err, &ae) && ae.Status == 410 {
 			msg := "baton: 이 세션의 메일 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 다시 쓰려면 /baton:join 으로 등록하라."
-			if st.EndedBySelf {
-				// SessionEnd 가 끝낸 등록이다. 재개 때 재등록이 실패했던 것이므로 같은 sid·키로 한 번 되살린다.
+			// 토큰을 바꾼 뒤(/baton:token) 열려 있던 대화다: 옛 토큰을 회수하면 그 토큰의 세션이 함께 끝나므로 같은 키로 한 번 되살린다.
+			tokenChanged := st.TokenFP != "" && st.TokenFP != client.TokenFP(cfg.Token)
+			if st.EndedBySelf || tokenChanged {
+				// SessionEnd 가 끝낸 등록(재개 때 재등록이 실패했던 것)이거나 토큰이 바뀌어 끊긴 등록이다. 같은 sid·키로 한 번 되살린다.
 				if reregister(cl, cfg, in, st) {
 					return 0
 				}
 				msg = "baton: 이 대화의 메일 등록을 되살리지 못했다. /baton:join 으로 다시 등록하라."
+				if tokenChanged {
+					msg = "baton: 토큰이 바뀐 뒤 이 대화의 메일 등록을 되살리지 못했다. Claude Code 를 다시 시작(/restart, Windows 는 /exit 후 claude --continue)한 뒤 /baton:join 으로 다시 등록하라."
+				}
 			} else {
 				// 관리자 종료·상한 축출을 재개할 때마다 되살리지 않도록 join 기록도 지운다.
 				client.RemoveSession(cfg.DataDir, in.SessionID)
@@ -115,7 +144,7 @@ func reregister(cl *client.Client, cfg client.Config, in Input, st client.Sessio
 		return false
 	}
 	if err := client.SaveState(cfg.DataDir, in.SessionID, client.SessionState{
-		Name: resp.Name, SessionKey: resp.SessionKey, Server: cfg.ServerURL,
+		Name: resp.Name, SessionKey: resp.SessionKey, Server: cfg.ServerURL, TokenFP: client.TokenFP(cfg.Token),
 	}); err != nil {
 		return false
 	}

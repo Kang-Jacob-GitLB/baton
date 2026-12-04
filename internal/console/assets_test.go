@@ -16,12 +16,18 @@ func readAsset(t *testing.T, name string) string {
 	return string(b)
 }
 
-// app.js 는 DOM 을 textContent 로만 만들고 어떤 저장소에도 쓰지 않는다.
+// app.js 는 DOM 을 textContent 로만 만들고 localStorage 를 쓰지 않는다. sessionStorage 는 답장 초안(draft*) 한 곳에만 허용한다.
 func TestAppJSForbiddenPatterns(t *testing.T) {
 	js := readAsset(t, "app.js")
-	re := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|\bFunction\s*\(|localStorage|sessionStorage`)
+	re := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|\bFunction\s*\(|localStorage`)
 	if found := re.FindAllString(js, -1); len(found) > 0 {
 		t.Errorf("app.js 에 금지 패턴: %v", found)
+	}
+	// sessionStorage 는 답장 초안 헬퍼(draftSave/draftLoad/draftClearAll/draftPurgeOthers) 안에서만, 토큰·비밀번호는 절대 넣지 않는다.
+	for _, line := range strings.Split(js, "\n") {
+		if strings.Contains(line, "sessionStorage") && !regexp.MustCompile(`^\s*function draft(Save|Load|ClearAll|PurgeOthers)\(`).MatchString(line) {
+			t.Errorf("sessionStorage 는 draft* 헬퍼에서만 쓴다: %q", strings.TrimSpace(line))
+		}
 	}
 }
 
@@ -79,6 +85,13 @@ func TestJoinGuidanceAndNoLoginSetup(t *testing.T) {
 		if strings.Contains(js, bad) {
 			t.Errorf("app.js 에 더 이상 쓰지 않는 문구 %q 가 있다", bad)
 		}
+	}
+}
+
+// 토큰 발급 화면은 이미 설치한 사람에게 /baton:token 을 안내한다.
+func TestTokenPanelGuidesBatonToken(t *testing.T) {
+	if js := readAsset(t, "app.js"); !strings.Contains(js, "/baton:token") {
+		t.Error("app.js 에 /baton:token 안내가 없다")
 	}
 }
 

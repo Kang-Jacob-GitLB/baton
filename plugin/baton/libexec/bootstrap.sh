@@ -129,12 +129,24 @@ state_dir() {
   return 0
 }
 
+# cfg_key: 쿨다운이 같은 설정에 대한 것인지 가리는 키 "<server>|<ca_sha256>". Go 런처의 configKey 와 같은 정규화(서버 끝 '/' 제거, ca_sha256 정규화).
+cfg_key() {
+  _ks=$SERVER
+  while :; do
+    case $_ks in
+      */) _ks=${_ks%/} ;;
+      *) break ;;
+    esac
+  done
+  printf '%s|%s' "$_ks" "$(norm_casha "$CASHA")"
+}
+
 fail() {
   set_err "$1" "${2:-}"
   # 둘째 줄은 기록 시각(epoch 초)이다: 쿨다운은 파일 mtime 이 아니라 이 값으로 판정한다.
   # 셋째 줄은 systemMessage 용 ASCII 이스케이프본(ERR_JSON)이다: 잠금 대기로 끝난 session-start 가 이 원인으로 안내한다.
   if [ "$1" != lock ] && state_dir; then
-    printf '%s\n%s\n%s\n' "$ERR_TEXT" "$(now)" "$ERR_JSON" > "$_sd/.bootstrap-error" 2>/dev/null
+    printf '%s\n%s\n%s\n%s\n' "$ERR_TEXT" "$(now)" "$ERR_JSON" "$(cfg_key)" > "$_sd/.bootstrap-error" 2>/dev/null
   fi
   return 1
 }
@@ -674,6 +686,14 @@ cmd_run() {
       BUDGET=${BUDGET_OVERRIDE:-18}
       _ss=$(now)
       [ "${2:-}" != --replace ] || REPLACE=1
+      # 쿨다운: 같은 설정(server_url·ca_sha256)으로 직전 설치가 5분 안에 실패했으면 네트워크를 쓰지 않고 그 원인으로 안내만 한다
+      # (서버가 죽었을 때 세션을 열 때마다 시간 초과를 되풀이하지 않게 한다). 설정을 고쳤으면(키가 다르면) 바로 다시 시도한다.
+      # 설치 잠금 대기 전에 보므로 다른 설치가 진행 중이어도 기다리지 않는다. check·reinstall 은 이 쿨다운을 무시한다.
+      if [ -n "$DATA" ] && recent_epoch "$DATA/bin/.bootstrap-error" 2 300 &&
+        [ "$(sed -n 4p "$DATA/bin/.bootstrap-error" 2>/dev/null)" = "$(cfg_key)" ]; then
+        adopt_new_error 0 && print_notice
+        exit 1
+      fi
       # 설치 성공은 .bootstrap-notice 를 지우므로 replace 모드에서는 미리 읽어 둔다(아래 broken 안내의 24시간 1회 규칙).
       _oldn=
       if [ -n "$REPLACE" ] && state_dir && recent_epoch "$_sd/.bootstrap-notice" 1 86400; then
@@ -708,7 +728,7 @@ cmd_run() {
       fi
       # 쿨다운: 직전 설치 실패(.bootstrap-error 둘째 줄의 epoch)가 5분 이내면 네트워크를 쓰지 않고 끝낸다.
       # 잠금 대기 뒤에 본다: 기다리는 동안 다른 설치가 성공했으면 .bootstrap-error 가 지워져 있고, 실패했으면 그 직후라 쿨다운이 걸린다.
-      # Stop·PostToolUse 마다 뜨는 wait 가 서버 불통 때 연결 시도를 되풀이하지 않게 한다. session-start·check·reinstall 은 무시한다.
+      # Stop·PostToolUse 마다 뜨는 wait 가 서버 불통 때 연결 시도를 되풀이하지 않게 한다. check·reinstall 은 무시하고, session-start 는 같은 설정일 때만 같은 쿨다운을 쓴다(아래 session-start 분기).
       if [ -n "$DATA" ] && recent_epoch "$DATA/bin/.bootstrap-error" 2 300; then
         exit 1
       fi

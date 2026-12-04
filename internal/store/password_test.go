@@ -204,7 +204,7 @@ func TestMigrateV5ToV6Password(t *testing.T) {
 	defer d.Close()
 	var v int
 	d.sql.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v)
-	if v != 6 || SchemaVersion() != 6 {
+	if v != 7 || SchemaVersion() != 7 {
 		t.Fatalf("version = %d / %d", v, SchemaVersion())
 	}
 	var pw, kind string

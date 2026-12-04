@@ -85,8 +85,13 @@ func TestPersonAndTokens(t *testing.T) {
 	if err != nil || !re.MatchString(t1) || !re.MatchString(t2) || t1 == t2 {
 		t.Fatalf("토큰 형식: %q %q %v", t1, t2, err)
 	}
+	for i := 2; i < MaxActiveTokens; i++ {
+		if err := d.Update(func(tx *Tx) error { _, err := tx.IssueToken("frank"); return err }); err != nil {
+			t.Fatalf("%d번째 토큰 = %v", i+1, err)
+		}
+	}
 	if err := d.Update(func(tx *Tx) error { _, err := tx.IssueToken("frank"); return err }); !errors.Is(err, ErrTooManyTokens) {
-		t.Fatalf("3번째 토큰 = %v", err)
+		t.Fatalf("상한 초과 토큰 = %v", err)
 	}
 	if err := d.Update(func(tx *Tx) error { _, err := tx.IssueToken("nobody"); return err }); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("없는 사람 = %v", err)

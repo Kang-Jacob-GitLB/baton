@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,8 +77,52 @@ func TestOnlyCATrusted(t *testing.T) {
 	bad := filepath.Join(dir, "bad.pem")
 	os.WriteFile(bad, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
 	cl, _ = New(Config{ServerURL: ts.URL, Token: "btk_t", CAPath: bad})
-	if err := cl.Do(context.Background(), "GET", "/x", "", nil, nil); err == nil {
-		t.Fatal("신뢰하지 않는 CA 인데 성공")
+	err = cl.Do(context.Background(), "GET", "/x", "", nil, nil)
+	var ce *CertError
+	if err == nil || !errors.As(err, &ce) || !strings.Contains(err.Error(), "ca_mismatch") {
+		t.Fatalf("신뢰하지 않는 CA 는 CertError(ca_mismatch)여야 한다: %v", err)
+	}
+	// 토큰 앞뒤 공백·개행은 지운다(붙여넣기로 딸려온 것).
+	cl, _ = New(Config{ServerURL: ts.URL, Token: " btk_t\r\n", CAPath: good})
+	if err := cl.Do(context.Background(), "GET", "/x", "", nil, nil); err != nil {
+		t.Fatalf("공백이 붙은 토큰: %v", err)
+	}
+	t.Setenv("BATON_TOKEN", "\tbtk_env \n")
+	if c := LoadConfig(); c.Token != "btk_env" {
+		t.Fatalf("LoadConfig 토큰 = %q", c.Token)
+	}
+}
+
+func TestServerDownCooldown(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	if ServerDown(dir, now) {
+		t.Fatal("기록이 없는데 쿨다운")
+	}
+	NoteServerFailure(dir, now)
+	if ServerDown(dir, now) {
+		t.Fatal("한 번의 실패로 쿨다운에 들어갔다")
+	}
+	NoteServerFailure(dir, now)
+	if !ServerDown(dir, now.Add(10*time.Second)) || ServerDown(dir, now.Add(31*time.Second)) {
+		t.Fatal("두 번째 실패 뒤 30초 쿨다운이어야 한다")
+	}
+	NoteServerFailure(dir, now) // 3번째: 60초
+	if !ServerDown(dir, now.Add(45*time.Second)) || ServerDown(dir, now.Add(61*time.Second)) {
+		t.Fatal("세 번째 실패 뒤 60초 쿨다운이어야 한다")
+	}
+	for i := 0; i < 20; i++ {
+		NoteServerFailure(dir, now)
+	}
+	if downFor(25) != downMax {
+		t.Fatalf("상한 = %v", downFor(25))
+	}
+	NoteServerOK(dir)
+	if ServerDown(dir, now) {
+		t.Fatal("성공 뒤에도 쿨다운")
+	}
+	if !IsUnreachable(&net.OpError{Op: "dial", Err: errors.New("refused")}) || IsUnreachable(&APIError{Status: 500}) || IsUnreachable(&CertError{Err: errors.New("x")}) {
+		t.Fatal("IsUnreachable 분류")
 	}
 }
 

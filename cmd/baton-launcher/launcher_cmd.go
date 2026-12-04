@@ -108,7 +108,8 @@ func (a *app) launcherCheck(cfg config) int {
 	}
 
 	if b, err := os.ReadFile(errorFile(cfg.data)); err == nil {
-		a.say("last_error=%s", quote(strings.TrimSpace(string(b))))
+		first, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n") // 둘째 줄은 쿨다운용 설정 키다
+		a.say("last_error=%s", quote(first))
 	}
 	if problem {
 		a.say("result=PROBLEM (try: launcher reinstall)")

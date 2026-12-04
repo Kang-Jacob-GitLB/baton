@@ -81,6 +81,15 @@ func targetNotAdmin(tx *store.Tx, id string) (*apiError, error) {
 	return errf(http.StatusForbidden, "target_admin", "관리자 계정은 웹에서 관리할 수 없다(CLI 로만)"), nil
 }
 
+// targetEnabled 는 대상이 비활성화(퇴사)된 사람이면 409 person_disabled 를 돌려준다.
+func targetEnabled(tx *store.Tx, id string) (*apiError, error) {
+	dis, err := tx.PersonDisabled(id)
+	if err != nil || !dis {
+		return nil, err
+	}
+	return errf(http.StatusConflict, "person_disabled", "비활성화된 사람이다. 먼저 enable 하라"), nil
+}
+
 func inviteURL(r *http.Request, code string) string {
 	return "https://" + r.Host + "/console/invite#" + code
 }
@@ -109,7 +118,7 @@ func (s *Server) handleAdminPersons(w http.ResponseWriter, r *http.Request, c *r
 		people := make([]map[string]any, 0, len(rows))
 		for _, p := range rows {
 			people = append(people, map[string]any{
-				"id": p.ID, "admin": p.Admin, "created_at": fmtTime(p.Created),
+				"id": p.ID, "admin": p.Admin, "disabled": p.Disabled, "created_at": fmtTime(p.Created),
 				"password_set": p.PasswordSet, "active_tokens": p.ActiveTokens, "live_sessions": p.LiveSessions,
 				"invite": map[string]any{"state": p.InviteStatus, "expires_at": fmtTime(p.InviteExpiry), "used_at": fmtTime(p.InviteUsedAt)},
 			})
@@ -150,6 +159,7 @@ func (s *Server) handleAdminAddPerson(w http.ResponseWriter, r *http.Request, c 
 		}
 		body := s.inviteBody(r, tx, code)
 		body["id"] = req.ID
+		body["active_tokens"] = 0
 		return body, nil, nil
 	})
 }
@@ -176,6 +186,9 @@ func (s *Server) handleAdminInvite(w http.ResponseWriter, r *http.Request, c *re
 		if aerr, err := targetNotAdmin(tx, id); aerr != nil || err != nil {
 			return nil, aerr, err
 		}
+		if aerr, err := targetEnabled(tx, id); aerr != nil || err != nil {
+			return nil, aerr, err
+		}
 		code, err := tx.CreateInvite(id, c.person) // 이전 대기 초대는 안에서 폐기된다
 		if err != nil {
 			return nil, nil, err
@@ -183,7 +196,16 @@ func (s *Server) handleAdminInvite(w http.ResponseWriter, r *http.Request, c *re
 		if err := tx.Audit(c.person, "invite.create", id, c.ip, inviteDetail(store.InviteJoin)); err != nil {
 			return nil, nil, err
 		}
-		return s.inviteBody(r, tx, code), nil, nil
+		body := s.inviteBody(r, tx, code)
+		if body["active_tokens"], err = tx.ActiveTokenCount(id); err != nil {
+			return nil, nil, err
+		}
+		hash, _, err := tx.PasswordHash(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		body["password_set"] = hash != ""
+		return body, nil, nil
 	})
 }
 
@@ -198,6 +220,9 @@ func (s *Server) handleAdminReset(w http.ResponseWriter, r *http.Request, c *req
 		if aerr, err := targetNotAdmin(tx, id); aerr != nil || err != nil {
 			return nil, aerr, err
 		}
+		if aerr, err := targetEnabled(tx, id); aerr != nil || err != nil {
+			return nil, aerr, err
+		}
 		code, err := tx.CreateInviteKind(id, c.person, store.InviteReset) // 이전 대기 재설정 초대는 안에서 폐기된다
 		if err != nil {
 			return nil, nil, err
@@ -205,7 +230,11 @@ func (s *Server) handleAdminReset(w http.ResponseWriter, r *http.Request, c *req
 		if err := tx.Audit(c.person, "invite.create", id, c.ip, inviteDetail(store.InviteReset)); err != nil {
 			return nil, nil, err
 		}
-		return map[string]any{"reset_url": resetURL(r, code), "expires_at": fmtTime(tx.Now().Add(store.InviteTTL))}, nil, nil
+		active, err := tx.ActiveTokenCount(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		return map[string]any{"reset_url": resetURL(r, code), "expires_at": fmtTime(tx.Now().Add(store.InviteTTL)), "active_tokens": active}, nil, nil
 	})
 }
 
@@ -254,23 +283,76 @@ func (s *Server) handleAdminTokensRevoke(w http.ResponseWriter, r *http.Request,
 		if req.Confirm != id {
 			return nil, errf(http.StatusBadRequest, "confirm_mismatch", "confirm 은 대상 사람 id 와 같아야 한다"), nil
 		}
-		n, ended, err := tx.RevokeAllTokens(id)
+		// 계정 침해 대응이므로 토큰·콘솔 세션·대기 초대를 모두 회수하고 비밀번호도 지운다(복구는 새 가입 초대. CLI `token revoke --all` 과 같다).
+		res, err := tx.RevokeAllAccess(id)
 		if err != nil {
 			return nil, nil, err
 		}
-		sessions, err := tx.DeleteConsoleSessionsByPerson(id)
-		if err != nil {
-			return nil, nil, err
-		}
-		invites, err := tx.RevokeInvites(id) // 회수 뒤 남은 초대로 다시 들어오지 못하게 한다
-		if err != nil {
-			return nil, nil, err
-		}
+		n, ended, sessions, invites := res.Revoked, res.EndedSessions, res.ConsoleSessions, res.InvitesRevoked
 		if err := tx.Audit(c.person, "token.revoke", id, c.ip,
-			map[string]any{"via": "console", "scope": "all", "revoked": n, "ended_sessions": ended, "console_sessions": sessions, "invites_revoked": invites}); err != nil {
+			map[string]any{"via": "console", "scope": "all", "revoked": n, "ended_sessions": ended, "console_sessions": sessions, "invites_revoked": invites, "password_cleared": true}); err != nil {
 			return nil, nil, err
 		}
 		return map[string]int{"revoked": n, "invites_revoked": invites}, nil, nil
+	})
+}
+
+// handleAdminDisable 은 POST /console/api/admin/persons/{id}/disable {confirm} 다(퇴사자 처리, 멱등).
+func (s *Server) handleAdminDisable(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	var req struct {
+		Confirm string `json:"confirm"`
+	}
+	raw, ok := readBody(w, r, maxAdminBody)
+	if !ok {
+		return
+	}
+	s.adminDo(w, r, c, http.StatusOK, func(tx *store.Tx) (any, *apiError, error) {
+		id, aerr, err := targetPerson(r, tx)
+		if aerr != nil || err != nil {
+			return nil, aerr, err
+		}
+		if id == c.person {
+			return nil, errf(http.StatusBadRequest, "cannot_target_self", "자기 자신은 비활성화할 수 없다"), nil
+		}
+		if aerr, err := targetNotAdmin(tx, id); aerr != nil || err != nil {
+			return nil, aerr, err
+		}
+		if aerr := parseBody(raw, &req, false); aerr != nil {
+			return nil, aerr, nil
+		}
+		if req.Confirm != id {
+			return nil, errf(http.StatusBadRequest, "confirm_mismatch", "confirm 은 대상 사람 id 와 같아야 한다"), nil
+		}
+		res, err := tx.DisablePerson(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := tx.Audit(c.person, "person.disable", id, c.ip, map[string]any{"via": "console", "revoked": res.Revoked,
+			"ended_sessions": res.EndedSessions, "console_sessions": res.ConsoleSessions, "invites_revoked": res.InvitesRevoked}); err != nil {
+			return nil, nil, err
+		}
+		return map[string]int{"revoked": res.Revoked, "ended_sessions": res.EndedSessions,
+			"console_sessions": res.ConsoleSessions, "invites_revoked": res.InvitesRevoked}, nil, nil
+	})
+}
+
+// handleAdminEnable 은 POST /console/api/admin/persons/{id}/enable 다. 토큰·비밀번호는 복구하지 않는다(다시 가입 초대).
+func (s *Server) handleAdminEnable(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	s.adminDo(w, r, c, http.StatusOK, func(tx *store.Tx) (any, *apiError, error) {
+		id, aerr, err := targetPerson(r, tx)
+		if aerr != nil || err != nil {
+			return nil, aerr, err
+		}
+		if aerr, err := targetNotAdmin(tx, id); aerr != nil || err != nil {
+			return nil, aerr, err
+		}
+		if err := tx.EnablePerson(id); err != nil {
+			return nil, nil, err
+		}
+		if err := tx.Audit(c.person, "person.enable", id, c.ip, viaConsole); err != nil {
+			return nil, nil, err
+		}
+		return map[string]bool{"enabled": true}, nil, nil
 	})
 }
 

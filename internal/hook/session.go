@@ -2,6 +2,7 @@ package hook
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +18,11 @@ var (
 )
 
 const msgCarryFailed = "baton: 이 대화는 baton 에 다시 등록되지 않았다. /baton:join 으로 등록하라."
+
+const msgTokenInvalid = "baton 토큰이 서버에서 거부됐다(재가입·재발급으로 폐기됐을 수 있다). /baton:token 으로 새 토큰을 넣어라."
+
+// tokenCheckTimeout 은 미등록 세션의 토큰 확인(GET /v1/directory) 한도다. 세션 시작을 이보다 오래 붙잡지 않는다.
+const tokenCheckTimeout = 2 * time.Second
 
 const msgLegacyState = "baton: 이 세션은 예전 자동 등록 상태라 메일이 꺼져 있다. 쓰려면 /baton:join 으로 등록하라."
 
@@ -61,8 +67,11 @@ func sessionStart(in Input, stdout io.Writer, cfg client.Config) int {
 			}
 			out["systemMessage"] = note
 		}
+		rejected := false
 		if ok {
-			hso, registered := register(in, cfg, begin, prev, oldSID)
+			var hso map[string]any
+			var registered bool
+			hso, registered, rejected = register(in, cfg, begin, prev, oldSID)
 			if hso != nil {
 				out["hookSpecificOutput"] = hso
 			}
@@ -81,6 +90,19 @@ func sessionStart(in Input, stdout io.Writer, cfg client.Config) int {
 				}
 				out["systemMessage"] = msg
 			}
+		} else {
+			// 등록하지 않는 세션은 서버를 부르지 않던 자리다. 토큰이 폐기됐는지만 가볍게 한 번 본다.
+			// compact 는 같은 대화의 중간이라 건너뛰고, 그 밖에는 결과를 tokenCheckTTL 동안 DATA 에 캐시한다.
+			if in.Source != "compact" {
+				rejected = tokenRejectedCached(cfg, time.Now())
+			}
+		}
+		if rejected {
+			msg := msgTokenInvalid
+			if m, _ := out["systemMessage"].(string); m != "" {
+				msg = m + "\n" + msg
+			}
+			out["systemMessage"] = msg
 		}
 	}
 	if len(out) > 0 {
@@ -88,6 +110,48 @@ func sessionStart(in Input, stdout io.Writer, cfg client.Config) int {
 	}
 	endStaleCarries(cfg, begin)
 	return 0
+}
+
+// tokenRejected 는 GET /v1/directory 로 토큰이 서버에서 401 로 거부되는지만 본다(등록 없이 토큰만 확인).
+// 서버 불통·시간 초과·5xx·CA 오류·토큰 미설정은 모두 false 다(토큰 문제로 오인시키지 않는다).
+func tokenRejected(cfg client.Config) bool {
+	cl, err := client.New(cfg)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := timeoutCtx(tokenCheckTimeout)
+	defer cancel()
+	return isUnauthorized(cl.Do(ctx, "GET", "/v1/directory", "", nil, nil))
+}
+
+// tokenCheckTTL 은 미가입 세션의 토큰 확인 결과를 재사용하는 시간이다.
+const tokenCheckTTL = 5 * time.Minute
+
+// tokenRejectedCached 는 tokenRejected 결과를 DATA/token-check 에 "<epoch> <0|1> <토큰 지문>" 으로 남겨 TTL 안에서 재사용한다.
+// 토큰이 바뀌면(지문이 다르면) 다시 확인한다.
+func tokenRejectedCached(cfg client.Config, now time.Time) bool {
+	p := filepath.Join(cfg.DataDir, "token-check")
+	fp := client.TokenFP(cfg.Token)
+	if b, err := os.ReadFile(p); err == nil {
+		var epoch int64
+		var rej int
+		var gotFP string
+		if n, _ := fmt.Sscanf(string(b), "%d %d %s", &epoch, &rej, &gotFP); n == 3 && gotFP == fp && now.Sub(time.Unix(epoch, 0)) < tokenCheckTTL && now.After(time.Unix(epoch, 0)) {
+			return rej == 1
+		}
+	}
+	rejected := tokenRejected(cfg)
+	v := 0
+	if rejected {
+		v = 1
+	}
+	_ = client.WriteFile0600(p, []byte(fmt.Sprintf("%d %d %s\n", now.Unix(), v, fp)))
+	return rejected
+}
+
+func isUnauthorized(err error) bool {
+	var ae *client.APIError
+	return errors.As(err, &ae) && ae.Status == 401
 }
 
 // endStaleCarries 는 아무도 소비하지 않은 인계 기록의 옛 대화를 서버에서 끝낸다(최선 노력, 오류 무시).
@@ -219,10 +283,11 @@ func waitCarry(in Input, cfg client.Config) (client.Carry, bool) {
 // 실패하면 출력은 nil(fail-open)이거나 429 안내문이고 성공 여부는 false 다. 429 도 등록이 안 된 것이다.
 // prev 는 prev_session_key 로 싣는다(크래시 후 resume 에서 옛 세션이 좀비 #1 로 남는 것을 막는다).
 // oldSID 가 있으면(/clear 인계) 등록이 끝난 뒤 옛 sid 의 기록을 지워 두 대화가 키 하나를 나눠 갖지 않게 한다.
-func register(in Input, cfg client.Config, begin time.Time, prev, oldSID string) (map[string]any, bool) {
+// 세 번째 값은 서버가 토큰을 401 로 거부했는지다(호출부가 /baton:token 안내를 낸다).
+func register(in Input, cfg client.Config, begin time.Time, prev, oldSID string) (map[string]any, bool, bool) {
 	cl, err := client.New(cfg)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	// 전체 예산 10초: git 조회는 각 1초, register 는 남은 시간 안에서 최대 6초.
 	budget := 10*time.Second - time.Since(begin) - 500*time.Millisecond
@@ -230,7 +295,7 @@ func register(in Input, cfg client.Config, begin time.Time, prev, oldSID string)
 		budget = 6 * time.Second
 	}
 	if budget <= 0 {
-		return nil, false
+		return nil, false, false
 	}
 	ctx, cancel := timeoutCtx(budget)
 	defer cancel()
@@ -242,17 +307,17 @@ func register(in Input, cfg client.Config, begin time.Time, prev, oldSID string)
 			if ae.Code == "too_many_sessions" {
 				msg = "baton: 세션 상한(16)에 걸려 이 세션은 메일이 꺼져 있다. 관리자에게 알리거나 다른 세션을 종료한 뒤 /baton:join 으로 다시 등록하라."
 			}
-			return map[string]any{"hookEventName": "SessionStart", "additionalContext": msg}, false
+			return map[string]any{"hookEventName": "SessionStart", "additionalContext": msg}, false, false
 		}
-		return nil, false // fail-open
+		return nil, false, isUnauthorized(err) // fail-open
 	}
 	if err := client.SaveState(cfg.DataDir, in.SessionID, client.SessionState{
-		Name: resp.Name, SessionKey: resp.SessionKey, Server: cfg.ServerURL,
+		Name: resp.Name, SessionKey: resp.SessionKey, Server: cfg.ServerURL, TokenFP: client.TokenFP(cfg.Token),
 	}); err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	if err := client.SetJoined(cfg.DataDir, in.SessionID); err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	// 이 대화가 되살아났으니 같은 대화·같은 키를 가리키는 인계 기록은 낡았다(60초 뒤 /end 로 이 키를 끊지 않게).
 	client.DropCarries(cfg.DataDir, in.SessionID, resp.SessionKey)
@@ -270,7 +335,7 @@ func register(in Input, cfg client.Config, begin time.Time, prev, oldSID string)
 		"hookEventName": "SessionStart",
 		"additionalContext": "baton: 이 세션 이름 " + resp.Name + ", session_ref " + in.SessionID +
 			". baton 도구는 session_ref 인자로 이 값을 쓴다.",
-	}, true
+	}, true, false
 }
 
 // sessionEnd 는 join 한 세션의 서버 등록만 끝낸다. join 기록은 남겨 재개 때 자동 재등록한다.

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -124,12 +125,11 @@ func (a *attempt) busy(w http.ResponseWriter) {
 	writeErr(w, errBusy())
 }
 
-// loginToken 은 비밀번호 로그인이 만드는 콘솔 세션에 묶을 토큰 해시를 고른다(가장 최근 활성 토큰).
-// 활성 토큰이 없으면 로그인할 수 없다: 관리자가 토큰을 전부 회수하면 웹 접근도 끊긴다(새 가입 초대로 복구).
-// 세션-토큰 묶음 규칙은 이 함수 하나에 모았다.
-func loginToken(tx *store.Tx, person string) (string, bool, error) {
-	return tx.LatestActiveToken(person)
-}
+// 콘솔 세션-토큰 묶음 규칙: 토큰을 증명으로 만든 세션(login/setup·invite/reset)만 그 토큰에 묶는다(그 토큰이 DLP 로
+// 회수되면 함께 끊긴다). 비밀번호로 만든 세션(login·redeem·reissue)은 토큰에 묶지 않는다: 비밀번호가 독립 자격이라
+// 토큰이 만료·개별 회수돼도 웹 로그인은 막히지 않는다(막다른 길 방지). 계정 침해 대응(전부 회수·비활성화)은
+// 콘솔 세션과 비밀번호를 함께 지워 막는다(handleAdminTokensRevoke, DisablePerson).
+const unboundToken = ""
 
 // rejectAudit 는 거부 감사를 1분 1행으로 남긴다.
 func (s *Server) rejectAudit(action, target, ip string, detail map[string]any) error {
@@ -232,10 +232,10 @@ func (s *Server) handleConsoleLogin(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if th, ok, err := loginToken(tx, id); err != nil {
+			if dis, err := tx.PersonDisabled(id); err != nil {
 				return err
-			} else if ok && cur == stored {
-				cs, err := startConsole(w, tx, id, th, ip)
+			} else if cur == stored && !dis {
+				cs, err := startConsole(w, tx, id, unboundToken, ip)
 				if err != nil {
 					return err
 				}
@@ -326,7 +326,7 @@ func (s *Server) handleConsoleSetup(w http.ResponseWriter, r *http.Request) {
 	var aerr *apiError
 	release := false
 	err := s.db.Update(func(tx *store.Tx) error {
-		tk, ok, err := s.lookupToken(tx, tokHash, ip)
+		tk, ok, err := tx.LookupToken(tokHash)
 		if err != nil {
 			return err
 		}
@@ -334,7 +334,14 @@ func (s *Server) handleConsoleSetup(w http.ResponseWriter, r *http.Request) {
 			aerr = errInvalidCreds()
 			return s.auditReject(tx, "anonymous", "console.login_fail", "login/setup", ip, s.idDetail(tx, id, nil))
 		}
+		if err := s.touchToken(tx, tk, tokHash, ip); err != nil {
+			return err
+		}
 		set, err := tx.SetPasswordSetup(id, hash)
+		if errors.Is(err, store.ErrPersonDisabled) { // 비활성화된 사람은 다른 실패와 같은 401 이다(500 으로 새지 않게)
+			aerr = errInvalidCreds()
+			return s.auditReject(tx, "anonymous", "console.login_fail", "login/setup", ip, s.idDetail(tx, id, nil))
+		}
 		if err != nil {
 			return err
 		}
@@ -371,6 +378,11 @@ func inviteCheck(tx *store.Tx, code, kind, id string) (reason string, err error)
 		return "kind_mismatch", nil
 	case person != id:
 		return "id_mismatch", nil
+	}
+	if dis, err := tx.PersonDisabled(person); err != nil {
+		return "", err
+	} else if dis {
+		return "disabled", nil // 비활성화된 사람의 초대는 소모하지 않는다(가입·재설정·미리보기 공통)
 	}
 	return "", nil
 }
@@ -436,8 +448,15 @@ func (s *Server) handleConsoleInvitePeek(w http.ResponseWriter, r *http.Request)
 	}
 	var person, kind, reason string
 	if err := s.db.View(func(tx *store.Tx) (err error) {
-		person, kind, reason, err = tx.InviteState(code)
-		return err
+		if person, kind, reason, err = tx.InviteState(code); err != nil || reason != "" {
+			return err
+		}
+		if dis, err := tx.PersonDisabled(person); err != nil {
+			return err
+		} else if dis {
+			reason = "disabled" // 비활성화된 사람의 초대는 아이디도 알려 주지 않는다
+		}
+		return nil
 	}); err != nil {
 		release()
 		internalErr(w, s.cfg.Logger, err)
@@ -604,8 +623,9 @@ func (s *Server) handleConsoleReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code, id, tokHash := strings.TrimSpace(req.Code), normID(req.ID), store.HashToken(strings.TrimSpace(req.Token))
-	if code == "" || id == "" || req.Token == "" || req.Password == "" {
-		writeErr(w, errf(http.StatusBadRequest, "invalid_request", "code·id·token·password 가 필요하다"))
+	noToken := strings.TrimSpace(req.Token) == "" // 활성 토큰이 하나도 없는 사람만 링크만으로 재설정할 수 있다(check 에서 확인)
+	if code == "" || id == "" || req.Password == "" {
+		writeErr(w, errf(http.StatusBadRequest, "invalid_request", "code·id·password 가 필요하다(token 은 활성 토큰이 있을 때)"))
 		return
 	}
 	ip := clientIP(r)
@@ -622,14 +642,30 @@ func (s *Server) handleConsoleReset(w http.ResponseWriter, r *http.Request) {
 		if err != nil || reason != "" {
 			return inviteReasonErr(reason), reason, err
 		}
-		tk, ok, err := tx.LookupToken(tokHash)
-		if err != nil {
-			return nil, "", err
-		}
 		if admin, err := tx.PersonAdmin(id); err != nil {
 			return nil, "", err
 		} else if admin {
 			return errInviteInvalid(), "admin", nil
+		}
+		if dis, err := tx.PersonDisabled(id); err != nil {
+			return nil, "", err
+		} else if dis {
+			return errInviteInvalid(), "disabled", nil
+		}
+		if noToken {
+			// 링크만으로 재설정: 활성 토큰이 없는 사람에 한한다(토큰이 있는데 생략하면 토큰 불일치와 같은 401).
+			n, err := tx.ActiveTokenCount(id)
+			if err != nil {
+				return nil, "", err
+			}
+			if n > 0 {
+				return errInvalidCreds(), "token_missing", nil
+			}
+			return nil, "", nil
+		}
+		tk, ok, err := tx.LookupToken(tokHash)
+		if err != nil {
+			return nil, "", err
 		}
 		if !ok || tk.Person != id {
 			return errInvalidCreds(), "token_mismatch", nil
@@ -680,14 +716,23 @@ func (s *Server) handleConsoleReset(w http.ResponseWriter, r *http.Request) {
 			}
 			return err
 		}
-		if err := tx.SetPassword(id, hash); err != nil {
+		// 링크만으로 재설정한 경우는 setup 과 같은 24시간 토큰 발급 지연을 건다(링크 유출로 새 토큰을 곧바로 만들지 못하게).
+		via := ""
+		if noToken {
+			via = "setup"
+		}
+		if err := tx.SetPasswordVia(id, hash, via); err != nil {
 			return err
 		}
 		ended, err := tx.DeleteConsoleSessionsByPerson(id)
 		if err != nil {
 			return err
 		}
-		cs, err := startConsole(w, tx, id, tokHash, ip)
+		bind := tokHash
+		if noToken {
+			bind = unboundToken
+		}
+		cs, err := startConsole(w, tx, id, bind, ip)
 		if err != nil {
 			return err
 		}
@@ -701,7 +746,7 @@ func (s *Server) handleConsoleReset(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Audit(id, "invite.redeem", id, ip, detail); err != nil {
 			return err
 		}
-		if err := tx.Audit(id, "password.set", id, ip, map[string]any{"via": "reset"}); err != nil {
+		if err := tx.Audit(id, "password.set", id, ip, map[string]any{"via": "reset", "link_only": noToken}); err != nil {
 			return err
 		}
 		return tx.Audit(id, "console.login", "", ip, map[string]string{"via": "reset"})
@@ -712,8 +757,9 @@ func (s *Server) handleConsoleReset(w http.ResponseWriter, r *http.Request) {
 // handleConsolePasswordChange 는 POST /console/api/password/change {current, new} 다. 다른 콘솔 세션은 지우고 현재 세션은 유지한다.
 func (s *Server) handleConsolePasswordChange(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	var req struct {
-		Current string `json:"current"`
-		New     string `json:"new"`
+		Current      string `json:"current"`
+		New          string `json:"new"`
+		RevokeTokens *bool  `json:"revoke_tokens"` // 기본 true: 이 세션에 묶인 토큰 외 모든 토큰을 회수한다(비밀번호 탈취로 만든 토큰이 남지 않게)
 	}
 	if !decodeMax(w, r, &req, maxConsoleBody) {
 		return
@@ -757,6 +803,8 @@ func (s *Server) handleConsolePasswordChange(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var aerr *apiError
+	tokensRevoked := 0
+	revokeTokens := req.RevokeTokens == nil || *req.RevokeTokens
 	err = s.db.Update(func(tx *store.Tx) error {
 		if _, ok, err := tx.ConsoleSessionByHash(c.cs.IDHash); err != nil || !ok {
 			if err == nil {
@@ -776,7 +824,12 @@ func (s *Server) handleConsolePasswordChange(w http.ResponseWriter, r *http.Requ
 		if err != nil {
 			return err
 		}
-		return tx.Audit(c.person, "password.change", c.person, c.ip, map[string]int{"ended_sessions": ended})
+		if revokeTokens {
+			if tokensRevoked, _, err = tx.RevokeAllExcept(c.person, c.cs.TokenHash); err != nil {
+				return err
+			}
+		}
+		return tx.Audit(c.person, "password.change", c.person, c.ip, map[string]int{"ended_sessions": ended, "tokens_revoked": tokensRevoked})
 	})
 	switch {
 	case err != nil:
@@ -787,7 +840,7 @@ func (s *Server) handleConsolePasswordChange(w http.ResponseWriter, r *http.Requ
 		writeErr(w, aerr)
 	default:
 		a.release()
-		w.WriteHeader(http.StatusNoContent)
+		writeJSON(w, http.StatusOK, map[string]int{"tokens_revoked": tokensRevoked})
 	}
 }
 
@@ -813,6 +866,33 @@ func (s *Server) storedPassword(person string) (stored string, err error) {
 	return
 }
 
+// reauth 는 콘솔 세션 안에서 현재 비밀번호를 다시 확인한다(재발급·토큰 추가 공용). 실패하면 응답을 쓰고 ok=false,
+// 맞으면 확인에 쓴 저장 해시(쓰기 tx 에서 그대로인지 다시 비교한다)를 돌려준다. 틀린 시도는 실패 한도에 센다.
+func (s *Server) reauth(w http.ResponseWriter, c *reqCtx, password, target string) (stored string, ok bool) {
+	a := s.beginAttempt(w, c.ip, c.person, target)
+	if a == nil {
+		return "", false
+	}
+	stored, err := s.storedPassword(c.person)
+	if err != nil {
+		a.release()
+		internalErr(w, s.cfg.Logger, err)
+		return "", false
+	}
+	good := false
+	if !s.runHash(func() { good = store.VerifyPassword(stored, password) }) {
+		a.busy(w)
+		return "", false
+	}
+	if !good {
+		_ = s.rejectAudit("console.reauth_fail", target, c.ip, nil)
+		writeErr(w, errInvalidCreds())
+		return "", false
+	}
+	a.release() // 비밀번호가 맞았으니 실패가 아니다
+	return stored, true
+}
+
 // handleConsoleReissue 는 POST /console/api/token/reissue {password} 다. 현재 비밀번호로 확인한다.
 func (s *Server) handleConsoleReissue(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	var req struct {
@@ -825,27 +905,10 @@ func (s *Server) handleConsoleReissue(w http.ResponseWriter, r *http.Request, c 
 		writeErr(w, errf(http.StatusBadRequest, "invalid_request", "password 가 필요하다"))
 		return
 	}
-	a := s.beginAttempt(w, c.ip, c.person, "token/reissue")
-	if a == nil {
+	stored, ok := s.reauth(w, c, req.Password, "token/reissue")
+	if !ok {
 		return
 	}
-	stored, err := s.storedPassword(c.person)
-	if err != nil {
-		a.release()
-		internalErr(w, s.cfg.Logger, err)
-		return
-	}
-	good := false
-	if !s.runHash(func() { good = store.VerifyPassword(stored, req.Password) }) {
-		a.busy(w)
-		return
-	}
-	if !good {
-		_ = s.rejectAudit("console.reauth_fail", "token/reissue", c.ip, nil)
-		writeErr(w, errInvalidCreds())
-		return
-	}
-	a.release() // 비밀번호가 맞았으니 실패가 아니다
 	if left, err := s.reissueCooldown(c.person); err != nil {
 		internalErr(w, s.cfg.Logger, err)
 		return
@@ -860,7 +923,7 @@ func (s *Server) handleConsoleReissue(w http.ResponseWriter, r *http.Request, c 
 	var resp map[string]any
 	gone, changed := false, false
 	var cooldown time.Duration
-	err = s.db.Update(func(tx *store.Tx) error {
+	err := s.db.Update(func(tx *store.Tx) error {
 		// 인증 검사와 이 트랜잭션 사이에 이 세션이 지워졌을 수 있다(동시 재발급·로그아웃·회수). 없으면 발급하지 않는다.
 		if _, ok, err := tx.ConsoleSessionByHash(c.cs.IDHash); err != nil || !ok {
 			gone = !ok
@@ -883,6 +946,9 @@ func (s *Server) handleConsoleReissue(w http.ResponseWriter, r *http.Request, c 
 		}
 		return tx.Audit(c.person, "token.reissue", c.person, c.ip, map[string]int{"revoked": revoked, "ended_sessions": ended})
 	})
+	if err != nil || gone || changed || cooldown > 0 { // 발급하지 못한 시도는 발급 한도를 소모하지 않는다
+		s.consoleRL.reissue.sub(c.person, s.db.Now())
+	}
 	switch {
 	case err != nil:
 		clearSetCookie(w)

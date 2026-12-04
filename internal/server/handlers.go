@@ -159,6 +159,8 @@ type sendReq struct {
 	TTLSeconds  *int     `json:"ttl_seconds"`
 	DedupKey    string   `json:"dedup_key"`
 	MailTurn    bool     `json:"mail_turn"` // 메일 턴 발송이라고 클라이언트가 보고(서버 판정과 OR)
+
+	skipped []string // 콘솔 답장이 비활성 수신자를 뺀 이름들(응답 skipped 로 나간다). JSON 으로는 받지 않는다
 }
 
 type sendResp struct {
@@ -167,6 +169,10 @@ type sendResp struct {
 	To       []string `json:"to"`
 	Queued   []string `json:"queued"`
 	AIHop    int      `json:"ai_hop"`
+	// Ended 는 수신자 중 이미 종료된 세션 이름이다(Queued 에도 들어 있다). 같은 이름을 승계하는 새 세션이 생기기 전에는 읽는 사람이 없다.
+	Ended []string `json:"ended,omitempty"`
+	// Skipped 는 콘솔 답장에서 비활성(퇴사) 수신자라 뺀 이름이다.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 const (
@@ -276,7 +282,7 @@ func (s *Server) dedupHit(c *reqCtx, key string) (sendResp, bool, error) {
 		if err != nil {
 			return err
 		}
-		resp, hit = sendResp{m.ID, m.ThreadID, m.To, q, m.AIHop}, true
+		resp, hit = sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To)}, true
 		return nil
 	})
 	return resp, hit, err
@@ -410,6 +416,7 @@ func (s *Server) runSend(w http.ResponseWriter, c *reqCtx, req sendReq) {
 		writeErr(w, aerr)
 		return
 	}
+	resp.Skipped = req.skipped
 	writeJSON(w, status, resp)
 }
 
@@ -511,7 +518,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 				if err != nil {
 					return dberr(err)
 				}
-				return sendResp{m.ID, m.ThreadID, m.To, q, m.AIHop}, http.StatusOK, false, nil
+				return sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To)}, http.StatusOK, false, nil
 			}
 		}
 	}
@@ -710,7 +717,18 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 	if err != nil {
 		return dberr(err)
 	}
-	return sendResp{id, threadID, names, q, newHop}, http.StatusCreated, true, nil
+	return sendResp{ID: id, ThreadID: threadID, To: names, Queued: q, AIHop: newHop, Ended: endedOf(tx, names)}, http.StatusCreated, true, nil
+}
+
+// endedOf 는 이름을 쥔 세션이 이미 종료된 수신자 이름들이다(없으면 nil). 조회 오류는 안내 필드일 뿐이라 무시한다.
+func endedOf(tx *store.Tx, names []string) []string {
+	var out []string
+	for _, n := range names {
+		if holder, ok, err := tx.SessionByName(n); err == nil && ok && !holder.Live() {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // queuedOf 는 지금 온라인이 아닌 수신자 이름들이다.

@@ -72,6 +72,9 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	api("POST /console/api/invite/reset", s.handleConsoleReset)
 	api("GET /console/api/me", s.consoleAuth(s.handleConsoleMe, true))
 	api("POST /console/api/logout", s.consoleAuth(s.handleConsoleLogout, false))
+	api("GET /console/api/tokens", s.consoleAuth(s.handleConsoleTokens, false))
+	api("POST /console/api/tokens", s.consoleAuth(s.handleConsoleTokenAdd, false))
+	api("POST /console/api/tokens/revoke", s.consoleAuth(s.handleConsoleTokenRevoke, false))
 	api("POST /console/api/token/reissue", s.consoleAuth(s.handleConsoleReissue, false))
 	api("POST /console/api/password/change", s.consoleAuth(s.handleConsolePasswordChange, false))
 	api("GET /console/api/team", s.consoleAuth(s.handleConsoleTeam, false))
@@ -94,6 +97,8 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	api("POST /console/api/admin/persons/{id}/reset", s.adminAuth(s.handleAdminReset, false))
 	api("POST /console/api/admin/persons/{id}/invite/revoke", s.adminAuth(s.handleAdminInviteRevoke, false))
 	api("POST /console/api/admin/persons/{id}/tokens/revoke", s.adminAuth(s.handleAdminTokensRevoke, false))
+	api("POST /console/api/admin/persons/{id}/disable", s.adminAuth(s.handleAdminDisable, false))
+	api("POST /console/api/admin/persons/{id}/enable", s.adminAuth(s.handleAdminEnable, false))
 	api("GET /console/api/admin/audit", s.adminAuth(s.handleAdminAudit, false))
 }
 
@@ -149,10 +154,17 @@ func (s *Server) consoleAuth(h handler, csrfExempt bool) http.HandlerFunc {
 			if err != nil || !ok {
 				return err
 			}
-			if _, valid, err := tx.LookupToken(cs.TokenHash); err != nil {
+			if dis, err := tx.PersonDisabled(cs.Person); err != nil {
 				return err
-			} else if !valid {
+			} else if dis {
 				return tx.DeleteConsoleSession(cs.IDHash)
+			}
+			if cs.TokenHash != unboundToken { // 토큰에 묶인 세션만 토큰을 다시 검증한다
+				if _, valid, err := tx.LookupToken(cs.TokenHash); err != nil {
+					return err
+				} else if !valid {
+					return tx.DeleteConsoleSession(cs.IDHash)
+				}
 			}
 			c = &reqCtx{person: cs.Person, tokenHash: cs.TokenHash, ip: clientIP(r), console: true, cs: cs}
 			return nil
@@ -229,7 +241,7 @@ func (s *Server) issueFresh(w http.ResponseWriter, tx *store.Tx, person, ip stri
 	if err != nil {
 		return
 	}
-	cs, err := startConsole(w, tx, person, store.HashToken(tok), ip)
+	cs, err := startConsole(w, tx, person, unboundToken, ip)
 	if err != nil {
 		return
 	}

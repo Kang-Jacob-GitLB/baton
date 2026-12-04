@@ -18,7 +18,7 @@ baton 연결을 점검한다.
 3. 설치는 정상인데 MCP 만 없으면 MCP 연결 실패 캐시(약 15분)일 수 있다. `/mcp` 에서 `plugin:baton:mail` 을 재연결하라고 안내한다(세션 재시작으로는 풀리지 않는다). 캐시 파일을 직접 고치지 않는다.
 4. baton `whoami` 를 `session_ref` = `${CLAUDE_SESSION_ID}` 로 부른다. 세션 등록은 자동이 아니라 `/baton:join` 으로 한다. `whoami` 가 미등록이라고 답하면 오류가 아니다. 그 사실을 알리고 "메일을 받으려면 /baton:join" 을 안내한다. 미등록이어도 join 전에 서버·토큰·CA 를 진단할 수 있다. 미등록 `whoami` 의 `server_check` 값을 읽는다(등록 없이 토큰만으로 서버를 확인한 결과이고 세션은 만들어지지 않는다).
    - `ok`: 서버·토큰·CA 정상.
-   - `token_invalid`: 토큰이 거부됐다. 콘솔 계정에서 토큰을 재발급받아 `/plugin` 설정에 넣게 안내한다.
+   - `token_invalid`: 토큰이 거부됐다. 콘솔 계정에서 토큰을 재발급받은 뒤 `/baton:token` 으로 바꾸게 안내한다(토큰을 대화에 붙여 넣게 하지 않는다).
    - `unreachable`: `/plugin` 의 `server_url` 과 네트워크를 확인하게 안내한다.
    - `ca_mismatch`: `/plugin` 의 `ca_sha256` 을 확인하게 안내한다.
    - `config_error`·`error`: 괄호 안 설명을 그대로 보여 주고 설정(`server_url`·`token`·`ca_sha256`)을 확인하게 안내한다.
