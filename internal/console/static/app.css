@@ -72,6 +72,16 @@ button.nav[aria-current="page"] { background: var(--deeptx); color: var(--deep);
 button.out, a.out { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: rgba(245, 243, 238, .78); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; text-decoration: none; transition: background var(--ease), color var(--ease); }
 button.out:hover, a.out:hover { background: rgba(245, 243, 238, .12); color: var(--deeptx); }
 .bar :focus-visible { outline-color: var(--sea); }
+/* 상단 바: 자리가 모자라도 글자를 한 글자씩 꺾지 않는다. 한글은 글자마다 줄바꿈 기회가 있어 flex 축소가 min-content(한 글자 폭)까지 내려간다.
+   글자 묶음은 줄바꿈 금지, 검색 칸만 줄어들고, 그래도 넘치면 바 자체가 두 줄로 접힌다. */
+.bar-in { flex-wrap: wrap; row-gap: 8px; }
+.brand, .tabs, .me { flex: none; }
+.brand, .tabs, .me, .chip-u, .out, .ws, .adm, .uid { white-space: nowrap; }
+.tools { flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
+.srch { flex: 0 1 220px; min-width: 140px; }
+.bar input[type=search] { width: 100%; }
+/* 관리 세션 칩까지 붙으면 버튼 글자를 숨기고 아이콘만(aria-label·title 은 그대로) */
+.me:has(.adm-on) .out .ot { display: none; }
 
 /* 아바타 */
 .av { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 36px; height: 36px; border-radius: 50%; font-weight: 700; font-size: 15px; line-height: 1; }
