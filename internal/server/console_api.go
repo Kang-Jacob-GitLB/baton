@@ -143,6 +143,21 @@ func (s *Server) handleConsoleTeam(w http.ResponseWriter, r *http.Request, c *re
 	writeJSON(w, http.StatusOK, page)
 }
 
+// handleConsoleChanges 는 GET /console/api/changes 다. 이 사람에게 보이는 최근 메일·수신 상태·세션 수를 요약한 cursor 한 값만 준다.
+// 콘솔이 값이 바뀔 때만 실제 데이터를 다시 받게 하는 폴링용이다. 읽기 전용이라 읽음 표시도 감사도 남기지 않는다.
+func (s *Server) handleConsoleChanges(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	var cur string
+	err := s.db.View(func(tx *store.Tx) (err error) {
+		cur, err = tx.ChangeCursor(c.person)
+		return err
+	})
+	if err != nil {
+		internalErr(w, s.cfg.Logger, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"cursor": cur})
+}
+
 func (s *Server) handleConsoleMine(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	before, limit, ok := listParams(w, r)
 	if !ok {

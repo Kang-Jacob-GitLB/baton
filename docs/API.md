@@ -16,7 +16,7 @@ PLAN.md 5~6절의 구현 계약이다. 서버(`internal/server`)와 클라이언
 
 ### POST /v1/sessions/register
 요청 `{"claude_session_id":"...","host":"mbp","project_key":"git:host/owner/repo"|"","project_name":"api","source":"startup|resume|clear|compact","prev_session_key":"<hex>"?}`
-- 이름 `person.host.project#n` 부여(PLAN 5.5). host·project는 서버가 정규화(`[a-z0-9-]`, 20자). `prev_session_key`가 유효하고 같은 person이면 같은 세션 이어받기(clear/compact).
+- 이름 `person.host.project#n` 부여(PLAN 5.5). host·project는 서버가 정규화(`[a-z0-9-]`, 20자). 허용 밖 문자(비ASCII 포함)의 연속은 `-` 하나로 접고 앞뒤 `-`를 떼며, 결과가 비면 원래 이름 해시 앞 6자 `h-xxxxxx`를 쓴다(허용 문자만인 이름은 그대로). `prev_session_key`가 유효하고 같은 person이면 같은 세션 이어받기(clear/compact).
 - 같은 claude_session_id(resume)는 종료된 세션일 때만 원래 이름으로 되살린다. 살아 있는 세션의 재키는 `prev_session_key`가 맞을 때만(아니면 새 최소 n). 클라이언트는 같은 session_id의 상태 파일이 있으면 source와 무관하게 `prev_session_key`를 싣는다.
 응답 200 `{"name":"alice.mbp.api#1","session_key":"<hex32>","person":"alice"}`
 
@@ -199,7 +199,7 @@ bin/old/                       재설치 때 rename-away 된 파일(Windows). PO
 | 이름 | 방향 | 의미 |
 |---|---|---|
 | `BATON_CA_SHA256` | 입력(`.mcp.json` env) | `ca_sha256`. 우선순위 `BATON_CA_SHA256` > `CLAUDE_PLUGIN_OPTION_CA_SHA256`. 모든 구현(sh, Windows 런처, 본 바이너리)이 앞뒤 ASCII 공백(`" \t\r\n\v\f"`)만 자르고 ASCII 소문자로 바꾼다. 64자 hex 가 아니면 session-start 가 등록을 멈추고 "ca_sha256 형식 오류"를 안내한다 |
-| `BATON_JUST_INSTALLED=1` | 두 런처 → 본 바이너리 | 런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 실행하게 되면(설치했든 다른 세션이 설치했든). hook session-start가 `systemMessage` "baton 설치 완료. 메일을 받으려면 이 세션에서 /baton:join 으로 등록하라. (메일 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)"를 낸다 |
+| `BATON_JUST_INSTALLED=1` | 두 런처 → 본 바이너리 | 런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 실행하게 되면(설치했든 다른 세션이 설치했든). hook session-start가 `systemMessage` "baton 설치 완료. 메일을 받으려면 이 세션에서 /baton:join 으로 등록하라. (메일 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)"를 낸다 런처(sh·Go)가 설치에 성공하면 `DATA/bin/.just-installed` 표식도 남긴다(수동 `reinstall` 제외). 첫 /restart 에서 bridge 가 먼저 설치해 이 env 가 없어도, 다음 `hook session-start`가 표식을 지우면서(한 번만, 1시간 넘은 표식은 안내 없이 지움) 같은 안내를 낸다. env 와 표식이 겹쳐도 안내는 1회 |
 | `BATON_LAUNCHED=1` | 두 런처 → 본 바이너리 | 런처를 거쳐 실행됨(본 바이너리 실행 때마다) |
 | `BATON_PARENT_PID=<pid>` | 두 런처 → 본 바이너리 | 런처의 부모(Claude) pid(두 런처 모두 준다. Go 런처는 모든 자식에게, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`에서만). 본 바이너리의 부모 감시가 이 값을 우선해 대기자가 Claude 종료 뒤에 남지 않게 하고, session-start·session-end 는 /clear 인계(`carry/<pid>.json`)의 키로 쓴다 |
 | `BATON_LAUNCHER_PID=<pid>` | sh 런처 → 본 바이너리 | sh 런처 자신의 pid(`hook wait`에서만, sh 런처만 준다). 런처가 SIGKILL로 죽으면 정리 trap이 돌지 못해 대기자가 고아로 깨움을 삼키므로, 부모 감시가 이 pid도 봐서 둘 중 하나라도 죽으면 종료한다 |
@@ -268,7 +268,7 @@ bin/old/                       재설치 때 rename-away 된 파일(Windows). PO
 바꿔야 하면 제자리 변경이 아니라 새 경로(예: `bin/v2/`)를 만들어 옛 버전과 공존시킨다.
 
 ### LAUNCHER_ABI 1
-Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매긴다(`launcherVersion` 예 `L2`, sh 런처는 `sh-L2`, 정수 `LAUNCHER_ABI` 현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다. ABI 1이 묶는 것:
+Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매긴다(`launcherVersion` 예 `L3`, sh 런처는 `sh-L3`, 정수 `LAUNCHER_ABI` 현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다. ABI 1이 묶는 것:
 1. argv를 그대로 넘긴다. stdio 핸들을 그대로 상속한다. hook 은 자식 rc≠0 을 정규화한다(pretool 은 무바이너리 가드, prompt 는 무바이너리 prompt, wait 는 rc 2 이면서 stderr 에 `WakeHint` 가 있을 때만 2, 나머지는 stderr 1줄 + 종료 0). `bridge` 등 비hook 하위 명령만 자식(exec) 종료 코드를 그대로 돌려준다.
 2. 자식 env에 더하는 것은 `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, (이번 호출에서 설치했으면) `BATON_JUST_INSTALLED=1`, (Go 런처는 모든 자식, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`에서만) `BATON_PARENT_PID`, (sh 런처가 `hook wait`에서만) `BATON_LAUNCHER_PID`뿐이다. POSIX sh 런처도 앞의 둘을 설정한다.
 3. 읽는 입력은 env `CLAUDE_PLUGIN_ROOT`(없으면 자기 위치의 상위), `BATON_DATA` > `CLAUDE_PLUGIN_DATA`, `BATON_SERVER` > `CLAUDE_PLUGIN_OPTION_SERVER_URL` > 내장 기본값, `BATON_CA_SHA256` > `CLAUDE_PLUGIN_OPTION_CA_SHA256`와 위 버전 간 공유 계약뿐이다.
@@ -343,6 +343,7 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 | `GET /console/api/team?...&state=<상태>&q=<이름 일부>` | 위 `team` 에 필터 둘이 더 붙는다(모두 AND, keyset 유지). `state=pending\|delivered\|read\|acked\|expired\|rejected` 는 **메시지 요약 `state`**(아래) 기준이다. `q` 는 보낸 세션 이름 또는 받는 세션 이름에 부분 문자열로 들어 있는 것(ASCII 대소문자 무시, 최대 64자). 형식이 틀리면 400 `invalid_request`. `state` 는 SQL 로 못 거르므로 서버가 200건씩 최대 2000건을 훑어 limit+1 건을 모은다. 상한까지 훑고도 limit 건에 못 미치면 `messages` 가 limit 보다 적어도 `next_before`(훑은 마지막 seq)가 0 이 아니다: **`next_before≠0` 이면 건수와 무관하게 이어 읽는다** |
 | `GET /console/api/team/kpi?days=1` | 200 `{"days":1,"sent_today","pending","awaiting_ack","expired","rejected"}`. 최근 `days`×24시간(롤링, 1~90, 기본 1)에 만들어진 non-system 메일을 **메시지 단위**로 센 값이다. `sent_today`=그중 사람 발신(system 아님) 수, `pending`·`expired`·`rejected`=메시지 요약 `state` 가 그것인 수, `awaiting_ack`=`ack_required` 이고 요약 `state` 가 `acked`·`expired`·`rejected` 가 아닌 수. 잘못된 days 는 400 |
 | (무거운 조회 제한) | `team`(`q` 또는 `state` 가 있을 때)과 `team/kpi` 는 **사람당 동시 1건**이다. 앞 요청이 끝나기 전의 다음 무거운 요청은 429 `rate_limited`. 필터 없는 `team` 등 가벼운 조회는 영향이 없다 |
+| `GET /console/api/changes` | 200 `{"cursor":"<16자 hex>"}`. 콘솔이 5초마다 폴링하는 **변경 감지용 커서**다: 값이 지난번과 같으면 다시 그릴 내용이 없다. 읽기 전용이고 감사를 남기지 않는다(개인 세션·`X-CSRF-Token` 필요). 보이는 메일(non-system 전부 + 내가 수신자인 system)의 최근 200개 seq 창(system 제외 최신 seq 기준)의 수신 상태·만료·스레드 hop/freeze·살아 있는 Claude 세션 수와, 창 밖이라도 **내가 받은 메일 전체**의 전달·읽음·확인 최신 시각과 **내가 보낸 최근 200통**의 전달·읽음·확인 최신 시각·거부 건수의 해시다. 한계: 본문·창 밖 남의 메일, 내가 보낸 메일 중 최근 200통보다 오래된 것, 창 밖 받은 메일의 만료 거부는 반영하지 않고, 해시라서 무엇이 바뀌었는지는 알려 주지 않는다(바뀐 쪽만 다시 읽는다) |
 | `GET /console/api/team/summary?days=7` | 200 `{"days":7,"people":[Summary]}` (days 1~90, 기본 7). 모든 사람, id 순 |
 | `GET /console/api/mine?box=in\|out&before=&limit=` | `team` 과 같은 형태. `in` 은 내가 수신자인 메일(system 포함), `out` 은 내가 발신한 메일. 기본 `in`. 400 `invalid_request`(box) |
 | `GET /console/api/envelopes/{id}` | 200 Envelope(`text` 키 없음, `recipients` 포함, `party` 는 내가 당사자인지). **당사자가 아니어도** 볼 수 있다(단 `kind=system` 은 수신자가 아니면 404 — team 목록이 system 을 빼는 정책과 같다). 없으면 404 `not_found`. 읽음 표시도 감사도 남기지 않는다. 직접 링크·새로고침 시 `messages/{id}` 가 403 `not_party` 이면 이것을 쓴다 |

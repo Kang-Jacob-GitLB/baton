@@ -636,7 +636,7 @@ for entry in $SHELLS; do
   eq "그 밖 stdout ($name)" "" "$OUT"
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" -- launcher version
   eq "launcher version 종료 ($name)" 0 $RC
-  eq "launcher version 출력 ($name)" 'launcher=sh-L2 abi=1' "$OUT"
+  eq "launcher version 출력 ($name)" 'launcher=sh-L3 abi=1' "$OUT"
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" -- launcher bogus
   eq "launcher 모르는 하위 명령 ($name)" 1 $RC
 done
@@ -1178,7 +1178,34 @@ hasnt "bridge 설치: 스텁이 아니다" 'baton-setup' "$OUT"
 check "bridge 설치: 본 바이너리 설치" test -x "$C/data/bin/v/$BINSHA/baton"
 check "bridge 설치: ca.pem 설치" cmp -s "$SRV/ca.pem" "$C/data/ca.pem"
 check "bridge 설치: 잠금 해제" test ! -e "$C/data/bin/.install.lock"
+check "bridge 설치: '방금 설치' 표식" test -f "$C/data/bin/.just-installed"
 check "bridge 설치: 실패 기록·안내 표식 없음" test ! -e "$C/data/bin/.bootstrap-notice" -a ! -e "$C/data/bin/.bootstrap-error"
+# '방금 설치' 표식을 쓸 수 없어도(여기서는 같은 이름의 디렉터리) 설치는 성공하고 셸이 끝나지 않는다
+newcase bridge-marker-fail
+mkdir -p "$C/data/bin/.just-installed"
+with_stdin "$BRIDGE_REQ"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MCP=1 -- bridge
+with_stdin ''
+eq "bridge 표식 쓰기 실패: 종료" 0 $RC
+eq "bridge 표식 쓰기 실패: 본 바이너리 응답" '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"fake_tool"}]}}' "$OUT"
+check "bridge 표식 쓰기 실패: 본 바이너리 설치" test -x "$C/data/bin/v/$BINSHA/baton"
+check "bridge 표식 쓰기 실패: 잠금 해제" test ! -e "$C/data/bin/.install.lock"
+check "bridge 표식 쓰기 실패: 실패 기록 없음" test ! -e "$C/data/bin/.bootstrap-error"
+# 같은 상황의 session-start 도 설치 뒤 본 바이너리를 실행하고 종료 0 이다
+newcase marker-fail-start
+mkdir -p "$C/data/bin/.just-installed"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" -- hook session-start
+eq "표식 쓰기 실패 session-start: 종료 0" 0 $RC
+has "표식 쓰기 실패 session-start: 본 바이너리 실행" 'args=hook session-start' "$OUT"
+check "표식 쓰기 실패 session-start: 잠금 해제" test ! -e "$C/data/bin/.install.lock"
+# bootstrap.sh 를 직접 부를 때도 셸이 표식 쓰기 실패로 끝나지 않고 설치 결과(11 = 방금 설치)를 낸다
+newcase marker-fail-boot
+mkdir -p "$C/data/bin/.just-installed"
+env -i PATH="$P_ALL" HOME="$T" CLAUDE_PLUGIN_ROOT="$C/root" CLAUDE_PLUGIN_DATA="$C/data" $SHA_ENV FAKE_SRV="$SRV" FAKE_LOG="$T/curl.log" \
+  /bin/sh "$C/root/libexec/bootstrap.sh" run wait > "$T/out" 2> "$T/err"
+eq "표식 쓰기 실패 bootstrap 직접: 종료 11(방금 설치함, 셸이 죽으면 2)" 11 $?
+check "표식 쓰기 실패 bootstrap 직접: 본 바이너리 설치" test -x "$C/data/bin/v/$BINSHA/baton"
+check "표식 쓰기 실패 bootstrap 직접: 잠금 해제" test ! -e "$C/data/bin/.install.lock"
 # .mcp.json 환경(BATON_*)만 있어도 같은 설정·같은 DATA 로 설치한다
 newcase bridge-env
 with_stdin "$BRIDGE_REQ"

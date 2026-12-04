@@ -24,6 +24,29 @@ var (
 	usedKeep      = 14 * 24 * time.Hour // 이보다 오래 안 쓴 버전은 GC 대상
 )
 
+// justInstalledStale 보다 오래된 '방금 설치' 표식은 안내 없이 지운다.
+const justInstalledStale = time.Hour
+
+// justInstalledPath 는 런처(sh·Go)가 설치에 성공했을 때 남기는 표식이다. 첫 /restart 에서 bridge 가 먼저 설치하면
+// session-start 는 BATON_JUST_INSTALLED 없이 빠른 경로로 들어오므로, 이 표식으로 설치 완료 안내를 한 번 낸다.
+func justInstalledPath(dataDir string) string {
+	return filepath.Join(dataDir, "bin", ".just-installed")
+}
+
+// consumeJustInstalled 는 표식을 지우고, 그것이 최근(justInstalledStale 이내)이었으면 true 를 돌려준다.
+// 지우기에 성공한 하나만 true 를 받으므로 세션이 겹쳐도 안내는 한 번이다.
+func consumeJustInstalled(dataDir string) bool {
+	p := justInstalledPath(dataDir)
+	fi, err := os.Stat(p)
+	if err != nil {
+		return false
+	}
+	if os.Remove(p) != nil {
+		return false
+	}
+	return time.Since(fi.ModTime()) < justInstalledStale
+}
+
 // claimStale 은 prefetchDue 의 claim 디렉터리가 이보다 오래되면 남은 것으로 본다.
 const claimStale = time.Minute
 

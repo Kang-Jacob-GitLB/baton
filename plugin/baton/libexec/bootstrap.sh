@@ -606,6 +606,9 @@ install_inner() {
     fi
   done
   INSTALLED_NOW=1
+  # 다음 session-start 가 설치 완료 안내를 한 번 내도록 표식을 남긴다(수동 reinstall 의 스테이징 중에는 남기지 않는다).
+  # 특수 내장(:)의 리디렉션 실패는 dash 에서 셸을 끝낸다(그룹 { } 로도 못 막는다). 서브셸에서 쓰고 실패를 삼킨다.
+  [ -n "$STAGE" ] || ( : > "$BB/.just-installed" ) 2>/dev/null || :
   return 0
 }
 

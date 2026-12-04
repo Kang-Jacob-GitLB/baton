@@ -350,6 +350,7 @@
       else if (S.csrf) headers['X-CSRF-Token'] = S.csrf;
     }
     var init = { method: method, headers: headers, credentials: 'same-origin', cache: 'no-store' };
+    var lgen = S.lgen || 0; // 로그아웃 전에 나간 요청의 401 은 세션 만료로 보지 않는다
     if (method === 'POST') {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body || {});
@@ -361,7 +362,7 @@
         if (!res.ok) {
           var err = new ApiError(res.status, data && data.error, data && data.message);
           err.authish = AUTHISH.test(path);
-          if (res.status === 401 && !opt.noauth && SESSION_END[err.code] === 1) { if (isAdm) adminLost(); else sessionLost(); }
+          if (res.status === 401 && !opt.noauth && SESSION_END[err.code] === 1 && lgen === (S.lgen || 0)) { if (isAdm) adminLost(); else sessionLost(); }
           if (res.status === 403 && err.code === 'not_admin' && isAdm) { adminLost(); }
           throw err;
         }
@@ -415,6 +416,79 @@
     if (d && d.expires_at) S.expires = d.expires_at;
   }
   function pathId(s) { return encodeURIComponent(String(s)); }
+
+  // ---- 자동 갱신(폴링) ----------------------------------------------------
+  // 페이지가 보일 때만 POLL_MS 마다 가벼운 변경 커서(GET /changes)를 읽고, 값이 바뀔 때만 onChange 로 실제 데이터를 다시 받는다.
+  // 숨겨지면 멈추고, 다시 보이면 즉시 1회. 오류가 이어지면 간격을 두 배씩 늘려 POLL_MAX_MS 까지. 화면이 바뀌거나 로그아웃·401 이면 멈춘다.
+  var POLL_MS = 5000, POLL_MAX_MS = 60000;
+  var P = { t: null, tk: 0, vis: null };
+  function pollStop() {
+    clearTimeout(P.t); P.t = null; P.tk = 0;
+    if (P.vis) { document.removeEventListener('visibilitychange', P.vis); P.vis = null; }
+  }
+  // onChange 는 promise 류를 돌려줄 수 있다. 성공(false 가 아님)했을 때만 커서를 확정하고, 실패·false 면 커서를 그대로 둬 다음 주기에 재시도한다.
+  // onReady 는 기준 커서를 처음 받은 직후(받지 못했어도 첫 시도가 끝난 직후) 한 번 불린다 — 화면 데이터는 그 뒤에 받아야 그 사이의 변경을 놓치지 않는다.
+  function pollStart(tk, onChange, onReady) {
+    pollStop();
+    var cursor = null, fails = 0, busy = false, gap = false, readied = false;
+    P.tk = tk;
+    function alive() { return P.tk === tk && tk === S.seq && !!S.person; }
+    function ready() {
+      if (readied) return;
+      readied = true;
+      if (onReady && alive()) { try { onReady(); } catch (x) { /* 첫 그리기 오류가 폴링을 멈추지 않게 */ } }
+    }
+    function sched() {
+      clearTimeout(P.t); P.t = null;
+      if (!alive()) { pollStop(); return; }
+      if (document.visibilityState !== 'visible') return;
+      P.t = setTimeout(tick, Math.min(POLL_MAX_MS, POLL_MS * Math.pow(2, fails)));
+    }
+    function fin(ok) {
+      busy = false;
+      if (!alive()) return;
+      fails = ok ? 0 : Math.min(fails + 1, 6);
+      sched();
+    }
+    function tick() {
+      P.t = null;
+      if (!alive()) { pollStop(); return; }
+      if (document.visibilityState !== 'visible' || busy) return;
+      busy = true;
+      api('GET', '/changes').then(function (d) {
+        if (!alive()) { busy = false; return; }
+        var c = d && typeof d.cursor === 'string' ? d.cursor : null;
+        var changed = false;
+        if (c !== null) {
+          if (cursor === null) { changed = gap; if (!changed) cursor = c; } // 처음 받은 값은 기준이다(앞서 실패했으면 데이터가 오래됐을 수 있어 갱신한다)
+          else changed = c !== cursor;
+        }
+        ready();
+        if (!alive()) { busy = false; return; }
+        if (!changed) { fin(true); return; }
+        var r;
+        try { r = onChange(); } catch (x) { fin(false); return; }
+        if (r && typeof r.then === 'function') {
+          r.then(function (ok) { if (ok !== false) { cursor = c; gap = false; } fin(ok !== false); }, function () { fin(false); });
+        } else { cursor = c; gap = false; fin(true); }
+      }, function () {
+        if (cursor === null) gap = true;
+        ready();
+        fin(false);
+      });
+    }
+    P.vis = function () {
+      if (!alive()) { pollStop(); return; }
+      clearTimeout(P.t); P.t = null;
+      if (document.visibilityState === 'visible') { fails = 0; tick(); }
+    };
+    document.addEventListener('visibilitychange', P.vis);
+    tick();
+  }
+  // 목록·상세가 다시 그릴지 가리는 서명(본문 제외).
+  function envSig(m) {
+    return [m.state, m.subject, m.thread_ai_hop, m.thread_frozen, JSON.stringify(m.recipients || [])].join('|');
+  }
 
   // ---- 상단 바 ------------------------------------------------------------
   // active: 강조할 탭(team|mine|admin|account), filt: 'team'|'mine'|null — 사람 선택·검색창 표시
@@ -480,6 +554,7 @@
     }
   }
   function doLogout() {
+    S.lgen = (S.lgen || 0) + 1; pollStop();
     api('POST', '/logout', {}, { noauth: true }).then(done, done);
     function done() { S.person = null; S.csrf = null; S.people = null; location.hash = ''; showLogin('로그아웃했습니다.', true); }
   }
@@ -664,8 +739,8 @@
       clear(inst);
       add(inst, gsteps([
         { t: '마켓플레이스 추가', k: [gp('Claude Code 입력창에서 실행합니다.'), codeBlock('/plugin marketplace add ' + market, '마켓플레이스 추가 명령')] },
-        { t: '플러그인 설치', k: codeBlock('/plugin install ' + plugin, '설치 명령') },
-        { t: '설정 3가지 입력', k: [gp('설치하면 설정을 묻습니다. 세 값을 넣으세요.'),
+        { t: '플러그인 설치', k: [codeBlock('/plugin install ' + plugin, '설치 명령'), gp('설치 범위를 고르는 화면이 나오면 `Install for you (user scope)` 를 고르세요.')] },
+        { t: '설정 3가지 입력', k: [gp('설정 화면에서 ↑/↓ 로 칸을 옮겨 값을 입력하고, 마지막에 `Save` 를 누르세요. 세 값을 넣습니다.'),
           setRow('server_url', '서버 주소', codeBlock(server, 'server_url')),
           setRow('token', '위 새 토큰 칸의 값', h('div', { class: 'gcb' }, [h('pre', { class: 'gcode', text: '(위 "새 토큰" 칸의 값)' }), tokCopy])),
           setRow('ca_sha256', ca ? '64자 hex 전체' : '', caBody)] },
@@ -821,6 +896,9 @@
     var rows = {};    // id → li
     var sel = '';
     var lseq = 0, dseq = 0, next = null, auto = 0, lastDay = '';
+    var order = [];   // 목록에 있는 id(위가 최신)
+    var loading = false, pendingRefresh = false, rseq = 0;
+    var shownSig = '', curForm = null;
     var splitEl = null;
 
     function hashFor(id) { return (key === 'team' ? '#/team/' : '#/mine/' + key + '/') + pathId(id); }
@@ -845,8 +923,27 @@
       kpi[c[0]] = { el: el, num: num, v: c[3], tone: c[0] === 'expired' ? 'warn' : (c[0] === 'rejected' ? 'bad' : '') };
       kpiBox.appendChild(el);
     });
-    function loadKpi() {
-      api('GET', '/team/kpi?days=1').then(function (d) {
+    // poll=true(폴링이 촉발)면 최대 30초에 한 번만 받고, 남은 시간 뒤에 한 번 마저 받는다.
+    var kpiAt = 0, kpiTimer = null, rbusy = false, started = false, afterLoad = null, want = selId || '';
+    // 무거운 요청은 사람당 동시 1건이라, 타이머로 촉발된 KPI 도 목록 로드·갱신이 끝난 뒤에만 보낸다.
+    function armKpi(ms) {
+      kpiTimer = setTimeout(function () {
+        kpiTimer = null;
+        if (!live() || !S.person) return;
+        if (loading || rbusy) { armKpi(1000); return; }
+        loadKpi(true);
+      }, ms);
+    }
+    function loadKpi(poll) {
+      if (poll) {
+        var wait = 30000 - (Date.now() - kpiAt);
+        if (wait > 0) {
+          if (!kpiTimer) armKpi(wait + 50);
+          return Promise.resolve();
+        }
+      }
+      kpiAt = Date.now();
+      return api('GET', '/team/kpi?days=1').then(function (d) {
         if (!live()) return;
         KPI.forEach(function (c) {
           var k = kpi[c[0]];
@@ -929,13 +1026,16 @@
     }
     function reload() {
       lseq++; next = null; auto = 0; lastDay = '';
-      items = {}; rows = {}; clear(ul); clear(holder);
+      var keepSel = sel ? items[sel] : null; // 선택한 메일의 본문·상태는 상세 갱신을 위해 남긴다
+      items = {}; rows = {}; order = []; clear(ul); clear(holder);
+      if (keepSel) items[sel] = keepSel;
       add(holder, skelList(6));
       more.hidden = true;
       load();
     }
     function load() {
       var my = lseq;
+      loading = true;
       more.disabled = true;
       var q = '?limit=50' + (next ? '&before=' + encodeURIComponent(next) : '');
       var path;
@@ -949,10 +1049,15 @@
       }
       api('GET', path).then(function (d) {
         if (my !== lseq || !live()) return;
+        loading = false;
         var msgs = (d && d.messages) || [];
         msgs.forEach(function (m) {
           if (key !== 'team' && !matchMine(m)) return;
+          if (rows[m.id]) return;
+          // select() 가 행 없이 items 만 넣어 둔 메일이면 이미 받은 본문을 살려 행을 만든다.
+          if (items[m.id]) m = Object.assign({}, items[m.id], m);
           items[m.id] = m;
+          order.push(m.id);
           var dk = dayKey(m.created_at);
           if (dk !== lastDay) { lastDay = dk; ul.appendChild(h('li', { class: 'day' }, h('span', { text: dayLabel(m.created_at) }))); }
           var li = h('li');
@@ -968,12 +1073,135 @@
         if (ul.firstChild) holder.appendChild(ul);
         else holder.appendChild(emptyState('조건에 맞는 메일이 없습니다', '상태 필터나 검색어를 바꿔 보세요.'));
         paintSel();
+        runAfter();
+        if (pendingRefresh) { pendingRefresh = false; refresh().then(null, function () {}); }
       }, function (e) {
         if (my !== lseq || !live()) return;
+        loading = false;
         more.disabled = false;
         clear(holder);
         add(holder, h('div', { class: 'pad-s' }, notice(errText(e), 'err')));
+        runAfter();
       });
+    }
+    function runAfter() { var f = afterLoad; afterLoad = null; if (f) f(); }
+
+    // ---- 자동 갱신: 변경이 있을 때만 호출된다. 입력 중인 답장칸·필터·검색어·스크롤·포커스는 건드리지 않는다. ----
+    function refillKeep(li, m) {
+      var had = li.contains(document.activeElement);
+      fillRow(li, m);
+      if (had && li.firstChild) li.firstChild.focus();
+    }
+    function refresh() {
+      if (loading) { pendingRefresh = true; return Promise.resolve(false); }
+      var my = lseq, rs = ++rseq;
+      var q = '?limit=50', path;
+      if (key === 'team') {
+        if (S.f.state) q += '&state=' + encodeURIComponent(S.f.state);
+        if (S.f.q) q += '&q=' + encodeURIComponent(S.f.q);
+        if (S.f.person) q += '&person=' + encodeURIComponent(S.f.person);
+        path = '/team' + q;
+      } else {
+        path = '/mine' + q + '&box=' + key;
+      }
+      var fState = S.f.state, fQ = S.f.q, fPerson = S.f.person;
+      rbusy = true;
+      // 사람당 동시 요청이 1건이라 목록 → 상세 → KPI 를 차례로 보낸다. 목록이 실패하면 거부되어 커서가 확정되지 않는다.
+      return api('GET', path).then(function (d) {
+        if (my !== lseq || rs !== rseq || !live() || loading) return false;
+        if (fState !== S.f.state || fQ !== S.f.q || fPerson !== S.f.person) return false; // 그 사이 필터가 바뀌면 reload 가 처리한다
+        mergeFresh((d && d.messages) || [], d && d.next_before ? d.next_before : null);
+        return refreshDetail().then(function () { return loadKpi(true); }).then(function () { return true; });
+      }).then(function (r) { rbusy = false; return r; }, function (e) { rbusy = false; throw e; });
+    }
+    function mergeFresh(msgs, nextBefore) {
+      if (key !== 'team') msgs = msgs.filter(matchMine);
+      var low = nextBefore || 0;
+      var fresh = {};
+      msgs.forEach(function (m) { fresh[m.id] = true; });
+      var keep = order.filter(function (id) { return !fresh[id] && items[id] && rows[id] && items[id].seq < low; });
+      var newOrder = msgs.map(function (m) { return m.id; }).concat(keep);
+      var added = [];
+      msgs.forEach(function (m) { if (!rows[m.id]) added.push(m.id); });
+      var removed = order.filter(function (id) { return newOrder.indexOf(id) < 0; });
+      var changed = [];
+      msgs.forEach(function (m) { var o = items[m.id]; if (o && envSig(o) !== envSig(m)) changed.push(m.id); });
+      var same = newOrder.length === order.length && newOrder.every(function (id, i) { return order[i] === id; });
+      if (same && !changed.length) { return; }
+      // 스크롤 위치 보정용: 보이는 첫 행의 화면 위치를 기억한다.
+      var anchor = null, rel = 0, top0 = listBox.scrollTop;
+      if (top0 > 0) {
+        var lt = listBox.getBoundingClientRect().top;
+        for (var i = 0; i < order.length; i++) {
+          var r0 = rows[order[i]];
+          if (r0 && r0.getBoundingClientRect().bottom > lt) { anchor = order[i]; rel = r0.getBoundingClientRect().top - lt; break; }
+        }
+      }
+      removed.forEach(function (id) { var li = rows[id]; if (li && li.parentNode) li.parentNode.removeChild(li); delete rows[id]; if (id !== sel) delete items[id]; });
+      msgs.forEach(function (m) {
+        var o = items[m.id];
+        if (o) {
+          var merged = Object.assign({}, o, m); // 목록 응답에는 본문이 없으니 이미 받은 본문은 유지한다
+          items[m.id] = merged;
+          if (!rows[m.id]) { var li0 = h('li'); rows[m.id] = li0; fillRow(li0, merged); } // items 만 있고 행이 없던 메일(선택 상태)
+          else if (changed.indexOf(m.id) >= 0) refillKeep(rows[m.id], merged);
+        } else {
+          items[m.id] = m;
+          var li = h('li');
+          rows[m.id] = li;
+          fillRow(li, m);
+        }
+      });
+      // 새 행만 끼워 넣는다(기존 행 노드는 옮기지 않아 포커스·스크롤이 유지된다). 날짜 구분선은 다시 만든다.
+      Array.prototype.slice.call(ul.querySelectorAll('li.day')).forEach(function (el) { ul.removeChild(el); });
+      for (var k = newOrder.length - 1; k >= 0; k--) {
+        var cur = rows[newOrder[k]];
+        if (cur && cur.parentNode !== ul) ul.insertBefore(cur, k + 1 < newOrder.length ? rows[newOrder[k + 1]] : null);
+      }
+      var day = '';
+      newOrder.forEach(function (id) {
+        if (!items[id] || !rows[id]) return;
+        var dk = dayKey(items[id].created_at);
+        if (dk !== day) { day = dk; ul.insertBefore(h('li', { class: 'day' }, h('span', { text: dayLabel(items[id].created_at) })), rows[id]); }
+      });
+      lastDay = day;
+      order = newOrder;
+      next = keep.length ? next : nextBefore;
+      more.hidden = !next;
+      clear(holder);
+      if (ul.firstChild) holder.appendChild(ul);
+      else holder.appendChild(emptyState('조건에 맞는 메일이 없습니다', '상태 필터나 검색어를 바꿔 보세요.'));
+      paintSel();
+      if (anchor && rows[anchor] && rows[anchor].parentNode === ul) {
+        var nrel = rows[anchor].getBoundingClientRect().top - listBox.getBoundingClientRect().top;
+        listBox.scrollTop += nrel - rel;
+      }
+      // 새 메일은 잠깐 강조한다.
+      added.forEach(function (id) {
+        var b = rows[id] && rows[id].firstChild;
+        if (!b) return;
+        b.classList.add('fresh');
+        setTimeout(function () { b.classList.remove('fresh'); }, 4500);
+      });
+    }
+    function composerDirty(f) {
+      if (!f) return false;
+      var ta = f.querySelector('textarea'), body = f.querySelector('.cm-body');
+      return f.contains(document.activeElement) || !!(ta && ta.value !== '') || !!(body && !body.hidden);
+    }
+    function refreshDetail() {
+      var id0 = sel, my = dseq;
+      if (!id0 || !items[id0]) return Promise.resolve();
+      return api('GET', '/envelopes/' + pathId(id0)).then(function (v) {
+        if (id0 !== sel || my !== dseq || !live() || !items[id0]) return;
+        if (envSig(v) === shownSig) return;
+        var merged = Object.assign({}, items[id0], v);
+        if (items[id0].party === false) merged.party = false;
+        items[id0] = merged;
+        if (rows[id0]) refillKeep(rows[id0], merged);
+        if (merged.party === false) paintDetail(merged, 'np', true);
+        else if (typeof merged.text === 'string') paintDetail(merged, 'ok', true);
+      }, function () {});
     }
 
     // 상세
@@ -982,7 +1210,7 @@
       paintSel();
       if (splitEl) splitEl.classList.toggle('has-sel', !!sel);
       var my = ++dseq;
-      clear(det);
+      clear(det); curForm = null; shownSig = '';
       if (!sel) { add(det, h('div', { class: 'det-empty' }, emptyState('메일을 고르세요', '왼쪽 목록에서 메일을 고르면 보낸 사람, 진행 경로, 본문이 여기에 나옵니다.', 'route'))); return; }
       var env = items[sel];
       if (env) paintDetail(env, env.party === false ? 'np' : 'loading');
@@ -1071,8 +1299,12 @@
       return h('div', { class: 'routebox', role: 'group', 'aria-label': fromLabel(m) + ' 에서 ' + toLabel(m) + ' 로' }, kids);
     }
 
-    function paintDetail(m, mode) {
-      clear(det);
+    function paintDetail(m, mode, soft) {
+      var oldScroll = soft ? det.querySelector('.det-scroll') : null;
+      var st = oldScroll ? oldScroll.scrollTop : 0, fi = -1;
+      if (oldScroll && oldScroll.contains(document.activeElement)) fi = Array.prototype.indexOf.call(oldScroll.querySelectorAll('button'), document.activeElement);
+      shownSig = envSig(m);
+      if (!soft) clear(det);
       var hop = m.thread_ai_hop !== undefined ? m.thread_ai_hop : (m.ai_hop || 0);
       var sts = stepsOf(m);
       var tl = h('ol', { class: 'tl2' }, sts.map(function (s, i) {
@@ -1111,13 +1343,26 @@
           h('div', { class: 'lh' }, [avatar(f.person), h('span', { class: 'lf' }, [h('b', { text: fromLabel(m) }), ' · ' + fmtRel(m.created_at)])]),
           h('div', { class: 'body', text: typeof m.text === 'string' && m.text ? m.text : '(본문 없음)' })
         ]));
-        composer = replyBox(m);
+        composer = (soft && composerDirty(curForm)) ? curForm : replyBox(m); // 답장 작성 중이면 그 영역은 갱신을 보류한다
       } else if (mode === 'np') {
         kids.push(h('div', { class: 'letter np' }, [svg('lock'), h('div', { class: 'body np', text: '본문은 당사자(보낸·받는 사람)만 볼 수 있습니다.' })]));
       } else {
         kids.push(h('div', { class: 'letter np' }, h('div', { class: 'body np', text: '본문 불러오는 중…' })));
       }
-      add(det, [h('div', { class: 'det-scroll' }, kids), composer]);
+      var scroll = h('div', { class: 'det-scroll' }, kids);
+      if (soft && oldScroll) {
+        det.replaceChild(scroll, oldScroll);
+        if (composer !== curForm) {
+          if (curForm && curForm.parentNode === det) det.removeChild(curForm);
+          if (composer) det.appendChild(composer);
+        }
+        scroll.scrollTop = st;
+        if (fi >= 0) { var bs = scroll.querySelectorAll('button'); if (bs[fi]) bs[fi].focus(); }
+      } else {
+        clear(det);
+        add(det, [scroll, composer]);
+      }
+      curForm = composer;
     }
 
     function replyBox(m) {
@@ -1192,10 +1437,21 @@
       splitEl,
       h('p', { class: 'note', text: '모든 팀원은 보낸·받은 세션, 종류, 제목, 시각, 전달 상태를 볼 수 있고, 본문은 주고받은 당사자만 봅니다. 콘솔 답장은 사람이 직접 쓴 것으로 기록되어 AI 연속 건수를 0으로 되돌립니다.' })
     ]));
-    S.split = { key: key, reload: reload, select: function (id) { if (id !== sel) select(id, true); } };
-    loadKpi();
-    reload();
-    select(selId || '');
+    S.split = { key: key, reload: reload, select: function (id) { want = id || ''; if (!started) splitEl.classList.toggle('has-sel', !!want); if (id !== sel || (!started && !id)) select(id, true); } };
+    // 기준 커서를 먼저 받고 나서 데이터를 받는다(그 사이의 변경을 놓치지 않게).
+    add(holder, skelList(6));
+    if (selId) { splitEl.classList.add('has-sel'); add(det, skelDetail()); } else select('');
+    pollStart(tk, refresh, function () {
+      if (!live()) return;
+      started = true;
+      // 목록 로드가 끝난 뒤에 선택·KPI 를 받는다(무거운 요청 동시 1건). 그 사이 라우트가 바뀌었으면 현재 라우트(want) 기준.
+      afterLoad = function () {
+        if (!live()) return;
+        if (want !== sel) select(want); // select 는 성공하면 KPI 도 받는다
+        else loadKpi();
+      };
+      reload();
+    });
   }
 
   // ---- (4) 스레드 ---------------------------------------------------------
@@ -1203,8 +1459,8 @@
     renderTop('team', null);
     var tk = ++S.seq;
     mount(h('div', { class: 'wrap narrowpage' }, skelList(3)));
-    api('GET', '/threads/' + pathId(tid)).then(function (d) {
-      if (tk !== S.seq) return;
+    var lastSig = '';
+    function render(d) {
       var msgs = Array.isArray(d) ? d : (d && d.messages) || [];
       var parts = [
         h('div', { class: 'acts pg-back' }, btn('목록으로', 'back2 ghost sm', function () { go('#/team'); })),
@@ -1231,9 +1487,33 @@
       });
       parts.push(rail);
       mount(h('div', { class: 'wrap narrowpage' }, parts));
-    }, function (e) {
-      if (tk !== S.seq) return;
-      mount(h('div', { class: 'wrap narrowpage' }, [h('h1', { text: '스레드' }), notice(e.status === 403 ? '이 스레드의 참여자가 아닙니다.' : errText(e), 'err')]));
+    }
+    function onChange() {
+      return api('GET', '/threads/' + pathId(tid)).then(function (d2) {
+        if (tk !== S.seq) return false;
+        var sg = JSON.stringify(d2);
+        if (sg === lastSig) return true;
+        lastSig = sg;
+        var y = window.scrollY, fi = Array.prototype.indexOf.call(APP.querySelectorAll('button'), document.activeElement);
+        render(d2);
+        window.scrollTo(0, y);
+        if (fi >= 0) { var bs = APP.querySelectorAll('button'); if (bs[fi]) bs[fi].focus(); }
+        return true;
+      }, function (e) {
+        if (e && (e.status === 403 || e.status === 404)) return true; // 다시 시도해도 같으니 커서를 확정한다
+        throw e;
+      });
+    }
+    // 기준 커서를 먼저 받고 나서 스레드를 받는다.
+    pollStart(tk, onChange, function () {
+      api('GET', '/threads/' + pathId(tid)).then(function (d) {
+        if (tk !== S.seq) return;
+        lastSig = JSON.stringify(d);
+        render(d);
+      }, function (e) {
+        if (tk !== S.seq) return;
+        mount(h('div', { class: 'wrap narrowpage' }, [h('h1', { text: '스레드' }), notice(e.status === 403 ? '이 스레드의 참여자가 아닙니다.' : errText(e), 'err')]));
+      });
     });
   }
 
@@ -1797,8 +2077,8 @@
       gp('Claude Code 입력창에서 차례로 실행합니다.'),
       gsteps([
         { t: '마켓플레이스 추가', k: codeBlock('/plugin marketplace add ' + market, '마켓플레이스 추가 명령') },
-        { t: '플러그인 설치', k: codeBlock('/plugin install ' + plugin, '설치 명령') },
-        { t: '설정 3가지 입력', k: [gp('설치하면 설정을 묻습니다. 아래 표대로 넣으세요. 복사 버튼으로 값을 그대로 가져올 수 있습니다.'), settings] },
+        { t: '플러그인 설치', k: [codeBlock('/plugin install ' + plugin, '설치 명령'), gp('설치 범위를 고르는 화면이 나오면 `Install for you (user scope)` 를 고르세요.')] },
+        { t: '설정 3가지 입력', k: [gp('설정 화면에서 ↑/↓ 로 칸을 옮겨 값을 입력하고, 마지막에 `Save` 를 누르세요. 아래 표대로 넣고, 복사 버튼으로 값을 그대로 가져올 수 있습니다.'), settings] },
         { t: 'Claude Code 재시작', k: restartSteps() },
         { t: '메일 받을 세션 등록', k: joinSteps() },
         { t: '연결 확인', k: [codeBlock('/baton:doctor', '진단 명령'), gp('모든 항목이 통과하면 준비 끝입니다. 실패하면 6장을 보세요.')] }

@@ -167,7 +167,7 @@ func (a *app) launcherReinstall(cfg config) int {
 	ctx, cancel := context.WithTimeout(context.Background(), a.waitInstallBudget)
 	defer cancel()
 	// cleanup=true: 지난 재설치 잔재 정리는 설치 잠금 안에서 한다.
-	if _, e := a.install(ctx, cfg, sha, true, true); e != nil {
+	if _, e := a.installMark(ctx, cfg, sha, true, true, false); e != nil {
 		a.recordFailure(cfg, e)
 		a.say("result=FAILED code=%s %s", e.code, quote(e.msg))
 		if e.code == "rename" {

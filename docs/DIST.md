@@ -288,7 +288,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 ### 7.4 Go `hook session-start`의 추가 책임 (모든 OS)
 
 1. **CA 확인(C-d):** `ca_sha256`은 모든 구현(sh, Windows 런처, 본 바이너리의 client config·fetch)이 앞뒤 ASCII 공백(`" \t\r\n\v\f"`)만 자르고 ASCII 소문자로 바꿔 쓴다(유니코드 공백은 자르지 않아 형식 검사에서 걸린다). 정규화한 값이 64자 hex 가 아니면 등록을 멈추고 `systemMessage` "baton: ca_sha256 형식 오류 — /plugin 에서 다시 입력"을 낸다(조용한 실패 금지). 그다음 `sha256(DATA/ca.pem)` == `ca_sha256`. 다르거나 없으면 `/dist/ca.pem`을 다시 받아(인증서 검증 없이 받되 지문 대조) 원자적으로 교체한다. 그래도 다르면 등록을 진행하지 않고 `systemMessage` "CA 지문 불일치 → 관리자 확인".
-2. **설치 직후 안내:** env `BATON_JUST_INSTALLED=1`(런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 본 바이너리를 실행하게 되면 붙인다. 이번 호출이 설치했든, 잠금을 기다리는 사이 다른 세션이 설치했든 같다)이면 `systemMessage` "baton 설치 완료. 메일을 받으려면 이 세션에서 /baton:join 으로 등록하라. (메일 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)"
+2. **설치 직후 안내:** env `BATON_JUST_INSTALLED=1`(런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 본 바이너리를 실행하게 되면 붙인다. 이번 호출이 설치했든, 잠금을 기다리는 사이 다른 세션이 설치했든 같다)이면 `systemMessage` "baton 설치 완료. 메일을 받으려면 이 세션에서 /baton:join 으로 등록하라. (메일 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)" 런처가 설치에 성공하면(sh·Go, 수동 reinstall 제외) `DATA/bin/.just-installed` 표식도 남기고, bridge 가 먼저 설치해 env 가 없는 첫 `hook session-start`는 이 표식을 지우면서(원자적·한 번만, 1시간 넘으면 안내 없이 삭제) 같은 안내를 낸다. env 와 표식이 겹쳐도 안내는 1회다.
 3. **사용 기록·GC:** 자기 ROOT 매니페스트의 현재 플랫폼 SHA에 대해 `DATA/bin/v/<sha>/.used`를 갱신(1시간 단위)하고, `.used`가 14일 넘었고 어떤 형제 ROOT 매니페스트에도 없는 `bin/v/<sha>`를 최선 노력으로 지운다(실행 중이면 실패를 무시).
 4. 출력은 기존 session-start JSON에 `systemMessage`를 합친다. stdout JSON 문서는 어떤 경로에서도 항상 1개 이하다(런처 안내와 본 바이너리 출력이 겹치지 않는다).
 
@@ -470,7 +470,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 ### 10.4 런처 ABI와 버전 (C-c)
 
-- **런처는 본 바이너리와 따로 버전을 매긴다.** 상수 `launcherVersion`(예: `L2`)과 정수 `LAUNCHER_ABI`(현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다(doctor·whoami 표시). 런처 동작이 바뀌면(bridge 설치 대기 예산·쿨다운, probe 재시도) 버전만 올리고(Go `L2`, sh `sh-L2`) ABI 는 그대로 1이다.
+- **런처는 본 바이너리와 따로 버전을 매긴다.** 상수 `launcherVersion`(예: `L3`)과 정수 `LAUNCHER_ABI`(현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다(doctor·whoami 표시). 런처 동작이 바뀌면(bridge 설치 대기 예산·쿨다운, probe 재시도) 버전만 올리고(Go `L3`, sh `sh-L3`) ABI 는 그대로 1이다.
 - **LAUNCHER_ABI 1이 묶는 것:**
   1. argv를 그대로 넘긴다. stdio 핸들을 그대로 상속한다. hook 은 자식 rc≠0 을 정규화한다(pretool 은 무바이너리 가드, prompt 는 무바이너리 prompt, wait 는 rc 2 이면서 stderr 에 `WakeHint` 가 있을 때만 2, 나머지는 stderr 1줄 + 종료 0). `bridge` 등 비hook 하위 명령만 자식(exec) 종료 코드를 그대로 돌려준다.
   2. 자식 env에 더하는 것은 `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, (`hook session-start` 진입 때 바이너리가 없었고 그 뒤 실행하게 되면) `BATON_JUST_INSTALLED=1`, (Go 런처는 모든 자식, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`에서만) `BATON_PARENT_PID`, (sh 런처가 `hook wait`에서만) `BATON_LAUNCHER_PID`뿐이다. POSIX sh 런처도 앞의 둘을 설정한다.

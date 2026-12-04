@@ -41,7 +41,9 @@ func sessionStart(in Input, stdout io.Writer, cfg client.Config) int {
 	// join 도구가 cwd 를 알 수 있도록 네트워크 없이 남긴다.
 	_ = client.SaveSeen(cfg.DataDir, in.SessionID, client.Seen{CWD: in.CWD, TranscriptPath: in.TranscriptPath, Source: in.Source})
 	out := map[string]any{}
-	if os.Getenv("BATON_JUST_INSTALLED") == "1" {
+	// 표식은 환경 변수 경로여도 항상 소비해 다음 session-start 에서 안내가 되풀이되지 않게 한다.
+	marked := consumeJustInstalled(cfg.DataDir)
+	if marked || os.Getenv("BATON_JUST_INSTALLED") == "1" {
 		out["systemMessage"] = msgJustInstalled
 	}
 	touchUsedAndGC(cfg)

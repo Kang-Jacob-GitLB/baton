@@ -52,6 +52,12 @@ func (a *app) prepare(cfg config) (string, *installError) {
 // replace 가 true 면 있는 바이너리도 새로 받아 검증한 뒤에만 옛것을 bin/old/ 로 치우고 바꾼다.
 // 이 호출이 실제로 바이너리를 놓았으면 installed 가 true 다.
 func (a *app) install(ctx context.Context, cfg config, sha string, cleanup, replace bool) (installed bool, _ *installError) {
+	return a.installMark(ctx, cfg, sha, cleanup, replace, true)
+}
+
+// installMark 는 install 이고, mark 가 true 일 때만 '방금 설치' 표식을 남긴다.
+// 수동 reinstall 은 사용자가 직접 한 일이라 다음 session-start 가 안내를 내지 않도록 표식을 쓰지 않는다(sh 부트스트랩의 STAGE 와 같다).
+func (a *app) installMark(ctx context.Context, cfg config, sha string, cleanup, replace, mark bool) (installed bool, _ *installError) {
 	release, err := a.acquireLock(ctx, cfg.data)
 	if err != nil {
 		if errors.Is(err, errLockTimeout) {
@@ -72,6 +78,9 @@ func (a *app) install(ctx context.Context, cfg config, sha string, cleanup, repl
 	}
 	if e := a.fetchBinary(ctx, cfg, sha, target, replace); e != nil {
 		return false, e
+	}
+	if mark {
+		_ = os.WriteFile(justInstalledFile(cfg.data), nil, 0o600) // 다음 session-start 가 설치 완료 안내를 한 번 낸다.
 	}
 	return true, nil
 }
@@ -201,7 +210,10 @@ func cleanupOld(data string) {
 	}
 }
 
-func errorFile(data string) string  { return filepath.Join(data, "bin", ".bootstrap-error") }
+func errorFile(data string) string { return filepath.Join(data, "bin", ".bootstrap-error") }
+func justInstalledFile(data string) string {
+	return filepath.Join(data, "bin", ".just-installed")
+}
 func noticeFile(data string) string { return filepath.Join(data, "bin", ".bootstrap-notice") }
 
 // recordFailure 는 원인 한 줄을 .bootstrap-error 에 쓴다(doctor 용).

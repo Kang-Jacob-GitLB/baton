@@ -330,8 +330,18 @@ func (d *DB) migrate() error {
 			return err
 		}
 	}
+	// 조회용 보조 인덱스는 스키마 버전을 올리지 않고 매번 보장한다(옛 바이너리로 되돌려도 DB 를 거부당하지 않는다).
+	if _, err := d.sql.Exec(auxIndexes); err != nil {
+		return fmt.Errorf("보조 인덱스: %w", err)
+	}
 	return nil
 }
+
+// auxIndexes 는 KPI(created_at 범위)와 변경 커서(사람별 수신 시각 MAX)용 인덱스다. 없으면 만들고 있으면 둔다.
+const auxIndexes = `CREATE INDEX IF NOT EXISTS messages_created ON messages(created_at);
+	CREATE INDEX IF NOT EXISTS recipients_person_delivered ON recipients(person, delivered_at);
+	CREATE INDEX IF NOT EXISTS recipients_person_read ON recipients(person, read_at);
+	CREATE INDEX IF NOT EXISTS recipients_person_acked ON recipients(person, acked_at);`
 
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 

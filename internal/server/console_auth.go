@@ -77,6 +77,7 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	api("GET /console/api/team", s.consoleAuth(s.handleConsoleTeam, false))
 	api("GET /console/api/team/summary", s.consoleAuth(s.handleConsoleSummary, false))
 	api("GET /console/api/team/kpi", s.consoleAuth(s.handleConsoleKPI, false))
+	api("GET /console/api/changes", s.consoleAuth(s.handleConsoleChanges, false))
 	api("GET /console/api/mine", s.consoleAuth(s.handleConsoleMine, false))
 	api("GET /console/api/envelopes/{id}", s.consoleAuth(s.handleConsoleEnvelope, false))
 	api("GET /console/api/messages/{id}", s.consoleAuth(s.handleConsoleMessage, false))

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -312,5 +313,182 @@ func TestDeadLetterNoNoticeForConsoleReadNoAck(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// 메일 여러 통에 전달·읽음·확인이 찍혀도(나노초 타임스탬프) 커서 계산이 int64 오버플로로 실패하지 않는다.
+// 창(200) 밖의 오래된 내 메일의 확인도 커서를 바꾼다.
+func TestChangeCursorNoOverflowAndOldMine(t *testing.T) {
+	d, _ := openTemp(t)
+	cursor := func() string {
+		var c string
+		if err := d.View(func(tx *Tx) error {
+			var err error
+			c, err = tx.ChangeCursor("frank")
+			return err
+		}); err != nil {
+			t.Fatalf("ChangeCursor: %v", err)
+		}
+		return c
+	}
+	err := d.Update(func(tx *Tx) error {
+		for i := 0; i < 8; i++ {
+			id := string(rune('A'+i)) + "1"
+			if _, err := tx.InsertMessage(Message{ID: id, ThreadID: id, FromPerson: "frank", FromSession: "frank.mbp.api#1", FromSID: 1,
+				To: []string{"grace.ws01.web#1"}, Kind: "info", Subject: "s", Text: "b", TTLSeconds: 60,
+				ExpiresAt: tx.Now().Add(time.Hour), Origin: "human", CreatedAt: tx.Now().Add(time.Duration(i))}); err != nil {
+				return err
+			}
+		}
+		_, err := tx.tx.Exec(`UPDATE recipients SET delivered_at=?, read_at=?, acked_at=?`, ts(tx.Now()), ts(tx.Now()), ts(tx.Now()))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c0 := cursor()
+	// 창 밖으로 밀어낸 뒤(다른 사람 메일 210통) 가장 오래된 내 메일의 확인 시각이 바뀐다.
+	err = d.Update(func(tx *Tx) error {
+		for i := 0; i < 210; i++ {
+			id := "Z" + string(rune('a'+i%26)) + string(rune('a'+i/26))
+			if _, err := tx.InsertMessage(Message{ID: id, ThreadID: id, FromPerson: "heidi", FromSession: "heidi.mbp.api#2", FromSID: 2,
+				To: []string{"ivan.ws01.web#1"}, Kind: "info", Subject: "s", Text: "b", TTLSeconds: 60,
+				ExpiresAt: tx.Now().Add(time.Hour), Origin: "human", CreatedAt: tx.Now().Add(time.Hour)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1 := cursor()
+	if c1 == c0 {
+		t.Fatal("새 메일에도 커서가 그대로")
+	}
+	if err := d.Update(func(tx *Tx) error {
+		_, err := tx.tx.Exec(`UPDATE recipients SET acked_at=acked_at+1 WHERE message_id='A1'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cursor() == c1 {
+		t.Fatal("창 밖 내 메일의 확인이 커서에 반영되지 않음")
+	}
+}
+
+func cursorOf(t *testing.T, d *DB, person string) string {
+	t.Helper()
+	var c string
+	if err := d.View(func(tx *Tx) error {
+		var err error
+		c, err = tx.ChangeCursor(person)
+		return err
+	}); err != nil {
+		t.Fatalf("ChangeCursor: %v", err)
+	}
+	return c
+}
+
+func insertMany(t *testing.T, d *DB, n int, from, fromSess, kind, to string) {
+	t.Helper()
+	err := d.Update(func(tx *Tx) error {
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("%s-%s-%d-%d", kind, from, i, time.Now().UnixNano())
+			if _, err := tx.InsertMessage(Message{ID: id, ThreadID: id, FromPerson: from, FromSession: fromSess, FromSID: 2,
+				To: []string{to}, Kind: kind, Subject: "s", Text: "b", TTLSeconds: 60,
+				ExpiresAt: tx.Now().Add(time.Hour), Origin: "human", CreatedAt: tx.Now()}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ackM0(t *testing.T, d *DB) {
+	t.Helper()
+	if err := d.Update(func(tx *Tx) error {
+		_, err := tx.tx.Exec(`UPDATE recipients SET acked_at=? WHERE message_id='M0'`, ts(tx.Now()))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertM0(t *testing.T, d *DB) {
+	t.Helper()
+	if err := d.Update(func(tx *Tx) error {
+		_, err := tx.InsertMessage(Message{ID: "M0", ThreadID: "M0", FromPerson: "frank", FromSession: "frank.mbp.api#1", FromSID: 1,
+			To: []string{"grace.ws01.web#1"}, Kind: "info", Subject: "s", Text: "b", TTLSeconds: 60,
+			ExpiresAt: tx.Now().Add(time.Hour), Origin: "human", CreatedAt: tx.Now()})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// system 메일은 창 경계(최신 seq)를 밀어내지 않는다: 남의 system 메일이 200통 넘게 쌓여도 최근 일반 메일의 상태 변화가 창 안에서 보인다.
+func TestChangeCursorWindowIgnoresSystemMail(t *testing.T) {
+	d, _ := openTemp(t)
+	insertM0(t, d)
+	insertMany(t, d, changeWindow+10, "system", "system", "system", "ivan.ws01.web#1")
+	c0 := cursorOf(t, d, "heidi") // M0 의 당사자가 아닌 사람
+	ackM0(t, d)
+	if cursorOf(t, d, "heidi") == c0 {
+		t.Fatal("system 메일이 창을 밀어내 일반 메일의 확인이 보이지 않음")
+	}
+}
+
+// 창 밖으로 밀려난 내가 받은 메일의 확인도 내 커서를 바꾼다(수신 요약 경로). 당사자가 아닌 사람은 창 밖이라 못 본다.
+func TestChangeCursorOldReceivedMail(t *testing.T) {
+	d, _ := openTemp(t)
+	insertM0(t, d)
+	insertMany(t, d, changeWindow+10, "heidi", "heidi.mbp.api#2", "info", "ivan.ws01.web#1")
+	g0, h0 := cursorOf(t, d, "grace"), cursorOf(t, d, "judy")
+	ackM0(t, d)
+	if cursorOf(t, d, "grace") == g0 {
+		t.Fatal("창 밖 받은 메일의 확인이 수신자 커서에 반영되지 않음")
+	}
+	if cursorOf(t, d, "judy") != h0 {
+		t.Fatal("당사자가 아닌 사람의 커서가 창 밖 변화로 바뀜")
+	}
+}
+
+// 보조 인덱스는 스키마 버전을 올리지 않고 v6 옛 DB 를 열 때도 만들어진다.
+func TestAuxIndexesCreatedOnV6(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "mail.db")
+	raw, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE schema_version(version INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for v := 0; v < len(migrations); v++ {
+		if _, err := raw.Exec(migrations[v]); err != nil {
+			t.Fatalf("v%d: %v", v+1, err)
+		}
+		raw.Exec(`INSERT INTO schema_version(version) VALUES(?)`, v+1)
+	}
+	raw.Close()
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	for _, ix := range []string{"messages_created", "recipients_person_delivered", "recipients_person_read", "recipients_person_acked"} {
+		var n int
+		d.sql.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?`, ix).Scan(&n)
+		if n != 1 {
+			t.Errorf("인덱스 %s 없음", ix)
+		}
+	}
+	var v int
+	d.sql.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v)
+	if v != 6 {
+		t.Fatalf("버전 = %d", v)
 	}
 }

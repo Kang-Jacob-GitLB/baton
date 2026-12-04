@@ -94,3 +94,67 @@ func TestNoSecondRestartGuidance(t *testing.T) {
 		}
 	}
 }
+
+// 자동 갱신: 변경 커서 폴링(5초, 최대 60초 백오프, 숨김 탭 중단)이 있고, 새로 쓰는 코드도 금지 싱크 없이 textContent 만 쓴다.
+func TestAutoRefreshPolling(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"POLL_MS = 5000", "POLL_MAX_MS = 60000", "'/changes'", "visibilitychange", "visibilityState", "pollStart(", "composerDirty"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다", want)
+		}
+	}
+	// 자동 갱신은 읽음 표시·감사를 남기는 /messages/{id} 를 폴링하지 않는다(봉투 API 만 쓴다).
+	i := strings.Index(js, "function refreshDetail()")
+	if i < 0 {
+		t.Fatal("refreshDetail 이 없다")
+	}
+	j := strings.Index(js[i:], "// 상세\n")
+	if body := js[i : i+j]; strings.Contains(body, "'/messages/'") {
+		t.Error("refreshDetail 이 /messages/ 를 호출한다(읽음 표시·감사가 쌓인다)")
+	}
+}
+
+// 자동 갱신 견고성: 행 기준 중복 판정, 순차 요청, 커서 확정 조건, KPI 제한, 로그아웃 세대.
+func TestAutoRefreshRobustness(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{
+		"if (rows[m.id]) return;",          // load: 중복은 행 기준
+		"if (!rows[m.id]) added.push",      // mergeFresh: 새 행 기준
+		"if (id !== sel) delete items[id]", // 선택한 메일의 items 는 지우지 않는다
+		"loadKpi(true)",                    // 폴링 촉발 KPI 는 제한된다
+		"30000 - (Date.now() - kpiAt)",     // 30초에 한 번
+		"ok !== false",                     // 성공일 때만 커서 확정
+		"S.lgen",                           // 로그아웃 세대
+		"function () { return loadKpi(true); }",
+		"armKpi(",              // 타이머 KPI 도 목록 로드·갱신이 끝난 뒤
+		"afterLoad = function", // 첫 로드 뒤에 선택·KPI
+		"want = id",            // 라우트 변경은 want 기준
+		"e.status === 403 || e.status === 404",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다", want)
+		}
+	}
+	// refresh 는 목록 요청이 끝난 뒤에 KPI 를 부른다(동시 1건 제한): 함수 시작부에서 loadKpi 를 바로 부르면 안 된다.
+	i := strings.Index(js, "function refresh() {")
+	if i < 0 {
+		t.Fatal("refresh 가 없다")
+	}
+	if head := js[i : i+200]; strings.Contains(head, "loadKpi(") {
+		t.Error("refresh 가 목록 요청 전에 loadKpi 를 부른다")
+	}
+}
+
+// 설치 안내: 설치 범위 선택·설정 화면 조작 방법을 토큰 화면과 사용 안내 모두에 적는다.
+func TestInstallStepsScopeAndSave(t *testing.T) {
+	js := readAsset(t, "app.js")
+	if n := strings.Count(js, "Install for you (user scope)"); n < 2 {
+		t.Errorf("설치 범위 안내가 %d곳뿐이다", n)
+	}
+	if n := strings.Count(js, "`Save`"); n < 2 {
+		t.Errorf("Save 안내가 %d곳뿐이다", n)
+	}
+	if !strings.Contains(js, "/exit") {
+		t.Error("Windows 재시작 안내(/exit)가 없다")
+	}
+}

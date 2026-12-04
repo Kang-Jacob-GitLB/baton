@@ -2,6 +2,7 @@ package store
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -144,22 +145,39 @@ func (t *Tx) manySessions(where string, args ...any) ([]Session, error) {
 }
 
 // NormalizeLabel 은 호스트·프로젝트 이름을 `[a-z0-9-]` 20자 이하로 정규화한다(PLAN 5.5).
+// 허용 문자만으로 된 이름은 예전 그대로다. 허용 밖 문자(비ASCII 포함)가 있으면 그 연속을 `-` 하나로 접고
+// 앞뒤 `-` 를 뗀다. 결과가 비면(한글만 등) 원래 이름의 해시 앞 6자 `h-xxxxxx` 로 대신한다(같은 입력은 늘 같은 값).
 func NormalizeLabel(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" {
+		return "unknown"
+	}
 	var b strings.Builder
+	dirty := false
 	for _, r := range s {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
 			b.WriteRune(r)
-		} else {
+			continue
+		}
+		dirty = true
+		if !strings.HasSuffix(b.String(), "-") {
 			b.WriteByte('-')
 		}
 	}
 	out := b.String()
+	if dirty {
+		out = strings.Trim(out, "-")
+		if len(out) > 20 {
+			out = strings.TrimRight(out[:20], "-")
+		}
+		if out == "" {
+			sum := sha256.Sum256([]byte(s))
+			return "h-" + hex.EncodeToString(sum[:])[:6]
+		}
+		return out
+	}
 	if len(out) > 20 {
 		out = out[:20]
-	}
-	if out == "" {
-		out = "unknown"
 	}
 	return out
 }

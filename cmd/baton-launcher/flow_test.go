@@ -216,7 +216,7 @@ func TestNoBinaryTable(t *testing.T) {
 		t.Errorf("bridge 스텁: %d %s", code, r.out.String())
 	}
 	// launcher version.
-	if code := r.run("launcher", "version"); code != 0 || r.out.String() != "launcher=L2 abi=1\n" {
+	if code := r.run("launcher", "version"); code != 0 || r.out.String() != "launcher=L3 abi=1\n" {
 		t.Errorf("launcher version: %d %q", code, r.out.String())
 	}
 }
@@ -556,11 +556,15 @@ func TestLauncherCheckAndReinstall(t *testing.T) {
 
 	// reinstall: 손상 파일을 bin/old 로 치우고 다시 받는다.
 	hits := d.binHits.Load()
+	os.Remove(justInstalledFile(r.data)) // 앞 단계 설치가 남긴 표식은 치운다
 	if code := r.run("launcher", "reinstall"); code != 0 {
 		t.Fatalf("reinstall: %d %s", code, r.out.String())
 	}
 	if d.binHits.Load() != hits+1 {
 		t.Error("재설치는 다시 받아야 함")
+	}
+	if _, err := os.Stat(justInstalledFile(r.data)); err == nil {
+		t.Error("수동 reinstall 은 '방금 설치' 표식을 남기면 안 된다")
 	}
 	if b, _ := os.ReadFile(p); string(b) != fakeBinary {
 		t.Error("재설치 뒤 내용이 정상이어야 함")
@@ -1319,6 +1323,9 @@ func TestBridgeInstallsThenExecs(t *testing.T) {
 	}
 	if _, err := os.Stat(noticeFile(r.data)); err == nil {
 		t.Error("bridge 는 안내 표식을 남기지 않는다")
+	}
+	if _, err := os.Stat(justInstalledFile(r.data)); err != nil {
+		t.Errorf("설치했는데 '방금 설치' 표식이 없다: %v", err)
 	}
 }
 

@@ -454,3 +454,46 @@ func TestGCSkippedOnEmptySiblingManifest(t *testing.T) {
 		t.Fatal("빈 매니페스트인데 지웠다")
 	}
 }
+
+// bridge 가 먼저 설치해 표식만 남은 경우(BATON_JUST_INSTALLED 없음): 첫 session-start 가 안내를 한 번 낸다.
+func TestSessionStartJustInstalledMarker(t *testing.T) {
+	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) })
+	t.Setenv("BATON_JUST_INSTALLED", "")
+	marker := justInstalledPath(cfg.DataDir)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := func(sid string) string {
+		tp := eligibleEnv(t)
+		_, out, _ := runHook(t, "session-start", Input{SessionID: sid, CWD: t.TempDir(), Source: "startup", TranscriptPath: tp}, cfg)
+		return out
+	}
+	os.WriteFile(marker, nil, 0o600)
+	if out := start("s-1"); !strings.Contains(out, "설치 완료") {
+		t.Fatalf("표식이 있는데 안내가 없다: %q", out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("표식이 남았다")
+	}
+	if out := start("s-2"); strings.Contains(out, "설치 완료") {
+		t.Fatalf("안내가 되풀이됐다: %q", out)
+	}
+	// 낡은 표식은 안내 없이 지운다.
+	os.WriteFile(marker, nil, 0o600)
+	ageFile(t, marker, 2*time.Hour)
+	if out := start("s-3"); strings.Contains(out, "설치 완료") {
+		t.Fatalf("낡은 표식으로 안내했다: %q", out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("낡은 표식이 남았다")
+	}
+	// 환경 변수 경로와 표식이 겹쳐도 안내는 한 번이고 표식은 소비된다.
+	t.Setenv("BATON_JUST_INSTALLED", "1")
+	os.WriteFile(marker, nil, 0o600)
+	if out := start("s-4"); strings.Count(out, "설치 완료") != 1 {
+		t.Fatalf("중복 안내: %q", out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("표식이 남았다")
+	}
+}

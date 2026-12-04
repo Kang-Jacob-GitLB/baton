@@ -2,8 +2,10 @@ package store
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -679,10 +681,11 @@ type MsgRecv struct {
 }
 
 // MessageRecvRows 는 since 이후 만들어진 non-system 메일과 그 수신 행을 돌려준다(KPI 상태 분류는 호출자가 한다).
+// 전체 스캔을 피하려고 messages_created 인덱스(v7)를 강제한다.
 func (t *Tx) MessageRecvRows(since time.Time) ([]MsgRecv, error) {
 	rows, err := t.tx.Query(`SELECT m.id, m.ack_required, m.expires_at, m.from_sid, r.message_id IS NOT NULL,
 			COALESCE(r.person,''), COALESCE(r.delivered_at,0), COALESCE(r.read_at,0), COALESCE(r.acked_at,0), COALESCE(r.dlq_reason,'')
-		FROM messages m LEFT JOIN recipients r ON r.message_id=m.id
+		FROM messages m INDEXED BY messages_created LEFT JOIN recipients r ON r.message_id=m.id
 		WHERE m.kind<>'system' AND m.created_at>? ORDER BY m.seq`, ts(since))
 	if err != nil {
 		return nil, err
@@ -703,4 +706,50 @@ func (t *Tx) MessageRecvRows(since time.Time) ([]MsgRecv, error) {
 		out = append(out, x)
 	}
 	return out, rows.Err()
+}
+
+// changeWindow 는 변경 커서가 살피는 최근 seq 폭이다(콘솔 첫 쪽 크기와 같다).
+const changeWindow = 200
+
+// ChangeCursor 는 person 에게 보이는 최근 메일·수신 상태·세션 수를 한 문자열로 요약한다(5초 폴링용).
+// 값이 같으면 콘솔이 다시 그릴 내용이 없다. 본문은 읽지 않으며 해시라서 내용을 드러내지 않는다.
+// 보이는 메일은 system 이 아닌 것 전부와, 내가 수신자인 system 메일이다.
+// 최근 창(non-system 최신 seq 기준 changeWindow 개) 안의 변화는 물론, 창 밖이라도 내가 받은 메일의 전달·읽음·확인 시각은
+// 인덱스 MAX 로, 내가 보낸 최근 changeWindow 통의 수신 상태는 따로 요약한다.
+// 한계: 창 밖 메일이 만료로 거부(dlq)되는 변화는 내가 보낸 최근 changeWindow 통 밖이면 반영하지 않는다(다음 목록 갱신 때 보인다).
+// 타임스탬프는 나노초라 SUM 하면 int64 가 넘치므로(SQLite integer overflow) 건수(x<>0)와 MAX 로만 요약한다.
+func (t *Tx) ChangeCursor(person string) (string, error) {
+	var msgs, maxSeq, rows, del, delMax, rd, rdMax, ak, akMax, dlq, exp, hop, live, maxSID int64
+	err := t.tx.QueryRow(`SELECT COUNT(DISTINCT m.id), COALESCE(MAX(m.seq),0), COUNT(r.message_id),
+			COALESCE(SUM(r.delivered_at<>0),0), COALESCE(MAX(r.delivered_at),0),
+			COALESCE(SUM(r.read_at<>0),0), COALESCE(MAX(r.read_at),0),
+			COALESCE(SUM(r.acked_at<>0),0), COALESCE(MAX(r.acked_at),0),
+			COALESCE(SUM(r.dlq_reason<>''),0), COALESCE(SUM(m.expires_at<=?),0), COALESCE(SUM(COALESCE(th.ai_hop,0)+COALESCE(th.frozen,0)),0),
+			(SELECT COUNT(*) FROM sessions WHERE state<>'ended' AND kind='claude'),
+			(SELECT COALESCE(MAX(id),0) FROM sessions WHERE state<>'ended' AND kind='claude')
+		FROM messages m LEFT JOIN recipients r ON r.message_id=m.id LEFT JOIN threads th ON th.thread_id=m.thread_id
+		WHERE m.seq>(SELECT COALESCE(MAX(seq),0) FROM messages WHERE kind<>'system')-?
+		AND (m.kind<>'system' OR EXISTS(SELECT 1 FROM recipients v WHERE v.message_id=m.id AND v.person=?))`,
+		ts(t.now), changeWindow, person).Scan(&msgs, &maxSeq, &rows, &del, &delMax, &rd, &rdMax, &ak, &akMax, &dlq, &exp, &hop, &live, &maxSID)
+	if err != nil {
+		return "", err
+	}
+	// 내가 받은 메일 전체의 수신 상태 변화: 시각은 늘기만 하므로 MAX 만 본다(recipients_person_* 인덱스로 O(log N)).
+	var inDel, inRd, inAk int64
+	if err := t.tx.QueryRow(`SELECT
+		COALESCE((SELECT MAX(delivered_at) FROM recipients WHERE person=?),0),
+		COALESCE((SELECT MAX(read_at) FROM recipients WHERE person=?),0),
+		COALESCE((SELECT MAX(acked_at) FROM recipients WHERE person=?),0)`, person, person, person).Scan(&inDel, &inRd, &inAk); err != nil {
+		return "", err
+	}
+	// 내가 보낸 최근 changeWindow 통의 수신 상태(상대의 읽음·확인·거부). 더 오래된 보낸 메일의 변화는 한계로 둔다.
+	var outDel, outRd, outAk, outDlq int64
+	if err := t.tx.QueryRow(`SELECT COALESCE(MAX(r.delivered_at),0), COALESCE(MAX(r.read_at),0), COALESCE(MAX(r.acked_at),0), COALESCE(SUM(r.dlq_reason<>''),0)
+		FROM (SELECT id FROM messages INDEXED BY messages_from_person WHERE from_person=? AND kind<>'system' ORDER BY seq DESC LIMIT ?) m JOIN recipients r ON r.message_id=m.id`,
+		person, changeWindow).Scan(&outDel, &outRd, &outAk, &outDlq); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprint(msgs, maxSeq, rows, del, delMax, rd, rdMax, ak, akMax, dlq, exp, hop, live, maxSID,
+		inDel, inRd, inAk, outDel, outRd, outAk, outDlq)))
+	return hex.EncodeToString(sum[:8]), nil
 }
