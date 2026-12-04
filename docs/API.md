@@ -308,7 +308,7 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 | 경로 | 응답 |
 |---|---|
 | `GET /console` | 308 → `/console/` |
-| `GET /console/`, `GET /console/invite`, `GET /console/reset`, `GET /console/guide`(로그인 없이 보는 사용 안내) | `index.html` (`text/html; charset=utf-8`) |
+| `GET /console/`, `GET /console/invite`, `GET /console/reset`, `GET /console/guide`(로그인 없이 보는 구조 안내) | `index.html` (`text/html; charset=utf-8`) |
 | `GET /console/static/app.js`, `app.css` | `text/javascript; charset=utf-8`, `text/css; charset=utf-8` |
 | 그 밖의 `/console/**` (허용 목록 밖, 디렉터리 포함) | 404 `not_found` |
 
@@ -319,7 +319,7 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 
 | 메서드·경로 | 세션 | 요청 | 응답 |
 |---|---|---|---|
-| `GET /console/api/info` | 없음 | - | 200 `{"server_url":"https://<Host>","ca_sha256","marketplace","plugin","version","commit"}` 모두 공개 값. `commit` 은 서버 빌드 커밋의 short sha 이고, 빌드 때 주입되지 않았으면 `"unknown"`(재현 빌드 결과와 대조하는 용도, README.md). 사용 안내 페이지가 설치 값을 채운다. |
+| `GET /console/api/info` | 없음 | - | 200 `{"server_url":"https://<Host>","ca_sha256","marketplace","plugin","version","commit"}` 모두 공개 값. `commit` 은 서버 빌드 커밋의 short sha 이고, 빌드 때 주입되지 않았으면 `"unknown"`(재현 빌드 결과와 대조하는 용도, docs/SERVER.md 의 재현 빌드 검증 절). 구조 안내 페이지가 서버 버전을 보여 줄 때 쓴다. |
 | `POST /console/api/login` | 없음 | `{"id","password"}` | 200 `{"person","csrf","expires_at"}` + 쿠키. 401 `invalid_credentials`(없는 id·틀린 비밀번호·비밀번호 미설정·활성 토큰 없음·관리자 id 를 구분하지 않는다). 옛 `{"token"}` 본문은 400 `invalid_request`. 실패 감사 `console.login_fail` 1분 1행 묶음 |
 | `POST /console/api/login/setup` | 없음 | `{"id","token","password"}` | 비밀번호가 아직 없는 기존 사용자의 첫 설정. 토큰은 그 id 의 활성 토큰이어야 한다(아니면 401 `invalid_credentials`; **토큰 확인 뒤에** 비밀번호가 이미 있으면 409 `password_exists`). 200 login 과 같은 응답 + 쿠키. 그 사람의 다른 콘솔 세션은 지운다. 토큰은 유지 |
 | `POST /console/api/invite/peek` | 없음 | `{"code":"bti_.../btr_..."}` | 코드를 소모하지 않고 초대받은 아이디를 돌려준다(초대·재설정 화면이 아이디 칸을 미리 채운다). 200 `{"person","kind"}`. 무효 코드는 400 `invite_invalid` + 감사 `invite.peek_fail`(redeem_fail 과 같은 진단 단서). 실패는 redeem 과 같은 IP 한도에 센다 |
@@ -341,6 +341,7 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 |---|---|
 | `GET /console/api/team?before=<seq>&limit=50&person=<id>` | 200 `{"messages":[Envelope],"next_before":N}`. seq 내림차순 keyset(`seq < before`, 생략하면 처음부터), limit 1~200(기본 50), `person` 은 그 사람이 발신 또는 수신인 것만. system 메일 제외. `next_before` 는 다음 쪽이 있으면 이 쪽 마지막 seq, 없으면 0. **Envelope 만 준다(본문 없음)** |
 | `GET /console/api/team?...&state=<상태>&q=<이름 일부>` | 위 `team` 에 필터 둘이 더 붙는다(모두 AND, keyset 유지). `state=pending\|delivered\|read\|acked\|expired\|rejected` 는 **메시지 요약 `state`**(아래) 기준이다. `q` 는 보낸 세션 이름 또는 받는 세션 이름에 부분 문자열로 들어 있는 것(ASCII 대소문자 무시, 최대 64자). 형식이 틀리면 400 `invalid_request`. `state` 는 SQL 로 못 거르므로 서버가 200건씩 최대 2000건을 훑어 limit+1 건을 모은다. 상한까지 훑고도 limit 건에 못 미치면 `messages` 가 limit 보다 적어도 `next_before`(훑은 마지막 seq)가 0 이 아니다: **`next_before≠0` 이면 건수와 무관하게 이어 읽는다** |
+| `GET /console/api/team/sessions` | 200 `{"sessions":[{"name","person","status","state","created","last_seen"}]}`. 살아 있는(ended 아님) Claude 세션을 person·host·project·n 순으로 준다. 범위는 `/v1/directory` 와 같고(세션 키·claude 세션 id·cwd·본문 없음) `created` 는 등록 시각. `status`: `waiting`(대기 훅의 long-poll 이 연결돼 있음 — 이 연결은 대화 내내 살아 있어 작업 중에도 waiting 이다) · `working`(대기 연결 없이 6분 안에 신호가 있음) · `quiet`(그 밖). 실제로 작업 중인지를 뜻하지 않고 연결·신호 기준의 근사다. 감사 없음. `changes` cursor 는 세션 등록·종료와 `status` 변화에도 바뀐다 |
 | `GET /console/api/team/kpi?days=1` | 200 `{"days":1,"sent_today","pending","awaiting_ack","expired","rejected"}`. 최근 `days`×24시간(롤링, 1~90, 기본 1)에 만들어진 non-system 메일을 **메시지 단위**로 센 값이다. `sent_today`=그중 사람 발신(system 아님) 수, `pending`·`expired`·`rejected`=메시지 요약 `state` 가 그것인 수, `awaiting_ack`=`ack_required` 이고 요약 `state` 가 `acked`·`expired`·`rejected` 가 아닌 수. 잘못된 days 는 400 |
 | (무거운 조회 제한) | `team`(`q` 또는 `state` 가 있을 때)과 `team/kpi` 는 **사람당 동시 1건**이다. 앞 요청이 끝나기 전의 다음 무거운 요청은 429 `rate_limited`. 필터 없는 `team` 등 가벼운 조회는 영향이 없다 |
 | `GET /console/api/changes` | 200 `{"cursor":"<16자 hex>"}`. 콘솔이 5초마다 폴링하는 **변경 감지용 커서**다: 값이 지난번과 같으면 다시 그릴 내용이 없다. 읽기 전용이고 감사를 남기지 않는다(개인 세션·`X-CSRF-Token` 필요). 보이는 메일(non-system 전부 + 내가 수신자인 system)의 최근 200개 seq 창(system 제외 최신 seq 기준)의 수신 상태·만료·스레드 hop/freeze·살아 있는 Claude 세션 수와, 창 밖이라도 **내가 받은 메일 전체**의 전달·읽음·확인 최신 시각과 **내가 보낸 최근 200통**의 전달·읽음·확인 최신 시각·거부 건수의 해시다. 한계: 본문·창 밖 남의 메일, 내가 보낸 메일 중 최근 200통보다 오래된 것, 창 밖 받은 메일의 만료 거부는 반영하지 않고, 해시라서 무엇이 바뀌었는지는 알려 주지 않는다(바뀐 쪽만 다시 읽는다) |

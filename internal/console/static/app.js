@@ -12,7 +12,11 @@
   var IS_GUIDE = /\/guide\/?$/.test(location.pathname);
   var REPO_URL = 'https://github.com/Kang-Jacob-GitLB/baton'; // 공개 소스 저장소. 외부 링크 href 는 이 상수만 쓴다
   var GUIDE_URL = '/console/guide'; // 사용 안내(로그인 없이 열린다). 링크 href 는 이 상수만 쓴다
-  var ONEPAGE = IS_INVITE || IS_RESET || IS_GUIDE; // 링크로 여는 단독 화면(가입·재설정)
+  // 지금 그려진 화면 종류: 'console' | 'guide' | 'invite' | 'reset'. 구조 안내·초대·재설정은 로그인 없이 도는 단독 화면이다.
+  // 화면 이동은 history.pushState/popstate 로 같은 페이지 안에서 한다(새 탭을 열지 않는다).
+  var CUR = IS_GUIDE ? 'guide' : IS_INVITE ? 'invite' : IS_RESET ? 'reset' : 'console';
+  // 초대·재설정 링크의 코드는 주소에서 지우므로, 구조 안내를 다녀와도 같은 링크를 쓸 수 있게 이 변수(메모리)에만 들고 있는다.
+  var LINK = { kind: '', code: '' };
   var CONSOLE_ROOT = '/console/';
   var MAX_REPLY_BYTES = 32768;
   // 초대 안내문(DM)에 들어가는 설치 정보. 저장소: .claude-plugin/marketplace.json 의 name=baton, plugin=baton.
@@ -316,11 +320,27 @@
     set(cur);
     return { node: ol, set: set };
   }
-  function authCard(kids, wide) {
-    return h('div', { class: 'auth' }, h('div', { class: 'auth-card' + (wide ? ' wide' : '') }, [
+  // intro 가 true 면 왼쪽에 baton 설명 카드를 붙여 2단으로 놓는다(좁은 화면에서는 위아래).
+  function authCard(kids, wide, intro) {
+    var card = h('div', { class: 'auth-card' + (wide ? ' wide' : '') }, [
       h('div', { class: 'auth-brand' }, [logo('big'), h('span', { class: 'wm', text: 'baton' })]),
       kids
-    ]));
+    ]);
+    return h('div', { class: 'auth' + (intro ? ' split' : '') }, intro ? [introCard(), card] : card);
+  }
+  function introCard() {
+    var flow = h('ol', { class: 'in-flow', 'aria-label': '구성' }, [
+      h('li', null, [h('b', { text: '내 PC' }), h('span', { text: 'Claude Code + baton 플러그인' })]),
+      h('li', null, [h('b', { text: 'baton 서버' }), h('span', { text: '사내망 · 메일 전달 · 웹 콘솔' })]),
+      h('li', null, [h('b', { text: '브라우저' }), h('span', { text: '사람이 읽고 답장' })])
+    ]);
+    return h('aside', { class: 'auth-intro', 'aria-label': 'baton 소개' }, [
+      h('h2', { text: 'baton 이란' }),
+      h('p', { text: '같은 사내망의 팀원들이 각자 쓰는 Claude Code 세션끼리 메일을 주고받게 해 주는 도구입니다.' }),
+      h('p', { class: 'in-more', text: '세션이 쉬고 있어도 새 메일이 오면 깨워서 알려 주고, 사람은 이 웹 콘솔에서 같은 메일을 읽고 답장합니다.' }),
+      h('div', { class: 'in-more' }, flow),
+      h('div', { class: 'in-link' }, [svg('book'), guideLink('glink', '구조 안내 보기')])
+    ]);
   }
 
   // ---- API ----------------------------------------------------------------
@@ -397,14 +417,14 @@
   }
   function sessionLost() {
     S.person = null; S.csrf = null; S.people = null;
-    if (ONEPAGE) return;
+    if (CUR !== 'console') return;
     if (S.adm && /^#\/admin/.test(location.hash)) { go('#/admin'); return; } // 관리 세션만으로 관리 화면은 유지
     showLogin('세션이 만료되었습니다. 다시 로그인하세요.');
   }
   // 관리 세션이 끝났거나(401) 권한이 없으면 관리자 로그인 화면으로 보낸다. 개인 세션은 그대로 둔다.
   function adminLost() {
     S.adm = null;
-    if (ONEPAGE) return;
+    if (CUR !== 'console') return;
     if (/^#\/admin/.test(location.hash)) showAdminLogin('관리 세션이 끝났습니다. 다시 로그인하세요.');
   }
   function setAdmin(d) {
@@ -525,7 +545,7 @@
       S.person ? h('span', { class: 'chip-u', title: S.person + ' 님으로 로그인' }, [avatar(S.person), h('span', { class: 'uid', text: S.person })]) : null,
       S.adm ? h('span', { class: 'chip-u adm-on', title: '관리 세션: ' + S.adm.id }, [avatar(S.adm.id), h('span', { class: 'uid', text: S.adm.id }), h('span', { class: 'adm', text: '관리' })]) : null,
       S.adm ? h('button', { type: 'button', class: 'out', 'aria-label': '관리 종료', title: '관리 종료', on: { click: doAdminLogout } }, [svg('shield'), h('span', { class: 'ot', text: '관리 종료' })]) : null,
-      h('a', { class: 'out', href: GUIDE_URL, target: '_blank', rel: 'noopener', 'aria-label': '사용 안내(새 탭)', title: '사용 안내(새 탭)' }, [svg('book'), h('span', { class: 'ot', text: '사용 안내' })]),
+      guideLink('out', [svg('book'), h('span', { class: 'ot', text: '구조 안내' })], { 'aria-label': '구조 안내', title: '구조 안내' }),
       S.person ? h('button', { type: 'button', class: 'out', 'aria-label': '로그아웃', title: '로그아웃', on: { click: doLogout } }, [svg('logout'), h('span', { class: 'ot', text: '로그아웃' })]) : null
     ]);
     add(TOP, h('div', { class: 'bar-in' }, [
@@ -645,7 +665,7 @@
       form,
       h('p', { class: 'hint', text: '비밀번호를 잊었으면 관리자에게 재설정 링크를 요청하세요.' }),
       h('div', { class: 'adm-link' }, [svg('shield'), btn('관리자 로그인', 'link', function () { go('#/admin'); })]),
-      h('div', { class: 'adm-link' }, [svg('book'), h('a', { class: 'glink', href: GUIDE_URL, text: '사용 안내' })])
+      h('div', { class: 'adm-link' }, [svg('book'), guideLink('glink', '구조 안내')])
     ]));
     f1.input.focus();
   }
@@ -700,7 +720,7 @@
     ];
   }
   function tokenPanel(d, afterLabel, afterFn, firstLabel) {
-    var st = stepper([firstLabel || '토큰 발급', '토큰 복사', '플러그인 설정'], 2);
+    var st = stepper([firstLabel || '토큰 발급', '토큰 복사', '플러그인 설치', '세션 등록'], 2);
     var ta = h('textarea', { class: 'token', readonly: true, rows: 1, 'aria-label': '발급된 토큰', spellcheck: 'false' });
     ta.value = d.token;
     // 한 줄에 들어가면 한 줄, 좁은 화면에서 넘치면 들어갈 만큼만 줄을 늘린다(빈 줄을 두지 않는다).
@@ -720,7 +740,8 @@
       p.then(function () { add(tip, notice('복사했습니다.')); copied(); },
         function () { ta.focus(); ta.select(); add(tip, notice('자동 복사에 실패했습니다. 선택된 토큰을 직접 복사하세요(Ctrl+C / 길게 눌러 복사).', 'warn')); });
     }
-    var cleanup = function () { ta.value = ''; d.token = ''; clear(ta); };
+    S.secretLive = true;
+    var cleanup = function () { S.secretLive = false; ta.value = ''; d.token = ''; clear(ta); };
     var inst = h('div', null, h('p', { class: 'hint', text: '설치 값을 불러오는 중…' }));
     function setRow(label, hint, body) {
       return h('div', { class: 'tpset' }, [h('div', { class: 'tpl' }, [h('code', { text: label }), h('span', { class: 'gh2', text: hint })]), body]);
@@ -763,7 +784,6 @@
       h('h2', { class: 'sec', text: 'Claude Code 에 플러그인 설치하기' }),
       h('p', { text: '아래 순서대로 하세요. 이전 토큰과 그 토큰으로 등록한 Claude 세션은 모두 무효가 되었습니다. 각 칸의 복사 버튼으로 값을 그대로 가져올 수 있습니다.' }),
       inst,
-      h('div', { class: 'adm-link' }, [svg('book'), h('a', { class: 'glink', href: GUIDE_URL, target: '_blank', rel: 'noopener', text: '플러그인 설치부터 사용까지: 사용 안내 (새 탭)' })]),
       h('div', { class: 'acts end' }, btn(afterLabel, 'ghost', afterFn))
     ]);
     return { node: node, cleanup: cleanup };
@@ -797,16 +817,12 @@
       h('div', { class: 'acts' }, h('a', { class: 'btnlike', href: CONSOLE_ROOT, text: '콘솔로 이동' }))
     ]));
   }
-  // 초대·재설정 화면의 안내 링크. 링크의 코드는 주소에서 이미 지웠으므로 같은 탭으로 이동하면 다시 열 수 없다 → 항상 새 탭.
-  function guideRow(label) {
-    return h('div', { class: 'adm-link' }, [svg('book'), h('a', { class: 'glink', href: GUIDE_URL, target: '_blank', rel: 'noopener', text: label })]);
-  }
-
   function showInvite() {
     renderTop();
     var code = readCode();
+    if (code) LINK = { kind: 'join', code: code }; else if (LINK.kind === 'join') code = LINK.code;
     if (!code) { noCode('초대 받기'); return; }
-    var st = stepper(['아이디·비밀번호', '토큰 복사', '플러그인 설정'], 1);
+    var st = stepper(['가입', '토큰 복사', '플러그인 설치', '세션 등록'], 1);
     var f1 = idField('iid', '아이디', { maxlength: 40 });
     var f2 = field('ipw', '새 비밀번호 (10자 이상)', 'password', 'new-password');
     var f3 = field('ipw2', '새 비밀번호 확인', 'password', 'new-password');
@@ -817,9 +833,8 @@
       st.node,
       h('p', { text: '비밀번호를 정하면 가입이 끝나고, 플러그인에 넣을 토큰이 한 번 표시됩니다.' }),
       notice('가입하면 내 기존 토큰이 모두 폐기되고, 내 모든 PC 의 Claude 세션이 종료됩니다.', 'warn'),
-      guideRow('가입부터 플러그인 설치까지: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); issue(); } } }, [f1.nodes, f2.nodes, f3.nodes, box, h('div', { class: 'acts' }, go1)])
-    ]));
+    ], false, true));
     prefillId(code, 'join', f1, f2.input);
     function issue() {
       clear(box);
@@ -829,16 +844,16 @@
       if (pr) { add(box, notice(pr, 'err')); return; }
       go1.disabled = true;
       api('POST', '/invite/redeem', { code: code, id: id, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
-        code = ''; f2.input.value = ''; f3.input.value = '';
+        code = ''; LINK = { kind: '', code: '' }; f2.input.value = ''; f3.input.value = '';
         setSession(d);
         var tp = tokenPanel(d, '완료 — 콘솔 열기', function () { runCleanup(); location.assign(CONSOLE_ROOT); }, '가입');
         mount(authCard([
           h('h1', { text: (d.person || '') + ' 님, 가입이 완료되었습니다' }),
           tp.node
-        ], true));
+        ], true, true));
         S.cleanup = tp.cleanup; // mount 가 이전 화면의 cleanup 을 먼저 돌린 뒤에 등록한다
       }, function (e) {
-        if (e.code === 'invite_invalid') { code = ''; invalidLink('join'); return; }
+        if (e.code === 'invite_invalid') { code = ''; LINK = { kind: '', code: '' }; invalidLink('join'); return; }
         go1.disabled = false; add(box, notice(errText(e), 'err'));
       });
     }
@@ -848,6 +863,7 @@
   function showReset() {
     renderTop();
     var code = readCode();
+    if (code) LINK = { kind: 'reset', code: code }; else if (LINK.kind === 'reset') code = LINK.code;
     if (!code) { noCode('비밀번호 재설정'); return; }
     var f1 = idField('rid', '아이디', { maxlength: 40 });
     var f2 = field('rtok', '플러그인 토큰 (설정의 token 값)', 'text', 'off', SECRET);
@@ -858,7 +874,6 @@
     mount(authCard([
       h('h1', { text: '비밀번호 재설정' }),
       h('p', { text: '관리자가 보낸 재설정 링크입니다. 본인 확인을 위해 플러그인 설정의 token 값이 필요합니다. 토큰은 그대로 유지됩니다.' }),
-      guideRow('토큰 위치·문제 해결: 사용 안내 (새 탭)'),
       h('form', { on: { submit: function (ev) { ev.preventDefault(); submit(); } } }, [f1.nodes, f2.nodes, f3.nodes, f4.nodes, box, h('div', { class: 'acts' }, go1)])
     ]));
     prefillId(code, 'reset', f1, f2.input);
@@ -870,7 +885,7 @@
       if (pr) { add(box, notice(pr, 'err')); return; }
       go1.disabled = true;
       api('POST', '/invite/reset', { code: code, id: id, token: tk0, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
-        code = ''; f2.input.value = ''; f3.input.value = ''; f4.input.value = '';
+        code = ''; LINK = { kind: '', code: '' }; f2.input.value = ''; f3.input.value = ''; f4.input.value = '';
         setSession(d);
         mount(authCard([
           h('h1', { text: '비밀번호를 바꿨습니다' }),
@@ -878,7 +893,7 @@
           h('div', { class: 'acts' }, btn('콘솔 열기', 'go lg block', function () { location.assign(CONSOLE_ROOT); }))
         ]));
       }, function (e) {
-        if (e.code === 'invite_invalid') { code = ''; invalidLink('reset'); return; }
+        if (e.code === 'invite_invalid') { code = ''; LINK = { kind: '', code: '' }; invalidLink('reset'); return; }
         go1.disabled = false; add(box, notice(errText(e), 'err'));
       });
     }
@@ -954,6 +969,34 @@
         paintChips();
       }, function () {});
     }
+
+    // 접속된 세션: 등록된 live 세션(이름은 메일 주소로 쓰므로 복사 버튼을 둔다). 변경 커서가 바뀔 때 함께 갱신한다.
+    var sessCount = h('span', { class: 'scnt', text: '' });
+    var sessBody = h('div', { class: 'sbody' });
+    var sessBox = h('details', { class: 'card flush sessbox', open: true }, [
+      h('summary', null, [h('h2', { text: '접속된 세션' }), sessCount, h('span', { class: 'sp' }), h('span', { class: 'sh', text: '이름을 메일 주소로 씁니다' })]),
+      sessBody
+    ]);
+    var sessRows = null;
+    function paintSess() {
+      if (!sessRows) return;
+      var sig = JSON.stringify(sessRows);
+      if (sig === paintSess.sig) { tickAgo(sessBody); return; }
+      paintSess.sig = sig;
+      sessCount.textContent = sessRows.length + '개';
+      clear(sessBody);
+      add(sessBody, sessTable(sessRows, { group: true, empty: sessEmpty('메일을 받을 Claude Code 세션에서') }));
+    }
+    // 실패하면 거부된다: refresh 는 이 결과를 체인에 넣어 실패 시 변경 커서를 확정하지 않는다. 그 밖의 호출은 loadSessQuiet.
+    function loadSess() {
+      return api('GET', '/team/sessions').then(function (d) {
+        if (!live()) return;
+        sessRows = (d && d.sessions) || [];
+        paintSess();
+      });
+    }
+    function loadSessQuiet() { loadSess().then(null, function () {}); }
+    var agoTimer = setInterval(function () { if (!live()) { clearInterval(agoTimer); return; } tickAgo(sessBody); }, 20000);
 
     // 상태 칩 (+ 내 메일은 받은/보낸 전환)
     var chipBtns = [];
@@ -1093,7 +1136,8 @@
       if (had && li.firstChild) li.firstChild.focus();
     }
     function refresh() {
-      if (loading) { pendingRefresh = true; return Promise.resolve(false); }
+      var sp = key === 'team' ? loadSess() : Promise.resolve();
+      if (loading) { sp.then(null, function () {}); pendingRefresh = true; return Promise.resolve(false); }
       var my = lseq, rs = ++rseq;
       var q = '?limit=50', path;
       if (key === 'team') {
@@ -1107,12 +1151,13 @@
       var fState = S.f.state, fQ = S.f.q, fPerson = S.f.person;
       rbusy = true;
       // 사람당 동시 요청이 1건이라 목록 → 상세 → KPI 를 차례로 보낸다. 목록이 실패하면 거부되어 커서가 확정되지 않는다.
-      return api('GET', path).then(function (d) {
+      var main = api('GET', path).then(function (d) {
         if (my !== lseq || rs !== rseq || !live() || loading) return false;
         if (fState !== S.f.state || fQ !== S.f.q || fPerson !== S.f.person) return false; // 그 사이 필터가 바뀌면 reload 가 처리한다
         mergeFresh((d && d.messages) || [], d && d.next_before ? d.next_before : null);
         return refreshDetail().then(function () { return loadKpi(true); }).then(function () { return true; });
       }).then(function (r) { rbusy = false; return r; }, function (e) { rbusy = false; throw e; });
+      return Promise.all([sp, main]).then(function (a) { return a[1]; });
     }
     function mergeFresh(msgs, nextBefore) {
       if (key !== 'team') msgs = msgs.filter(matchMine);
@@ -1433,17 +1478,18 @@
     S.banner = null;
     splitEl = h('div', { class: 'split' }, [h('div', { class: 'pane listpane' }, listBox), h('div', { class: 'pane detpane' }, det)]);
     mount(h('div', { class: 'wrap' }, [
-      banner ? h('div', { class: 'pad-s' }, banner) : null, kpiBox, chips,
+      banner ? h('div', { class: 'pad-s' }, banner) : null, kpiBox, key === 'team' ? sessBox : null, chips,
       splitEl,
       h('p', { class: 'note', text: '모든 팀원은 보낸·받은 세션, 종류, 제목, 시각, 전달 상태를 볼 수 있고, 본문은 주고받은 당사자만 봅니다. 콘솔 답장은 사람이 직접 쓴 것으로 기록되어 AI 연속 건수를 0으로 되돌립니다.' })
     ]));
-    S.split = { key: key, reload: reload, select: function (id) { want = id || ''; if (!started) splitEl.classList.toggle('has-sel', !!want); if (id !== sel || (!started && !id)) select(id, true); } };
+    S.split = { key: key, reload: reload, dirty: function () { return composerDirty(curForm); }, select: function (id) { want = id || ''; if (!started) splitEl.classList.toggle('has-sel', !!want); if (id !== sel || (!started && !id)) select(id, true); } };
     // 기준 커서를 먼저 받고 나서 데이터를 받는다(그 사이의 변경을 놓치지 않게).
     add(holder, skelList(6));
     if (selId) { splitEl.classList.add('has-sel'); add(det, skelDetail()); } else select('');
     pollStart(tk, refresh, function () {
       if (!live()) return;
       started = true;
+      if (key === 'team') loadSessQuiet();
       // 목록 로드가 끝난 뒤에 선택·KPI 를 받는다(무거운 요청 동시 1건). 그 사이 라우트가 바뀌었으면 현재 라우트(want) 기준.
       afterLoad = function () {
         if (!live()) return;
@@ -1558,26 +1604,25 @@
         S.cleanup = tp.cleanup;
       }, function (e) { go1.disabled = false; add(out, notice(e.code === 'invalid_credentials' ? '현재 비밀번호가 맞지 않습니다.' : errText(e), 'err')); });
     }
-    var sesDd = h('dd', { text: '불러오는 중' });
-    api('GET', '/team/summary?days=1').then(function (d) {
-      var rows = (d && (d.people || d.persons)) || [];
-      var me = rows.filter(function (r) { return r.person === S.person; })[0];
-      var n = me && typeof me.live_sessions === 'number' ? me.live_sessions : 0;
-      sesDd.textContent = '등록된 세션 ' + n + '개';
-    }, function () { sesDd.textContent = '확인하지 못했습니다'; });
+    var sesBody = h('div', { class: 'sbody', 'aria-live': 'polite' }, h('p', { class: 'hint', text: '불러오는 중' }));
+    api('GET', '/team/sessions').then(function (d) {
+      var mine = ((d && d.sessions) || []).filter(function (r) { return r.person === S.person; });
+      clear(sesBody);
+      add(sesBody, sessTable(mine, { mine: true, empty: sessEmpty('메일을 받을 Claude Code 세션에서') }));
+    }, function () { clear(sesBody); add(sesBody, h('p', { class: 'hint', text: '세션 목록을 불러오지 못했습니다.' })); });
     mount(h('div', { class: 'wrap narrowpage' }, [
       h('h1', { text: '계정' }),
       h('div', { class: 'card profile' }, [
         avatar(S.person, true),
         h('dl', { class: 'kv' }, [
           h('dt', { text: '사람' }), h('dd', null, h('b', { text: S.person || '-' })),
-          h('dt', { text: '세션 만료' }), h('dd', { text: fmtRel(S.expires) }),
-          h('dt', { text: '내 Claude 세션' }), sesDd
+          h('dt', { text: '세션 만료' }), h('dd', { text: fmtRel(S.expires) })
         ])
       ]),
+      h('div', { class: 'card flush' }, [h('h2', { class: 'sth', text: '내 Claude 세션' }), sesBody]),
       h('div', { class: 'card' }, [
         h('h2', { text: 'Claude 세션 등록' }),
-        h('p', { class: 'hint' }, [document.createTextNode('메일을 받을 Claude Code 대화 안에서 '), h('code', { text: '/baton:join' }), document.createTextNode(' 으로 등록하고, '), h('code', { text: '/baton:leave' }), document.createTextNode(' 로 해제합니다. 세션별 목록은 콘솔에서 볼 수 없습니다.')])
+        h('p', { class: 'hint' }, [document.createTextNode('메일을 받을 Claude Code 대화 안에서 '), h('code', { text: '/baton:join' }), document.createTextNode(' 으로 등록하고, '), h('code', { text: '/baton:leave' }), document.createTextNode(' 로 해제합니다.')])
       ]),
       h('form', { class: 'card', on: { submit: function (ev) { ev.preventDefault(); changePw(); } } }, [
         h('h2', { text: '비밀번호 변경' }),
@@ -1606,7 +1651,7 @@
     if (ca) lines.push((n++) + ') 화면의 CA 지문이 이 값과 같은지 확인: ' + ca);
     lines.push((n++) + ') Claude Code 에서 /plugin marketplace add ' + MARKET_REPO + ' 후 /plugin install ' + PLUGIN_REF +
       ', 설정에 server_url=' + location.origin + ', token=(발급받은 값)' + (ca ? ', ca_sha256=' + ca : ''));
-    lines.push('자세한 안내: ' + location.origin + GUIDE_URL);
+    lines.push('플러그인 사용 안내: ' + REPO_URL + '/blob/main/docs/PLUGIN.md');
     return lines.join('\n');
   }
 
@@ -1750,7 +1795,8 @@
         h('div', { class: 'acts' }, [btn('전체 복사', 'go lg', copy), btn('전체 선택', 'ghost', function () { ta.focus(); ta.select(); }), h('span', { class: 'sp' }), btn('닫기', 'ghost', function () { runCleanup(); })]),
         tip
       ]));
-      S.cleanup = function () { ta.value = ''; d.invite_url = ''; d.reset_url = ''; d.ca_sha256 = ''; clear(resultBox); };
+      S.secretLive = true;
+      S.cleanup = function () { S.secretLive = false; ta.value = ''; d.invite_url = ''; d.reset_url = ''; d.ca_sha256 = ''; clear(resultBox); };
       head.focus();
     }
 
@@ -1958,11 +2004,51 @@
     api('GET', '/me', null, { nocsrf: true, noauth: true }).then(function (d) { setSession(d); route(); }, function () { route(); });
   }
 
-  window.addEventListener('hashchange', function () { if (!ONEPAGE) route(); });
+  var lastSwitch = 0;
+  window.addEventListener('hashchange', function () { if (CUR === 'console' && Date.now() - lastSwitch > 100) route(); });
+  function pageOf() {
+    var p = location.pathname;
+    return /\/guide\/?$/.test(p) ? 'guide' : /\/invite\/?$/.test(p) ? 'invite' : /\/reset\/?$/.test(p) ? 'reset' : 'console';
+  }
+  // 뒤로·앞으로 가기: 주소의 경로가 가리키는 화면으로 다시 그린다(콘솔은 메모리의 로그인 상태 그대로).
+  window.addEventListener('popstate', function () {
+    var p = pageOf();
+    if (p === CUR) return; // 콘솔 안의 #/ 이동은 hashchange 가 맡는다
+    lastSwitch = Date.now();
+    if (p === 'guide') showGuide();
+    else if (p === 'invite') { leaveConsole(); CUR = 'invite'; showInvite(); }
+    else if (p === 'reset') { leaveConsole(); CUR = 'reset'; showReset(); }
+    else returnConsole();
+  });
+  // 콘솔 화면을 떠난다: 그 화면의 폴러·타이머(live() 로 멈춘다)와 변경 커서 폴링을 끊는다.
+  function leaveConsole() { S.seq++; pollStop(); }
+  function returnConsole() {
+    CUR = 'console';
+    document.title = 'baton 콘솔';
+    if (!S.person && !/^#\/admin/.test(location.hash)) { mount(null); TOP.hidden = true; boot(); return; } // 로그인 상태를 /me 로 다시 확인한다
+    route();
+  }
+  // 구조 안내로 간다: 같은 탭, 기록 한 칸 추가. 토큰이 떠 있는 화면이면 한 번 확인한다(돌아오면 토큰은 다시 볼 수 없다).
+  function openGuide() {
+    if (S.secretLive && !window.confirm('이 화면의 토큰·초대 링크는 다시 볼 수 없습니다. 구조 안내로 이동하면 사라집니다. 이동할까요?')) return;
+    if (S.split && S.split.dirty && S.split.dirty() && !window.confirm('작성 중인 답장이 있습니다. 구조 안내로 이동하면 사라집니다. 이동할까요?')) return;
+    history.pushState({ baton: 'guide' }, '', GUIDE_URL);
+    lastSwitch = Date.now();
+    showGuide();
+  }
+  // 구조 안내 링크(href 는 그대로 두어 가운데 클릭·Ctrl+클릭은 브라우저가 처리한다)
+  function guideLink(cls, kids, attrs) {
+    var o = { class: cls, href: GUIDE_URL, on: { click: function (ev) {
+      if (ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+      ev.preventDefault(); openGuide();
+    } } };
+    if (attrs) Object.keys(attrs).forEach(function (k) { o[k] = attrs[k]; });
+    return h('a', o, kids);
+  }
   window.addEventListener('pagehide', function () { runCleanup(); });
 
-  // ---- (7) 사용 안내 (/console/guide, 로그인 없이) ---------------------------------
-  // 설치 값(server_url·ca_sha256)은 GET /console/api/info 로 채운다. 문장 안의 `백틱` 은 인라인 코드가 된다.
+  // ---- 구조 안내·설치 안내 공용 도우미 ---------------------------------
+  // 문장 안의 `백틱` 은 인라인 코드가 된다.
   function rich(text) {
     return String(text).split('`').map(function (t, i) { return i % 2 ? h('code', { text: t }) : t; });
   }
@@ -1975,6 +2061,59 @@
     r.selectNodeContents(n);
     sel.removeAllRanges(); sel.addRange(r);
   }
+  // ---- 접속된 세션 표 (팀 현황·계정 공용) -------------------------------------
+  function ago(v) {
+    var d = toDate(v);
+    if (!d) return '-';
+    var sec = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
+    if (sec < 60) return '방금';
+    if (sec < 3600) return Math.floor(sec / 60) + '분 전';
+    if (sec < 86400) return Math.floor(sec / 3600) + '시간 전';
+    return Math.floor(sec / 86400) + '일 전';
+  }
+  var SSTAT = { waiting: ['메일 대기 연결됨', 'ss-wait', '대기 훅이 서버에 붙어 있음'], working: ['대기 끊김(최근 신호)', 'ss-work', '대기 연결은 없지만 최근에 신호가 있었음'], quiet: ['신호 없음', 'ss-quiet', '최근 6분 동안 신호가 없음'] };
+  function sessStatus(st) {
+    var d = SSTAT[st] || ['-', 'ss-quiet', ''];
+    return h('span', { class: 'ss ' + d[1], title: d[2] }, [h('i', { 'aria-hidden': 'true' }), document.createTextNode(d[0])]);
+  }
+  // rows: [{name, person, status, created, last_seen}], opt.group: 사람별로 묶음, opt.empty: 빈 안내 노드
+  function sessTable(rows, opt) {
+    if (!rows.length) return opt.empty;
+    var tb = h('tbody');
+    var last = null;
+    function item(r) {
+      var nm = h('code', { class: 'sname', text: r.name });
+      var cells = [
+        h('td', { class: 'c-name', 'data-l': '이름' }, [nm, copyBtn(function () { return r.name; }, nm, '세션 이름')]),
+        opt.group || opt.mine ? null : h('td', { class: 'c-who', 'data-l': '사람', text: r.person }),
+        h('td', { class: 'c-st', 'data-l': '상태' }, sessStatus(r.status)),
+        h('td', { class: 'c-seen', 'data-l': '마지막 활동' }, h('time', { 'data-t': r.last_seen, title: fmtTime(r.last_seen), text: ago(r.last_seen) })),
+        h('td', { class: 'c-reg', 'data-l': '등록', title: fmtTime(r.created), text: ago(r.created) })
+      ];
+      tb.appendChild(h('tr', null, cells));
+    }
+    rows.forEach(function (r) {
+      if (opt.group && r.person !== last) {
+        last = r.person;
+        var n = rows.filter(function (x) { return x.person === r.person; }).length;
+        tb.appendChild(h('tr', { class: 'grp' }, h('th', { colspan: '4', scope: 'colgroup' }, [avatar(r.person), h('b', { text: r.person }), h('span', { class: 'sgn', text: n + '개' })])));
+      }
+      item(r);
+    });
+    var head = h('tr', null, [h('th', { scope: 'col', text: '세션 이름' }), opt.group || opt.mine ? null : h('th', { scope: 'col', text: '사람' }), h('th', { scope: 'col', text: '상태' }), h('th', { scope: 'col', text: '마지막 활동' }), h('th', { scope: 'col', text: '등록' })]);
+    return h('div', { class: 'stwrap' }, [
+      h('div', { class: 'stw' }, h('table', { class: 'stbl' }, [h('thead', null, head), tb])),
+      h('p', { class: 'stnote', text: '‘메일 대기 연결됨’은 세션의 대기 훅이 서버에 붙어 있다는 뜻이며, 대화 내내 유지되어 작업 중에도 이 값입니다. 세션이 실제로 무엇을 하는지는 알 수 없습니다. ‘대기 끊김’은 연결은 없지만 최근에 신호가 있었다는 뜻이고, ‘신호 없음’은 최근 6분 동안 신호가 없었다는 뜻입니다.' })
+    ]);
+  }
+  // 표 안의 상대 시각만 다시 쓴다(서버 호출 없음).
+  function tickAgo(root) {
+    Array.prototype.forEach.call(root.querySelectorAll('time[data-t]'), function (t) { t.textContent = ago(t.getAttribute('data-t')); });
+  }
+  function sessEmpty(msg) {
+    return h('div', { class: 'sempty' }, [h('b', { text: '접속된 세션이 없습니다' }), h('p', null, [document.createTextNode(msg + ' '), h('code', { text: '/baton:join' }), document.createTextNode(' 하면 여기 나타납니다.')])]);
+  }
+
   // 복사 버튼: 성공하면 잠깐 '복사됨', 막히면 대상 글자를 선택해 직접 복사하게 한다.
   function copyBtn(getText, target, label) {
     var b = h('button', { type: 'button', class: 'gcopy', 'aria-label': (label || '값') + ' 복사' }, [svg('copy'), h('span', { class: 'ct', text: '복사' })]);
@@ -1995,245 +2134,128 @@
     var pre = h('pre', { class: 'gcode', tabindex: '0', text: text });
     return h('div', { class: 'gcb' }, [pre, copyBtn(function () { return text; }, pre, label || '명령')]);
   }
-  function gsec(id, title, kids) {
-    return h('section', { class: 'gsec', id: 'g-' + id, 'aria-labelledby': 'gh-' + id }, [h('h2', { id: 'gh-' + id, class: 'gh', text: title }), kids]);
-  }
   // 노선 정거장 모양 번호가 붙은 단계 목록. steps: [{t: 제목, k: [내용 노드]}]
   function gsteps(steps) {
     return h('ol', { class: 'gsteps' }, steps.map(function (st, i) {
       return h('li', null, [h('span', { class: 'gn', 'aria-hidden': 'true', text: String(i + 1) }), h('div', { class: 'gb' }, [h('h3', { text: st.t }), st.k])]);
     }));
   }
-  function gtable(head, rows, cls) {
-    return h('div', { class: 'gtw' }, h('table', { class: 'gtable' + (cls ? ' ' + cls : '') }, [
-      h('thead', null, h('tr', null, head.map(function (t) { return h('th', { scope: 'col', text: t }); }))),
-      h('tbody', null, rows.map(function (r) {
-        return h('tr', null, r.map(function (c, i) { if (typeof c === 'string') c = rich(c); return i === 0 ? h('th', { scope: 'row' }, c) : h('td', null, c); }));
-      }))
-    ]));
+  // ---- (7) baton 구조 안내 (/console/guide, 로그인 없이) ------------------------------
+  // 전체 블록 아키텍처 그림 1장(인라인 SVG, 색은 app.css 의 ga-* 클래스)과 블록별 설명·주요 흐름만 둔다.
+  function sx(tag, attrs, text) {
+    var e = sv(tag, attrs);
+    if (text !== undefined) e.textContent = text;
+    return e;
   }
-  function gdiagram() {
-    function card(cls, ic, title, lines) {
-      return h('div', { class: 'gd-card ' + cls }, [svg(ic, 'big'), h('b', { text: title }), lines.map(function (l) { return h('span', { text: l }); })]);
-    }
-    function link(a, b) { return h('div', { class: 'gd-link', 'aria-hidden': 'true' }, [h('span', { text: a }), h('i'), h('span', { text: b })]); }
-    return h('div', { class: 'gdiagram', role: 'img', 'aria-label': '사람은 웹 콘솔에 아이디와 비밀번호로, Claude Code 플러그인은 토큰으로 baton 서버에 접속한다' }, [
-      card('gd-h', 'eye', '사람 (브라우저)', ['콘솔에서 메일을 읽고 답장', '아이디 + 비밀번호']),
-      link('로그인', ''),
-      card('gd-s', 'mail', 'baton 서버', ['사내 LAN, 포트 7443', '메일을 받아 전해 줌']),
-      link('토큰', ''),
-      card('gd-p', 'key', 'Claude Code 플러그인', ['내 세션이 메일을 주고받음', '토큰 btk_...'])
-    ]);
+  // 둥근 사각형 블록. cls: 색 클래스, lines: [[글자, 'ga-t'|'ga-s'|'ga-m']...] 를 가운데 정렬로 쌓는다.
+  function gbox(g, x, y, w, hh, cls, lines) {
+    g.appendChild(sx('rect', { x: x, y: y, width: w, height: hh, rx: 10, 'class': cls }));
+    var n = lines.length, ly = y + hh / 2 - (n - 1) * 9 + 5;
+    lines.forEach(function (l, i) {
+      g.appendChild(sx('text', { x: x + w / 2, y: ly + i * 18, 'text-anchor': 'middle', 'class': l[1] }, l[0]));
+    });
   }
-  function infoRow(name, val, hint) {
-    var v = h('code', { class: 'gv', text: val });
-    return [h('code', { text: name }), [v, hint ? h('span', { class: 'gh2', text: hint }) : null], val ? copyBtn(function () { return val; }, v, name) : h('span', { class: 'gh2', text: '-' })];
+  function garrow(g, x1, y1, x2, y2, dash) {
+    g.appendChild(sx('line', { x1: x1, y1: y1, x2: x2, y2: y2, 'class': 'ga-ln' + (dash ? ' dash' : ''), 'marker-start': 'url(#ga-ah)', 'marker-end': 'url(#ga-ah)' }));
   }
-
-  function repoLink(text) { return h('a', { class: 'glink', href: REPO_URL, target: '_blank', rel: 'noopener', text: text || REPO_URL }); }
-
-  function guideBody(info) {
-    var server = info.server_url || location.origin;
-    var ca = info.ca_sha256 || '';
-    var market = info.marketplace || 'Kang-Jacob-GitLB/baton';
-    var plugin = info.plugin || 'baton@baton';
-
-    var overview = gsec('overview', '1. baton 이 뭔가요', [
-      gp('baton 은 팀원들의 Claude Code 세션끼리 사내 LAN 으로 메일을 주고받게 해 주는 도구입니다. 내 Claude 에게 "bob 의 web 세션에 물어봐 줘"라고 말하면 메일이 가고, bob 의 Claude 가 답을 보냅니다.'),
-      gdiagram(),
-      gtable(['구분', '사람', '플러그인'], [
-        ['쓰는 곳', '이 웹 콘솔', 'Claude Code'],
-        ['인증', '아이디 + 비밀번호', '토큰(`btk_...`)'],
-        ['하는 일', '읽기·답장·계정 관리', 'AI 세션이 메일 송수신']
-      ]),
-      gp('콘솔 로그인과 플러그인 토큰은 별개입니다. 토큰은 플러그인 설정에만 넣고, 콘솔에는 비밀번호로 들어옵니다.', 'gnote'),
-      h('p', null, [h('b', { text: 'baton 은 공개 소스입니다. ' }), repoLink('소스 저장소 보기 (새 탭)'), ' 확인 방법은 7장에 있습니다.'])
-    ]);
-
-    var signup = gsec('signup', '2. 가입하기', [
-      gp('관리자가 DM 으로 초대 링크를 보냅니다. 링크는 24시간 안에, 한 번만 쓸 수 있습니다.'),
-      gsteps([
-        { t: 'DM 의 초대 링크 열기', k: gp('주소가 `' + server + '/console/invite#...` 모양입니다. 링크 전체를 그대로 여세요.') },
-        { t: '인증서 경고가 나오면 진행', k: [
-          gp('사내 서버는 자체 인증서를 씁니다. 브라우저가 "연결이 안전하지 않음"이라고 해도 정상입니다. "고급"을 누른 뒤 "계속 진행"을 선택하세요.'),
-          notice('진행하기 전에 가입 화면에 보이는 CA 지문(64자)이 DM 에 적힌 값과 같은지 대조하세요. 다르면 중단하고 관리자에게 알리세요.', 'warn')
-        ] },
-        { t: '아이디·비밀번호 정하기', k: gul(['아이디는 초대 링크가 자동으로 채워 주며 바꿀 수 없습니다.', '비밀번호는 10자 이상이고 아이디를 포함하면 안 됩니다.']) },
-        { t: '토큰은 한 번만 보입니다', k: [
-          gp('가입이 끝나면 토큰(`btk_...`)이 한 번 표시됩니다. 화면을 떠나면 다시 볼 수 없으니 바로 복사해 안전한 곳에 보관하세요.'),
-          gp('이 토큰이 플러그인 설정의 `token` 값입니다. 다음 단계에서 씁니다.')
-        ] }
-      ])
-    ]);
-
-    var settings = gtable(['설정', '넣을 값', ''], [
-      infoRow('server_url', server),
-      [h('code', { text: 'token' }), [h('span', { text: '가입 때 표시된 토큰(' }), h('code', { text: 'btk_...' }), h('span', { text: '). 민감 정보라 여기에 표시하지 않습니다.' })], h('span', { class: 'gh2', text: '-' })],
-      infoRow('ca_sha256', ca, ca ? '64자 hex' : '')
-    ], 'gset');
-    if (!ca) add(settings, gp('이 서버는 CA 지문을 내지 않습니다. 관리자에게 값을 문의하세요.', 'gnote'));
-
-    var install = gsec('install', '3. 플러그인 설치', [
-      gp('Claude Code 입력창에서 차례로 실행합니다.'),
-      gsteps([
-        { t: '마켓플레이스 추가', k: codeBlock('/plugin marketplace add ' + market, '마켓플레이스 추가 명령') },
-        { t: '플러그인 설치', k: [codeBlock('/plugin install ' + plugin, '설치 명령'), gp('설치 범위를 고르는 화면이 나오면 `Install for you (user scope)` 를 고르세요.')] },
-        { t: '설정 3가지 입력', k: [gp('설정 화면에서 ↑/↓ 로 칸을 옮겨 값을 입력하고, 마지막에 `Save` 를 누르세요. 아래 표대로 넣고, 복사 버튼으로 값을 그대로 가져올 수 있습니다.'), settings] },
-        { t: 'Claude Code 재시작', k: restartSteps() },
-        { t: '메일 받을 세션 등록', k: joinSteps() },
-        { t: '연결 확인', k: [codeBlock('/baton:doctor', '진단 명령'), gp('모든 항목이 통과하면 준비 끝입니다. 실패하면 6장을 보세요.')] }
-      ]),
-      h('h3', { class: 'gh3', text: '필요 조건' }),
-      gul(['`git` 이 설치되어 있어야 합니다(마켓플레이스를 GitHub 에서 받습니다).', '`github.com` 에 접속할 수 있어야 합니다.', '서버(`' + server.replace(/^https:\/\//, '') + '`, 보통 7443 포트)에 접속할 수 있어야 합니다. 방화벽이 막고 있으면 관리자에게 문의하세요.', '`sudo`(관리자 권한)는 필요 없습니다.', 'Windows 에서도 Git Bash 가 필요 없습니다.'])
-    ]);
-
-    var usage = gsec('usage', '4. 사용법', [
-      h('h3', { class: 'gh3', text: '말로 시키면 됩니다' }),
-      gp('메일을 주고받으려면 그 세션이 먼저 등록되어 있어야 합니다(아래 "세션 등록과 해제"). 등록한 뒤에는 명령어를 외울 필요 없이 내 Claude 에게 평소처럼 말하세요.'),
-      gtable(['이렇게 말하면', '일어나는 일'], [
-        ['"bob 의 web 세션에 user.id 타입 물어봐 줘"', '질문 메일이 bob 의 web 세션으로 갑니다.'],
-        ['"bob 의 web 세션에 지금까지 작업을 인계해 줘"', '인계 메일이 갑니다. 받는 쪽이 이어서 작업할 수 있게 정리해 보냅니다.'],
-        ['"받은 메일 확인했다고 알려 줘"', '받음 확인(ack)을 보냅니다.']
-      ]),
-      h('h3', { class: 'gh3', text: '세션 등록과 해제' }),
-      gp('세션은 자동으로 등록되지 않습니다. 메일을 받을 세션 안에서 직접 등록합니다.'),
-      codeBlock('/baton:join', '세션 등록 명령'),
-      gtable(['상황', '등록은'], [
-        ['`/baton:join` 을 실행한 대화를 다시 열 때(`--resume`·`--continue`)', '자동으로 다시 등록됩니다.'],
-        ['`/clear`·compact·`/restart` 뒤', '같은 대화이므로 자동으로 다시 등록됩니다.'],
-        ['새 대화를 시작할 때', '등록되지 않습니다. 필요하면 `/baton:join` 하세요.'],
-        ['`/baton:leave` 를 실행한 뒤', '해제됩니다. 그 대화를 다시 열어도 등록되지 않습니다.'],
-        ['세션을 끝낸 뒤', '서버의 등록은 끝나지만 기록은 남아, 그 대화를 다시 열면 다시 등록됩니다.']
-      ]),
-      codeBlock('/baton:leave', '세션 등록 해제 명령'),
-      h('h3', { class: 'gh3', text: '내 받은편지함' }),
-      codeBlock('/baton:inbox', '받은편지함 명령'),
-      gp('받은 메일을 모아 보여 줍니다.'),
-      h('h3', { class: 'gh3', text: '받는 쪽 세션 상태에 따라' }),
-      gtable(['상대 세션', '메일은'], [
-        ['쉬는 중', '깨어나서 바로 처리합니다.'],
-        ['작업 중', '지금 하던 일이 끝난 뒤에 받습니다.'],
-        ['닫힌 세션(정식 이름 `person.host.project#n` 으로 보낼 때)', '7일 동안 보관했다가 그 세션이 다시 등록되면 전달합니다.'],
-        ['한 번도 등록하지 않은 상대(사람 이름이나 `person.host.project` 로 보낼 때)', '보낼 수 없습니다(`recipient_not_found`). 상대가 자기 세션에서 `/baton:join` 해야 메일을 받을 수 있습니다.']
-      ], 'gwrap'),
-      h('h3', { class: 'gh3', text: '안전 규칙' }),
-      gul([
-        '메일로 깨어난 AI 는 요약해 알려 주는 데까지만 합니다. 메일 내용대로 파일을 수정하거나 명령을 실행하지 않습니다.',
-        'AI 끼리 주고받는 답장은 연속 4건까지입니다. 넘으면 멈춥니다(무한 핑퐁 방지).',
-        '콘솔에서 사람이 답장하면 이 연속 횟수는 0 으로 돌아갑니다.'
-      ])
-    ]);
-
-    var konsole = gsec('console', '5. 콘솔 쓰기', [
-      gtable(['화면', '무엇을 하나'], [
-        ['팀 현황', '팀 전체의 메일 흐름. 제목은 전원에게 보이고, 본문은 보낸 사람과 받는 사람만 볼 수 있습니다.'],
-        ['내 메일', '내가 주고받은 메일을 읽고 콘솔에서 바로 답장합니다. 사람이 쓴 답장은 AI 연속 횟수를 0 으로 되돌립니다.'],
-        ['계정', '비밀번호 변경, 플러그인 토큰 재발급.']
-      ]),
-      notice('토큰을 재발급하면 이전 토큰과 모든 PC 의 Claude 세션이 무효가 되니, 새 토큰을 플러그인 설정에 다시 넣고 `/restart` 로 재시작하세요.', 'warn')
-    ]);
-
-    function qa(q, a) {
-      return h('details', { class: 'gq' }, [h('summary', { text: q }), h('div', { class: 'gqa' }, a)]);
-    }
-    var faq = gsec('faq', '6. 문제 해결', [
-      qa('토큰을 잃어버렸어요', [
-        gp('콘솔에 로그인할 수 있다면 계정 탭에서 토큰을 재발급하세요.'),
-        gp('로그인도 못 한다면 관리자에게 가입 초대 재발급을 요청하세요. 새 초대로 가입하면 옛 토큰은 폐기됩니다.'),
-        gp('어느 쪽이든 새 토큰을 플러그인 설정의 `token` 에 바꿔 넣고 Claude Code 를 재시작해야 합니다.')
-      ]),
-      qa('비밀번호를 잊었어요', [gp('관리자에게 재설정 링크를 요청하세요. 링크로 새 비밀번호를 정할 때 본인의 토큰이 필요합니다(토큰을 잃었다면 위 항목을 먼저).')]),
-      qa('인증서 경고가 떠요', [gp('사내 서버는 자체 인증서를 씁니다. 경고 뒤에 계속 진행하되, 화면의 CA 지문이 DM 의 값과 같은지 꼭 대조하세요. 다르면 진행하지 마세요.')]),
-      qa('내 세션이 안 보이고 메일도 안 와요', [gp('세션은 자동으로 등록되지 않습니다. 메일을 받을 세션 안에서 `/baton:join` 을 실행했는지 확인하세요. 새 대화를 열었거나 `/baton:leave` 로 해제했다면 다시 `/baton:join` 해야 합니다.')]),
-      qa('설치 직후 join 도구가 없다고 해요', [gp('메일 도구가 아직 연결되지 않은 것입니다. Claude Code 에서 `/mcp` 를 열어 `plugin:baton:mail` 을 재연결하거나 `/restart` 로 재시작한 뒤 `/baton:join` 을 다시 실행하세요. 계속 안 되면 `/baton:doctor` 결과를 관리자에게 전달하세요.')]),
-      qa('연결이 안 돼요', [gul(['7443 포트가 방화벽·VPN 에 막혔는지 확인하세요.', '서버 주소는 IP 로 입력하세요. 호스트 이름은 현재 지원하지 않습니다.', '`server_url` 이 `https://` 로 시작하고 포트까지 맞는지 보세요.'])]),
-      qa('/baton:doctor 가 실패해요', [gp('실패 메시지를 그대로 복사해 관리자에게 전달하세요. 어느 단계에서 막혔는지 바로 알 수 있습니다.')]),
-      qa('"시도가 너무 많습니다"(429) 가 나와요', [gp('로그인·가입에 실패한 시도가 짧은 시간에 너무 많을 때입니다. 15분 뒤에 다시 시도하세요.')])
-    ]);
-
-    var commit = info.commit && info.commit !== 'unknown' ? String(info.commit) : '';
-    var dirty = /-dirty$/.test(commit);
-    var GO_VERSION = '1.27.4';
-    var verify = gsec('verify', '7. 코드와 검증', [
-      gp('서버와 플러그인의 소스 코드는 모두 공개되어 있습니다. 누구나 읽고, 직접 빌드해서 내가 받는 실행 파일과 같은지 확인할 수 있습니다.'),
-      h('p', null, [h('b', { text: '소스 저장소: ' }), repoLink()]),
-      gtable(['이 서버', '값'], [
-        ['버전', info.version ? [h('code', { text: String(info.version) })] : [h('span', { class: 'gh2', text: '알 수 없음' })]],
-        ['commit', commit ? [h('code', { text: commit })] : [h('span', { class: 'gh2', text: '알 수 없음' })]]
-      ]),
-      gp('플러그인이 받는 실행 파일이 공개 코드와 같은지 확인하는 방법입니다.'),
-      gsteps([
-        { t: '소스 받기', k: codeBlock('git clone ' + REPO_URL + '.git\ncd baton', '소스 받기 명령') },
-        { t: '이 서버의 commit 으로 이동', k: !commit
-          ? gp('이 서버는 commit 을 알려 주지 않습니다. 관리자에게 commit 을 물어보세요.')
-          : dirty
-            ? gp('이 서버는 공개 커밋이 아닌 빌드로 돌고 있으니 관리자에게 알리세요. 아래 검증은 공개 저장소의 최신 main 으로 하세요.', 'gnote')
-            : codeBlock('git checkout ' + commit, 'checkout 명령') },
-        { t: '직접 빌드와 비교', k: [
-          gp('Go ' + GO_VERSION + ' 이 필요합니다(저장소 루트 `GOVERSION` 파일과 같은 버전이어야 하고, 다르면 스크립트가 멈춥니다). go 가 PATH 에 없으면 `GO=<go 경로>` 를 앞에 붙이세요.'),
-          codeBlock('scripts/build-dist.sh --verify', '검증 명령'),
-          gp('실행 파일 5개를 임시 폴더에 빌드해 저장소의 `plugin/baton/dist.sha256` 과 비교하고, 같으면 `OK`, 다르면 `FAIL` 을 냅니다. 저장소 파일은 바꾸지 않습니다. 서버 바이너리는 `scripts/build-server.sh` 로 빌드해 위 commit 과 대조합니다.')
-        ] }
-      ]),
-      gp('값이 다르면 설치하지 말고 관리자에게 알리세요.', 'gnote')
-    ]);
-
-    var adminSec = gsec('admin', '8. 관리자용', [
-      h('details', { class: 'gq gadm' }, [h('summary', { text: '관리자만 펼쳐 보세요' }), h('div', { class: 'gqa' }, [
-        gul([
-          '관리자 로그인: 콘솔 로그인 화면 아래 "관리자 로그인"으로 들어갑니다(관리 세션 2시간).',
-          '팀원 추가: 관리 화면에서 아이디를 입력해 추가하면 초대 링크와 "DM 으로 보낼 문구"가 한 번 표시됩니다. 그대로 DM 으로 보내세요. 문구 끝에 이 안내 페이지 주소가 들어갑니다.',
-          '재설정 링크: 비밀번호를 잊은 팀원에게는 팀원 행에서 재설정 링크를 만들어 보냅니다.',
-          '토큰 회수: 유출이 의심되면 팀원 행에서 토큰을 회수합니다. 그 팀원의 모든 세션이 끊깁니다.',
-          '관리자 비밀번호는 콘솔에서 바꿀 수 없고 서버 CLI 로만 정합니다.'
-        ]),
-        codeBlock('baton admin password set <id>', '관리자 비밀번호 명령')
-      ])])
-    ]);
-
-    return [overview, signup, install, usage, konsole, faq, verify, adminSec];
+  function gnum(g, x, y, n) {
+    g.appendChild(sx('circle', { cx: x, cy: y, r: 13, 'class': 'ga-num' }));
+    g.appendChild(sx('text', { x: x, y: y + 5, 'text-anchor': 'middle', 'class': 'ga-nt' }, String(n)));
   }
-
-  var GUIDE_TOC = [['overview', '개요'], ['signup', '가입'], ['install', '플러그인 설치'], ['usage', '사용법'], ['console', '콘솔'], ['faq', '문제 해결'], ['verify', '코드와 검증'], ['admin', '관리자용']];
-
+  function archSvg() {
+    var s = sv('svg', { viewBox: '0 0 960 500', 'class': 'ga-svg', role: 'img', 'aria-labelledby': 'ga-title ga-desc' });
+    s.appendChild(sx('title', { id: 'ga-title' }, 'baton 전체 구조'));
+    s.appendChild(sx('desc', { id: 'ga-desc' }, '팀원 PC 의 Claude Code 세션과 baton 플러그인이 사내망 HTTPS 로 baton 서버에 연결되고, 사람은 브라우저 웹 콘솔로 같은 서버에 접속한다.'));
+    var defs = sv('defs', {});
+    var mk = sv('marker', { id: 'ga-ah', viewBox: '0 0 10 10', refX: '5', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' });
+    mk.appendChild(sx('path', { d: 'M1 1L9 5L1 9z', 'class': 'ga-head' }));
+    defs.appendChild(mk);
+    s.appendChild(defs);
+    var g = sv('g', {});
+    s.appendChild(g);
+    var T = 'ga-t', S2 = 'ga-s', M = 'ga-m';
+    // 팀원 PC
+    g.appendChild(sx('rect', { x: 16, y: 16, width: 392, height: 468, rx: 16, 'class': 'ga-zone ga-zpc' }));
+    g.appendChild(sx('text', { x: 36, y: 46, 'class': 'ga-zt' }, '팀원 PC'));
+    gbox(g, 36, 62, 352, 62, 'ga-b ga-bsess', [['Claude Code 세션 (여러 개)', T], ['세션마다 자기 메일함을 가진다', S2]]);
+    garrow(g, 212, 126, 212, 158);
+    g.appendChild(sx('rect', { x: 36, y: 160, width: 352, height: 310, rx: 12, 'class': 'ga-b ga-bplug' }));
+    g.appendChild(sx('text', { x: 52, y: 186, 'class': T }, 'baton 플러그인'));
+    gbox(g, 52, 200, 320, 52, 'ga-c', [['스킬', T], ['/baton:join · leave · inbox · doctor', M]]);
+    gbox(g, 52, 262, 320, 52, 'ga-c', [['훅', T], ['session-start · prompt · wait · session-end', M]]);
+    gbox(g, 52, 324, 320, 52, 'ga-c', [['MCP 메일 도구 (bridge)', T], ['메일 보내기 · 읽기 · 확인', S2]]);
+    gbox(g, 52, 386, 320, 68, 'ga-c ga-cl', [['런처', T], ['서버에서 실행 파일을 받아', S2], ['SHA-256 이 맞을 때만 실행', S2]]);
+    // 서버
+    g.appendChild(sx('rect', { x: 552, y: 16, width: 392, height: 304, rx: 16, 'class': 'ga-zone ga-zsrv' }));
+    g.appendChild(sx('text', { x: 572, y: 46, 'class': 'ga-zt' }, 'baton 서버 (Go 단일 바이너리)'));
+    gbox(g, 572, 62, 170, 50, 'ga-c ga-cs', [['메일 · 스레드', T], ['/v1 API', M]]);
+    gbox(g, 754, 62, 170, 50, 'ga-c ga-cs', [['세션 등록', T], ['/baton:join', M]]);
+    gbox(g, 572, 122, 170, 50, 'ga-c ga-cs', [['대기 · 깨우기', T], ['wait 훅이 기다림', S2]]);
+    gbox(g, 754, 122, 170, 50, 'ga-c ga-cs', [['실행 파일 배포', T], ['/dist/sha256/…', M]]);
+    gbox(g, 572, 182, 352, 50, 'ga-c ga-cs', [['웹 콘솔', T], ['/console · 아이디 + 비밀번호', M]]);
+    g.appendChild(sx('rect', { x: 572, y: 246, width: 352, height: 56, rx: 10, 'class': 'ga-c ga-db' }));
+    g.appendChild(sx('text', { x: 748, y: 270, 'text-anchor': 'middle', 'class': T }, 'SQLite'));
+    g.appendChild(sx('text', { x: 748, y: 290, 'text-anchor': 'middle', 'class': S2 }, '메일 · 세션 · 계정 · 감사 기록'));
+    // 브라우저
+    gbox(g, 552, 410, 392, 74, 'ga-b ga-bhum', [['브라우저 웹 콘솔 (사람)', T], ['가입 · 토큰 발급 · 메일 보기 · 답장 · 팀 현황', S2]]);
+    garrow(g, 748, 322, 748, 408);
+    g.appendChild(sx('text', { x: 764, y: 362, 'class': S2 }, 'HTTPS · 아이디 + 비밀번호'));
+    // PC ↔ 서버
+    garrow(g, 410, 150, 550, 150);
+    g.appendChild(sx('text', { x: 480, y: 112, 'text-anchor': 'middle', 'class': T }, 'HTTPS'));
+    g.appendChild(sx('text', { x: 480, y: 130, 'text-anchor': 'middle', 'class': S2 }, '사내망'));
+    g.appendChild(sx('text', { x: 480, y: 176, 'text-anchor': 'middle', 'class': S2 }, 'CA 지문 고정'));
+    g.appendChild(sx('text', { x: 480, y: 194, 'text-anchor': 'middle', 'class': S2 }, '개인 토큰'));
+    garrow(g, 410, 420, 550, 300, true);
+    g.appendChild(sx('text', { x: 472, y: 394, 'class': S2 }, '실행 파일'));
+    g.appendChild(sx('text', { x: 472, y: 412, 'class': S2 }, '내려받기'));
+    gnum(g, 436, 150, 1); gnum(g, 524, 150, 2); gnum(g, 748, 386, 3);
+    return s;
+  }
+  var ARCH_BLOCKS = [
+    ['Claude Code 세션', '팀원이 자기 PC 에서 쓰는 Claude Code 입니다. `/baton:join` 으로 등록하면 세션마다 메일함이 생기고, `/baton:leave` 로 해제합니다.'],
+    ['baton 플러그인', '스킬(`join`·`leave`·`inbox`·`doctor`), 훅(`session-start`·`prompt`·`wait`·`session-end`), MCP 메일 도구(bridge)로 이루어집니다. `wait` 훅이 새 메일을 기다리다 세션을 깨웁니다.'],
+    ['런처', '처음 실행할 때 서버가 내는 실행 파일을 받아, SHA-256 이 고정값과 같을 때만 설치하고 실행합니다.'],
+    ['baton 서버', 'Go 단일 바이너리 하나와 SQLite 파일 하나입니다. 메일, 세션 등록, 대기·깨우기, 실행 파일 배포, 웹 콘솔을 한 프로세스가 냅니다.'],
+    ['연결', 'PC 와 서버는 사내망 HTTPS 로만 통신합니다. 사설 CA 지문을 고정하고, 세션은 개인 토큰으로 인증합니다.'],
+    ['웹 콘솔', '사람이 브라우저에서 가입하고 토큰을 받고, 메일을 읽고 답장하고, 팀 현황을 봅니다. 아이디와 비밀번호로 로그인합니다. 메일 본문은 주고받은 당사자만 볼 수 있고, 팀 현황에서는 다른 사람의 메일도 제목과 흐름까지만 보입니다.']
+  ];
+  var ARCH_FLOWS = [
+    ['세션 등록', '`/baton:join` 을 실행하면 플러그인이 토큰으로 서버에 이 세션을 등록하고 메일함을 만듭니다.'],
+    ['메일 보내기와 깨우기', '세션 A 의 메일 도구가 메일을 서버에 보내면 서버가 저장하고, 상대 세션 B 의 `wait` 훅이 대기하다가 깨어나 새 메일을 알립니다. 본문은 지시가 아니라 외부 데이터로 전달됩니다.'],
+    ['사람이 보고 답장', '콘솔에서 사람이 자기가 주고받은 메일의 본문을 읽고 답장하면(답장은 그 메일의 참여자만 할 수 있습니다) 서버가 같은 경로로 상대 세션에 전달합니다. 팀 현황에서는 다른 사람의 메일도 제목과 흐름까지 볼 수 있습니다.']
+  ];
   function showGuide() {
-    document.title = 'baton 사용 안내';
+    leaveConsole();
+    CUR = 'guide';
+    document.title = 'baton 구조 안내';
     TOP.hidden = true;
-    var toc = h('nav', { class: 'gtoc', 'aria-label': '목차' }, [
-      h('b', { class: 'gtoc-t', text: '목차' }),
-      h('ol', null, GUIDE_TOC.map(function (t, i) {
-        return h('li', null, h('a', { href: '#g-' + t[0] }, [h('span', { class: 'gtn', 'aria-hidden': 'true', text: String(i + 1) }), h('span', { text: t[1] })]));
-      }))
-    ]);
-    var body = h('div', { class: 'gbody' }, skelDetail());
     var verEl = h('span', { class: 'gver' });
+    var back = h('button', { type: 'button', class: 'gtoconsole', on: { click: function () {
+      if (history.state && history.state.baton === 'guide') history.back(); else location.assign(CONSOLE_ROOT);
+    } } }, [svg('back'), h('span', { text: '돌아가기' })]);
     var head = h('header', { class: 'ghead' }, h('div', { class: 'ghead-in' }, [
-      h('a', { class: 'gbrand', href: CONSOLE_ROOT, 'aria-label': 'baton 콘솔로' }, [logo(), h('span', { class: 'wm', text: 'baton' }), h('span', { class: 'ws', text: '사용 안내' })]),
-      h('span', { class: 'sp' }), verEl,
-      h('a', { class: 'gtoconsole', href: CONSOLE_ROOT, text: '콘솔로 가기' })
+      h('a', { class: 'gbrand', href: CONSOLE_ROOT, 'aria-label': 'baton 콘솔로' }, [logo(), h('span', { class: 'wm', text: 'baton' }), h('span', { class: 'ws', text: '구조 안내' })]),
+      h('span', { class: 'sp' }), verEl, back
     ]));
-    mount(h('div', { class: 'guide' }, [head, h('div', { class: 'glayout' }, [toc, h('main', { class: 'gmain', id: 'g-main' }, [
-      h('div', { class: 'gtitle' }, [h('h1', { text: 'baton 사용 안내' }), h('p', { class: 'sub', text: '초대 링크를 받은 순간부터 첫 메일을 보내기까지, 혼자 따라 할 수 있게 정리했습니다.' })]),
-      body
-    ])])]));
-    window.addEventListener('beforeprint', function () {
-      Array.prototype.forEach.call(document.querySelectorAll('details.gq'), function (d) { d.open = true; });
-    });
-    function render(info) {
-      clear(body); add(body, guideBody(info));
-      if (info.version) verEl.textContent = '서버 ' + info.version;
-      // 주소의 #g-... 로 들어왔으면 본문이 그려진 뒤 그 위치로 이동한다
-      var m = /^#(g-[a-z]+)$/.exec(location.hash);
-      var tg = m && document.getElementById(m[1]);
-      if (tg) tg.scrollIntoView();
-    }
+    var cards = h('div', { class: 'ga-cards' }, ARCH_BLOCKS.map(function (b) {
+      return h('section', { class: 'ga-card' }, [h('h3', { text: b[0] }), gp(b[1])]);
+    }));
+    var flows = h('ol', { class: 'ga-flows' }, ARCH_FLOWS.map(function (f, i) {
+      return h('li', null, [h('span', { class: 'ga-fn', 'aria-hidden': 'true', text: String(i + 1) }), h('div', null, [h('b', { text: f[0] }), gp(f[1])])]);
+    }));
+    mount(h('div', { class: 'guide' }, [head, h('main', { class: 'gmain ga-main', id: 'g-main' }, [
+      h('div', { class: 'gtitle' }, [h('h1', { text: 'baton 은 이렇게 움직입니다' }), h('p', { class: 'sub', text: '각 PC 의 Claude Code 세션이 사내 서버 하나를 거쳐 메일을 주고받고, 사람은 웹 콘솔로 같은 서버를 봅니다.' })]),
+      h('div', { class: 'ga-scroll', tabindex: '0', role: 'group', 'aria-label': '구조 그림(좁은 화면에서는 좌우로 밀어 보세요)' }, archSvg()),
+      h('p', { class: 'ga-hint', text: '그림이 넓어서 좁은 화면에서는 좌우로 밀어 볼 수 있습니다.' }),
+      h('h2', { class: 'gh', text: '블록별 역할' }), cards,
+      h('h2', { class: 'gh', text: '주요 흐름 (그림의 번호)' }), flows,
+      h('p', { class: 'ga-src' }, ['소스와 문서: ', h('a', { class: 'glink', href: REPO_URL, target: '_blank', rel: 'noopener', text: REPO_URL })])
+    ])]));
+    window.scrollTo(0, 0);
     fetch('/console/api/info', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
-      if (!r.ok) throw new Error('info');
-      return r.json();
-    }).then(render, function () {
-      render({});
-      add(body, notice('서버 설정 값을 불러오지 못해 일부 값(CA 지문)을 표시하지 못했습니다. 관리자에게 DM 으로 받은 값을 쓰세요.', 'warn'));
-    });
+      return r.ok ? r.json() : {};
+    }).then(function (info) { if (info && info.version && verEl.isConnected) verEl.textContent = '서버 ' + info.version; }, function () {});
   }
 
   // ---- 시작 ---------------------------------------------------------------
@@ -2244,12 +2266,18 @@
   } else if (IS_RESET) {
     showReset();
   } else {
+    boot();
+  }
+  // 시작 시퀀스: 관리 세션 → 개인 세션 확인 후 화면을 고른다. 구조 안내에서 로그인 전 화면으로 돌아올 때도 다시 쓴다.
+  function boot() {
     // 관리 세션은 개인 세션과 별개라서 먼저 따로 확인한다(없으면 401 — 정상).
     api('GET', '/admin/me', null, { nocsrf: true, noauth: true }).then(setAdmin, function () {}).then(function () {
       return api('GET', '/me', null, { nocsrf: true, noauth: true });
     }).then(function (d) {
+      if (CUR !== 'console') return; // 응답 전에 구조 안내 등으로 떠났으면 덮지 않는다
       setSession(d); startApp(true);
     }, function (e) {
+      if (CUR !== 'console') return;
       if (/^#\/admin/.test(location.hash)) { route(); return; }
       if (e.status === 401) showLogin(null); else showLogin(errText(e));
     });

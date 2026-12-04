@@ -145,16 +145,54 @@ func TestAutoRefreshRobustness(t *testing.T) {
 	}
 }
 
-// 설치 안내: 설치 범위 선택·설정 화면 조작 방법을 토큰 화면과 사용 안내 모두에 적는다.
+// 설치 안내: 설치 범위 선택·설정 화면 조작 방법을 토큰 화면에 적는다.
 func TestInstallStepsScopeAndSave(t *testing.T) {
 	js := readAsset(t, "app.js")
-	if n := strings.Count(js, "Install for you (user scope)"); n < 2 {
+	if n := strings.Count(js, "Install for you (user scope)"); n < 1 {
 		t.Errorf("설치 범위 안내가 %d곳뿐이다", n)
 	}
-	if n := strings.Count(js, "`Save`"); n < 2 {
+	if n := strings.Count(js, "`Save`"); n < 1 {
 		t.Errorf("Save 안내가 %d곳뿐이다", n)
 	}
 	if !strings.Contains(js, "/exit") {
 		t.Error("Windows 재시작 안내(/exit)가 없다")
+	}
+}
+
+// 접속된 세션 표: 팀 현황·계정이 /team/sessions 를 읽고, 빈 안내와 이름 복사 버튼을 갖는다. 계정은 더 이상 summary 로 세션 수만 세지 않는다.
+func TestSessionListUI(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"'/team/sessions'", "접속된 세션", "sessTable(", "sessEmpty(", "/baton:join", "copyBtn(function () { return r.name; }"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다", want)
+		}
+	}
+	if strings.Contains(js, "등록된 세션 ' + n") || strings.Contains(js, "세션별 목록은 콘솔에서 볼 수 없습니다") {
+		t.Error("계정 화면에 옛 '등록된 세션 N개' 문구가 남았다")
+	}
+	css := readAsset(t, "app.css")
+	if !strings.Contains(css, ".stbl") {
+		t.Error("app.css 에 세션 표 스타일이 없다")
+	}
+}
+
+// 구조 안내는 같은 탭에서 pushState/popstate 로 오가고(새 탭 없음), 그림은 createElementNS 로 만든다.
+func TestGuideSPANavigation(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{"history.pushState", "'popstate'", "createElementNS", "function archSvg", "구조 안내", "LINK = { kind: 'join'"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다", want)
+		}
+	}
+	for _, bad := range []string{`target="_blank"`, "사용 안내 (새 탭)", "guideBody", "location.assign(GUIDE_URL)"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("app.js 에 있으면 안 되는 %q 가 있다", bad)
+		}
+	}
+	css := readAsset(t, "app.css")
+	for _, want := range []string{".ga-svg", ".auth.split", ".ga-flows"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css 에 %q 가 없다", want)
+		}
 	}
 }

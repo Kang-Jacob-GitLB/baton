@@ -7,6 +7,7 @@
 #                                     CR·앞뒤 공백은 떼고 빈 줄과 # 주석은 무시한다. 유효한 줄이 하나도 없으면 실패)
 #   BATON_EXPORT_ALLOW_NO_DENYLIST=1  거부 목록이 없거나 비어도 경고만 하고 진행(시험용. 기본은 fail-closed)
 #   CHECK_PUBLIC_REQUIRE_CLEAN=1      추적 파일에 미커밋 변경이 있으면 실패(기본은 경고만. 공개 직전에는 1 로 돈다)
+# 허용: docs/images/ 바로 아래 *.png 는 시그니처·청크 목록·크기(1 MiB)를 검사하고 통과하면 텍스트 검사를 하지 않는다(메타데이터 청크가 있으면 거부).
 # 거부: ELF·PE·Mach-O 매직, 알 수 없는 바이너리(NUL, UTF-8 이 아님, \t\r\n\f 외 제어 문자), *.pem *.key *.p12 *.pfx *.ppk *.asc *.gpg *.kdbx *.exe(대소문자 무시),
 #       PRIVATE/SECRET KEY 블록(BEGIN ... PRIVATE KEY·SECRET KEY: RSA·EC·OPENSSH·ENCRYPTED·PGP·SSH2 등)과 PuTTY 키 파일, btk_ 토큰,
 #       사설 IP(RFC1918, 100.64.0.0/10, IPv6 ULA fc00::/7), 거부 목록 호스트명(파일·디렉터리 이름 포함),
@@ -149,6 +150,34 @@ EMAIL_OK='^(no-?reply[A-Za-z0-9._%+-]*@|[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)*(exa
 HOME_USER_RE='(^|[^A-Za-z0-9_])(/home[0-9]*/|/Users/|/root/|[A-Za-z]:[\\/]+Users[\\/]+)[A-Za-z0-9._-]+'
 HOME_USER_OK='^[^A-Za-z0-9_]*(/home[0-9]*/|/Users/|/root/|[A-Za-z]:[\\/]+Users[\\/]+)(user|users|username|you|me|name|example|alice|bob|carol|dave|erin|runner|build|ci|\.\.\.)$'
 # has_personal FILE: 개인 메일·홈 경로가 있으면 사유를 표준출력에 한 줄씩 낸다.
+# docs/images/ 바로 아래의 *.png 만 허용한다. 시그니처와 청크 목록을 직접 파싱해 화면 캡처에 필요한 청크 외(tEXt·iTXt·zTXt·eXIf·tIME 등
+# 메타데이터)가 있거나, IHDR 로 시작하지 않거나, IEND 뒤에 데이터가 더 있거나, 1 MiB 를 넘으면 거부한다. 거부 사유를 PNG_ERR 에 담는다.
+PNG_MAX=1048576
+png_check() {
+  PNG_ERR=
+  _sz=$(wc -c < "$1" | tr -d ' ')
+  if [ "$_sz" -gt "$PNG_MAX" ]; then PNG_ERR="크기가 ${PNG_MAX} 바이트를 넘는다"; return 1; fi
+  if [ "$(od -An -v -tx1 -N8 "$1" | tr -d ' \n')" != 89504e470d0a1a0a ]; then PNG_ERR="PNG 시그니처가 아니다"; return 1; fi
+  _off=8 _first=1 _end=0
+  while [ "$_off" -lt "$_sz" ]; do
+    _h=$(od -An -v -tx1 -j "$_off" -N8 "$1" | tr -d ' \n')
+    if [ "${#_h}" -ne 16 ]; then PNG_ERR="청크 머리가 잘렸다"; return 1; fi
+    _len=$((0x$(printf '%s' "$_h" | cut -c1-8)))
+    _ty=$(printf '%s' "$_h" | cut -c9-16)
+    if [ "$_end" = 1 ]; then PNG_ERR="IEND 뒤에 데이터가 있다"; return 1; fi
+    if [ "$_first" = 1 ] && [ "$_ty" != 49484452 ]; then PNG_ERR="첫 청크가 IHDR 이 아니다"; return 1; fi
+    _first=0
+    case $_ty in
+      49484452|504c5445|49444154|73524742|67414d41|6348524d|70485973|74524e53|624b4744) ;;
+      49454e44) _end=1 ;;
+      *) PNG_ERR="허용되지 않는 청크(type hex $_ty)"; return 1 ;;
+    esac
+    _off=$((_off + 12 + _len))
+  done
+  if [ "$_end" != 1 ] || [ "$_off" -ne "$_sz" ]; then PNG_ERR="IEND 로 끝나지 않거나 길이가 맞지 않는다"; return 1; fi
+  return 0
+}
+
 has_personal() {
   grep -Eoa -e "$EMAIL_RE" "$1" 2>/dev/null | grep -Eiv "$EMAIL_OK" | sed 's/^/메일 주소 /' || true
   grep -Eoa -e "$HOME_USER_RE" "$1" 2>/dev/null | grep -Eiv "$HOME_USER_OK" | sed 's/^[^/A-Za-z]*//; s/^/개인 홈 경로 /' || true
@@ -212,6 +241,16 @@ while IFS= read -r tl; do
   lrel=$(printf '%s' "$rel" | tr 'A-Z' 'a-z')
   case $lrel in
     *.pem|*.key|*.p12|*.pfx|*.ppk|*.asc|*.gpg|*.kdbx|*.exe) bad "$rel: 허용되지 않는 파일 종류" ;;
+  esac
+  case $lrel in
+    docs/images/*/*) ;;
+    docs/images/*.png)
+      if png_check "$f"; then :; else bad "$rel: PNG 거부: $PNG_ERR"; fi
+      # 압축하지 않은 IDAT 등에 평문을 숨길 수 있으니 바이너리로도 토큰·개인 키 문자열은 찾는다(그림 내용은 사람이 본다).
+      if LC_ALL=C grep -aEq "$TOKEN" "$f"; then bad "$rel: btk_ 토큰 패턴"; fi
+      if LC_ALL=C grep -aEq -e "$PRIVKEY" "$f"; then bad "$rel: PRIVATE KEY 블록"; fi
+      continue
+      ;;
   esac
   magic=$(od -An -tx1 -N4 "$f" | tr -d ' \n')
   case $magic in

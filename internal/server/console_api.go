@@ -1,6 +1,9 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -149,13 +152,73 @@ func (s *Server) handleConsoleChanges(w http.ResponseWriter, r *http.Request, c 
 	var cur string
 	err := s.db.View(func(tx *store.Tx) (err error) {
 		cur, err = tx.ChangeCursor(c.person)
-		return err
+		if err != nil {
+			return err
+		}
+		// 세션 목록에 보이는 값(상태·대기 여부)이 바뀌면 cursor 도 바뀐다. 대기자는 메모리에만 있어 여기서 섞는다.
+		live, err := tx.LiveSessions("", "", "")
+		if err != nil {
+			return err
+		}
+		now := tx.Now()
+		h := sha256.New()
+		h.Write([]byte(cur))
+		for _, l := range live {
+			fmt.Fprintf(h, "|%d:%s", l.ID, s.sessionStatus(l, now))
+		}
+		cur = hex.EncodeToString(h.Sum(nil)[:8])
+		return nil
 	})
 	if err != nil {
 		internalErr(w, s.cfg.Logger, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"cursor": cur})
+}
+
+// sessionStatus 는 서버가 아는 값만으로 세션 상태를 정한다.
+// waiting=/wait 로 메일을 기다리는 중, working=최근(onlineWindow) 신호가 있는데 대기 중이 아님(작업 중), quiet=최근 신호 없음.
+func (s *Server) sessionStatus(l store.Session, now time.Time) string {
+	s.mu.Lock()
+	_, waiting := s.waiters[l.ID]
+	s.mu.Unlock()
+	switch {
+	case waiting:
+		return "waiting"
+	case l.State != "idle" && now.Sub(l.LastSeen) < onlineWindow:
+		return "working"
+	}
+	return "quiet"
+}
+
+// handleConsoleSessions 는 GET /console/api/team/sessions 다. /v1/directory 와 같은 범위(살아 있는 세션의 이름·사람·상태·시각)만 준다.
+// 세션 키·claude 세션 id·cwd·본문은 주지 않는다. 읽기 전용이라 감사를 남기지 않는다.
+func (s *Server) handleConsoleSessions(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	type entry struct {
+		Name     string `json:"name"`
+		Person   string `json:"person"`
+		Status   string `json:"status"`
+		State    string `json:"state"`
+		Created  string `json:"created"`
+		LastSeen string `json:"last_seen"`
+	}
+	out := []entry{}
+	err := s.db.View(func(tx *store.Tx) error {
+		live, err := tx.LiveSessions("", "", "")
+		if err != nil {
+			return err
+		}
+		now := tx.Now()
+		for _, l := range live {
+			out = append(out, entry{l.Name, l.Person, s.sessionStatus(l, now), l.State, fmtTime(l.Created), fmtTime(l.LastSeen)})
+		}
+		return nil
+	})
+	if err != nil {
+		internalErr(w, s.cfg.Logger, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
 }
 
 func (s *Server) handleConsoleMine(w http.ResponseWriter, r *http.Request, c *reqCtx) {

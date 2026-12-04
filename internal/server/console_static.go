@@ -61,7 +61,7 @@ func consoleStaticRoutes(mux *http.ServeMux) {
 	mux.Handle("/console/", consoleHeaders(http.HandlerFunc(consoleNotFound)))
 }
 
-// handleConsoleInfo 는 GET /console/api/info 다. 로그인 없이 쓰는 사용 안내 페이지가 설치 값을 채운다.
+// handleConsoleInfo 는 GET /console/api/info 다. 로그인 없이 보는 구조 안내 페이지가 서버 버전을 보여 줄 때 쓴다.
 // 모두 공개 값이다(CA 지문·서버 주소·마켓플레이스 이름·버전·빌드 커밋).
 func (s *Server) handleConsoleInfo(w http.ResponseWriter, r *http.Request) {
 	v := s.cfg.Version

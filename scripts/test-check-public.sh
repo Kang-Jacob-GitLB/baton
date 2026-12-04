@@ -331,5 +331,46 @@ else
   nok "marketplace.json 이 없다"
 fi
 
+# PNG: docs/images/ 바로 아래 *.png 만, 필수 청크만 있을 때 허용한다.
+mkpng() { # 출력파일 청크이름... : IHDR(1x1)·IDAT·IEND 사이에 이름 붙은 빈 청크를 끼운다
+  _o=$1
+  shift
+  python3 -I - "$_o" "$@" <<'PYEOF'
+import struct, sys, zlib
+out, extra = sys.argv[1], sys.argv[2:]
+def ch(t, d=b""):
+    t = t.encode("latin1")
+    return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+b = b"\x89PNG\r\n\x1a\n" + ch("IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+for e in extra:
+    b += ch(e, b"x")
+b += ch("IDAT", zlib.compress(b"\x00\x00\x00\x00")) + ch("IEND")
+open(out, "wb").write(b)
+PYEOF
+}
+putpng() { # 설명 기대(0|1) 소스내경로 청크이름...
+  _d=$1 _w=$2 _p=$3
+  shift 3
+  mksrc "$T/src"
+  mkdir -p "$(dirname "$T/src/$_p")"
+  mkpng "$T/src/$_p" "$@"
+  run "$_d" "$_w"
+  rm -f "$T/src/$_p"
+}
+if command -v python3 >/dev/null 2>&1; then
+  putpng "PNG 허용(docs/images, 필수·표시 청크만)" 0 docs/images/shot.png sRGB gAMA pHYs
+  putpng "PNG 거부: tEXt" 1 docs/images/shot.png tEXt
+  putpng "PNG 거부: iTXt" 1 docs/images/shot.png iTXt
+  putpng "PNG 거부: zTXt" 1 docs/images/shot.png zTXt
+  putpng "PNG 거부: eXIf" 1 docs/images/shot.png eXIf
+  putpng "PNG 거부: tIME" 1 docs/images/shot.png tIME
+  putpng "PNG 거부: 경로 밖(docs 바로 아래)" 1 docs/shot.png
+  putpng "PNG 거부: 하위 디렉터리" 1 docs/images/sub/shot.png
+  putpng "PNG 거부: 확장자 대문자 경로 밖" 1 plugin/baton/shot.PNG
+  mksrc "$T/src"; mkdir -p "$T/src/docs/images"; mkpng "$T/src/docs/images/a.png"; printf 'tail' >> "$T/src/docs/images/a.png"; run "PNG 거부: IEND 뒤 데이터" 1
+  mksrc "$T/src"; mkdir -p "$T/src/docs/images"; printf 'not a png at all' > "$T/src/docs/images/a.png"; run "PNG 거부: 시그니처 아님" 1
+  mksrc "$T/src"; mkdir -p "$T/src/docs/images"; mkpng "$T/src/docs/images/a.png"; head -c 1048700 /dev/zero | tr '\0' 'a' >> "$T/src/docs/images/a.png"; run "PNG 거부: 1MiB 초과" 1
+fi
+
 echo "통과 $pass, 실패 $failn"
 [ "$failn" -eq 0 ]
