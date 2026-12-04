@@ -3,7 +3,7 @@
 # 빠른 경로: ROOT/dist.sha256 의 기대 SHA 와 같은 본 바이너리가 DATA/bin/v/<sha>/baton 에 있으면 exec 한다.
 # hook 이 아닌 하위 명령은 fork 없이 exec 한다. hook 은 사전 검사(binary_runnable)를 하고 자식으로 돌려 종료 코드를 정규화한다(8.1).
 # 없으면 하위 명령별로 설치(bootstrap.sh)·통과·스텁 MCP 로 응답한다. stdout 에는 표에 적은 것 외에 쓰지 않는다.
-LAUNCHER_VERSION=sh-L1
+LAUNCHER_VERSION=sh-L2
 LAUNCHER_ABI=1
 ALLOWED_NAMES='baton-darwin-amd64 baton-darwin-arm64 baton-linux-amd64 baton-linux-arm64 baton-windows-amd64.exe'
 
@@ -221,8 +221,8 @@ run_hook() {
 
 # 스텁 MCP(6.3). 도구를 하나도 내지 않는 줄 단위 JSON-RPC 2.0 서버. 출력은 ASCII 만.
 STUB_DEFAULT_PV=2025-06-18
-# 한국어 안내문의 유니코드 이스케이프본: "baton 바이너리를 설치하는 중이다. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있고, 메일을 받으려면 그 세션에서 /baton:join 으로 등록해야 한다. 사용자에게 이를 안내하라."
-STUB_INSTRUCTIONS='baton \ubc14\uc774\ub108\ub9ac\ub97c \uc124\uce58\ud558\ub294 \uc911\uc774\ub2e4. \uba54\uc77c \ub3c4\uad6c\ub294 /restart(\uc5c6\uc73c\uba74 \uc138\uc158 \uc7ac\uc2dc\uc791) \ub4a4 \uc4f8 \uc218 \uc788\uace0, \uba54\uc77c\uc744 \ubc1b\uc73c\ub824\uba74 \uadf8 \uc138\uc158\uc5d0\uc11c /baton:join \uc73c\ub85c \ub4f1\ub85d\ud574\uc57c \ud55c\ub2e4. \uc0ac\uc6a9\uc790\uc5d0\uac8c \uc774\ub97c \uc548\ub0b4\ud558\ub77c.'
+# 한국어 안내문의 유니코드 이스케이프본: "baton 실행 파일을 아직 설치하지 못했다. /restart 하거나(또는 /mcp 에서 plugin:baton:mail 재연결) 그래도 안 되면 /baton:doctor 로 점검하라. 메일을 받으려면 그 다음 /baton:join 으로 등록한다. 사용자에게 안내하라."
+STUB_INSTRUCTIONS='baton \uc2e4\ud589 \ud30c\uc77c\uc744 \uc544\uc9c1 \uc124\uce58\ud558\uc9c0 \ubabb\ud588\ub2e4. /restart \ud558\uac70\ub098(\ub610\ub294 /mcp \uc5d0\uc11c plugin:baton:mail \uc7ac\uc5f0\uacb0) \uadf8\ub798\ub3c4 \uc548 \ub418\uba74 /baton:doctor \ub85c \uc810\uac80\ud558\ub77c. \uba54\uc77c\uc744 \ubc1b\uc73c\ub824\uba74 \uadf8 \ub2e4\uc74c /baton:join \uc73c\ub85c \ub4f1\ub85d\ud55c\ub2e4. \uc0ac\uc6a9\uc790\uc5d0\uac8c \uc548\ub0b4\ud558\ub77c.'
 # 본 바이너리는 있지만 실행되지 않을 때(깨진 파일)의 안내문: "baton 본 바이너리가 실행되지 않는다. /baton:doctor 로 launcher reinstall 을 한 뒤 세션을 다시 시작해야 메일 도구를 쓸 수 있다. 사용자에게 알려라."
 STUB_BROKEN_INSTRUCTIONS='baton \ubcf8 \ubc14\uc774\ub108\ub9ac\uac00 \uc2e4\ud589\ub418\uc9c0 \uc54a\ub294\ub2e4. /baton:doctor \ub85c launcher reinstall \uc744 \ud55c \ub4a4 \uc138\uc158\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud574\uc57c \uba54\uc77c \ub3c4\uad6c\ub97c \uc4f8 \uc218 \uc788\ub2e4. \uc0ac\uc6a9\uc790\uc5d0\uac8c \uc54c\ub824\ub77c.'
 
@@ -511,6 +511,14 @@ case ${1:-} in
     esac
     ;;
   bridge)
+    # 곧장 스텁으로 뜨면 설치가 끝나도 도구가 붙지 않는다(스텁은 MCP 연결이 끝날 때까지 산다). 같은 잠금을 쓰는 bootstrap 으로
+    # 총 15초 안에 설치를 마치게 한다(훅이 받는 중이면 기다린다. session-start 의 잠금 대기 18초보다 짧아야 한다). bootstrap 의 출력은 MCP 채널(stdout)과 stdin 에 닿지 않게 막는다.
+    # 설치 뒤 본 바이너리가 실행되면(version 확인 최대 5초) 그것으로 bridge 를 돌리고, 아니면(다운로드 실패·시간 초과) 스텁이다. 최악 15+5=20초(MCP 30초 제한 안).
+    run_bootstrap run bridge </dev/null >/dev/null 2>&1
+    if resolve; then
+      binary_works || { STUB_INSTRUCTIONS=$STUB_BROKEN_INSTRUCTIONS; stub; }
+      run_bin "$@"
+    fi
     stub
     ;;
   *)

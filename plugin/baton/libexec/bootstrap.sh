@@ -1,6 +1,6 @@
 #!/bin/sh
 # baton 설치 절차(docs/DIST.md 8.5)와 진단·재설치(8.4). 런처(libexec/baton)가 부른다. Linux·macOS 전용.
-#   bootstrap.sh run session-start [--replace]|wait   종료 0=이미 있음, 11=이번에 설치함, 1=실패
+#   bootstrap.sh run session-start [--replace]|wait|bridge  종료 0=이미 있음, 11=이번에 설치함, 1=실패
 #                                         session-start 는 실패 시 systemMessage JSON 1줄(24시간 1회)만 stdout 에 쓴다
 #   bootstrap.sh check     [--data D] [--server U] [--ca-sha256 H]   진단(해시 재계산 포함)
 #   bootstrap.sh reinstall [--data D] [--server U] [--ca-sha256 H]   현재 매니페스트의 본 바이너리만 다시 받아 잠금 안에서 교체
@@ -26,6 +26,8 @@ KEEP_OLD=
 NOPID_ID=
 NOPID_I=0
 KEEP_LOCK=
+# bridge 모드면 1: 예산이 하드 상한이다(남은 예산이 3초 미만이면 받지 않고, 잠금 대기도 예산을 넘지 않는다).
+BRIDGE=
 STAGE=
 DEADLINE_START=0
 HAVE_LOCK=
@@ -130,8 +132,9 @@ state_dir() {
 fail() {
   set_err "$1" "${2:-}"
   # 둘째 줄은 기록 시각(epoch 초)이다: 쿨다운은 파일 mtime 이 아니라 이 값으로 판정한다.
+  # 셋째 줄은 systemMessage 용 ASCII 이스케이프본(ERR_JSON)이다: 잠금 대기로 끝난 session-start 가 이 원인으로 안내한다.
   if [ "$1" != lock ] && state_dir; then
-    printf '%s\n%s\n' "$ERR_TEXT" "$(now)" > "$_sd/.bootstrap-error" 2>/dev/null
+    printf '%s\n%s\n%s\n' "$ERR_TEXT" "$(now)" "$ERR_JSON" > "$_sd/.bootstrap-error" 2>/dev/null
   fi
   return 1
 }
@@ -472,6 +475,11 @@ fetch() {
     _left=$(left_budget)
     if [ "$_left" -lt 3 ]; then
       # 예산이 거의 없으면 마지막 오류를 유지하고 포기한다(첫 시도는 최소 3초 보장).
+      # bridge 는 예산이 상한이다: 3초가 안 남았으면 받지 않는다(원인은 기록하지 않는다. 다른 설치를 기다리다 시간이 다 된 것이다).
+      if [ -n "$BRIDGE" ]; then
+        [ "$_try" -eq 0 ] && fail lock
+        return 1
+      fi
       [ "$_try" -eq 0 ] || return 1
       _left=3
     fi
@@ -544,6 +552,11 @@ install_inner() {
   [ "$_wait" -ge 1 ] || _wait=1
   if [ "$DEADLINE_START" -eq 0 ]; then
     _wait=$BUDGET
+  fi
+  # bridge: acquire_lock 은 MAXSEC+1 번 쉬므로 하나 줄여 예산을 넘지 않게 한다.
+  if [ -n "$BRIDGE" ]; then
+    _wait=$((_wait - 1))
+    [ "$_wait" -ge 0 ] || _wait=0
   fi
   if ! acquire_lock "$_wait"; then
     # 다른 설치가 끝났을 수 있으니 결과만 확인한다.
@@ -636,10 +649,27 @@ print_notice() {
   fi
 }
 
+# adopt_new_error SINCE: .bootstrap-error 의 기록 시각(둘째 줄)이 SINCE(epoch 초) 이후이고 셋째 줄(ERR_JSON)이 있으면
+# 그 원인을 ERR_JSON 에 올리고 0. 대기를 시작하기 전부터 있던 기록은 새 원인이 아니다.
+adopt_new_error() {
+  [ -n "$DATA" ] && [ -r "$DATA/bin/.bootstrap-error" ] || return 1
+  _ae=$(sed -n 2p "$DATA/bin/.bootstrap-error" 2>/dev/null)
+  case $_ae in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ ${#_ae} -le 12 ] && [ "$_ae" -ge "$1" ] || return 1
+  _aj=$(sed -n 3p "$DATA/bin/.bootstrap-error" 2>/dev/null)
+  case $_aj in
+    ''|*'"'*) return 1 ;;
+  esac
+  ERR_JSON=$_aj
+}
+
 cmd_run() {
   case ${1:-} in
     session-start)
       BUDGET=${BUDGET_OVERRIDE:-18}
+      _ss=$(now)
       [ "${2:-}" != --replace ] || REPLACE=1
       # 설치 성공은 .bootstrap-notice 를 지우므로 replace 모드에서는 미리 읽어 둔다(아래 broken 안내의 24시간 1회 규칙).
       _oldn=
@@ -661,7 +691,10 @@ cmd_run() {
         exit 0
       fi
       # 잠금 대기 시간초과는 실패가 아니라 다른 설치가 진행 중이라는 뜻이다: 안내하지 않고(24시간 억제도 하지 않고) 끝낸다.
-      [ "$ERR_CODE" = lock ] || print_notice
+      # 다만 기다리는 동안 잠금을 쥔 설치(bridge 등)가 실패해 새 원인을 기록했으면 그 원인으로 안내한다(사용자 안내가 0개가 되지 않게).
+      if [ "$ERR_CODE" != lock ] || adopt_new_error "$_ss"; then
+        print_notice
+      fi
       exit 1
       ;;
     wait)
@@ -676,6 +709,33 @@ cmd_run() {
       if [ -n "$DATA" ] && recent_epoch "$DATA/bin/.bootstrap-error" 2 300; then
         exit 1
       fi
+      if install; then
+        [ -n "$INSTALLED_NOW" ] && exit 11
+        exit 0
+      fi
+      exit 1
+      ;;
+    bridge)
+      # MCP bridge 가 본 바이너리 없이 떴을 때의 설치다. 총 15초(BATON_BOOTSTRAP_BUDGET) 안에서 잠금이 풀리기를 기다린 뒤(훅이 받는 중일 수 있다)
+      # 쿨다운(직전 실패 30초)이 아니면 직접 받는다. 15초는 상한이다(남은 예산이 3초 미만이면 받지 않는다).
+      # session-start 의 잠금 대기(18초)보다 짧아야 bridge 가 잠금을 쥔 채 실패해도 session-start 가 그 원인을 안내할 수 있다.
+      # 런처의 version 확인(5초)을 더해도 20초 안이다. 쿨다운이 30초인 것은 실패 직후의 /mcp 재연결 재시도를 막지 않으려는 것이다.
+      # stdout 은 MCP 채널이라 아무것도 쓰지 않고 실패 안내(.bootstrap-notice)도 내지 않는다.
+      # 실패 원인은 .bootstrap-error 에 남는다. 종료 0=이미 있음, 11=이번에 설치함, 1=실패.
+      BRIDGE=1
+      _bt=${BATON_BOOTSTRAP_BUDGET:-15}
+      case $_bt in
+        ''|*[!0-9]*) _bt=15 ;;
+      esac
+      _bs=$(now)
+      if [ -n "$DATA" ] && [ -d "$DATA/bin" ]; then
+        wait_lock_release "$_bt"
+      fi
+      if [ -n "$DATA" ] && recent_epoch "$DATA/bin/.bootstrap-error" 2 30; then
+        exit 1
+      fi
+      BUDGET=$((_bt - $(now) + _bs))
+      [ "$BUDGET" -ge 1 ] || exit 1
       if install; then
         [ -n "$INSTALLED_NOW" ] && exit 11
         exit 0

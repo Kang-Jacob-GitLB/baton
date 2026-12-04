@@ -75,9 +75,22 @@ func TestJoinGuidanceAndNoLoginSetup(t *testing.T) {
 			t.Errorf("app.js 에 %q 안내가 없다", want)
 		}
 	}
-	for _, bad := range []string{"처음이세요", "/login/setup", "세션이 자동으로 등록"} {
+	for _, bad := range []string{"처음이세요", "/login/setup", "세션이 자동으로 등록", "한 번 더 한 뒤에 붙습니다"} {
 		if strings.Contains(js, bad) {
 			t.Errorf("app.js 에 더 이상 쓰지 않는 문구 %q 가 있다", bad)
+		}
+	}
+}
+
+// 첫 /restart 한 번에 메일 도구가 켜진다. "한 번 더 /restart" 라는 옛 안내가 남지 않는다.
+func TestNoSecondRestartGuidance(t *testing.T) {
+	js := readAsset(t, "app.js")
+	if strings.Contains(js, "한 번 더") {
+		t.Error("app.js 에 '한 번 더' 재시작 안내가 남아 있다")
+	}
+	for _, want := range []string{"바로 메일 도구가 켜집니다", "plugin:baton:mail"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 안내가 없다", want)
 		}
 	}
 }

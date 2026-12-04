@@ -84,7 +84,7 @@ func TestSessionStartRefetchesCA(t *testing.T) {
 		SystemMessage string         `json:"systemMessage"`
 		HSO           map[string]any `json:"hookSpecificOutput"`
 	}
-	if err := json.Unmarshal([]byte(out), &got); err != nil || !strings.Contains(got.SystemMessage, "설치 완료") || got.HSO["additionalContext"] == nil {
+	if err := json.Unmarshal([]byte(out), &got); err != nil || !strings.Contains(got.SystemMessage, "설치 완료") || !strings.Contains(got.SystemMessage, "이 세션에서 /baton:join") || strings.Contains(got.SystemMessage, "/restart") || got.HSO["additionalContext"] == nil {
 		t.Fatalf("합쳐진 출력이 아니다: %q %v", out, err)
 	}
 	if b, _ := os.ReadFile(cfg.CAPath); string(b) != string(caBytes) {

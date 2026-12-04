@@ -13,6 +13,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -113,6 +114,7 @@ func (r *rig) newApp() *app {
 		sessionStartBudget: 5 * time.Second,
 		waitLockBudget:     300 * time.Millisecond,
 		waitInstallBudget:  5 * time.Second,
+		bridgeBudget:       5 * time.Second,
 	}
 	return a
 }
@@ -214,7 +216,7 @@ func TestNoBinaryTable(t *testing.T) {
 		t.Errorf("bridge 스텁: %d %s", code, r.out.String())
 	}
 	// launcher version.
-	if code := r.run("launcher", "version"); code != 0 || r.out.String() != "launcher=L1 abi=1\n" {
+	if code := r.run("launcher", "version"); code != 0 || r.out.String() != "launcher=L2 abi=1\n" {
 		t.Errorf("launcher version: %d %q", code, r.out.String())
 	}
 }
@@ -929,6 +931,11 @@ func TestDefaultBudgets(t *testing.T) {
 	if got := newApp().sessionStartBudget; got != 18*time.Second {
 		t.Errorf("session-start 설치 예산 %v", got)
 	}
+	// bridge 는 session-start 의 잠금 대기(18초)보다 짧아야 잠금을 쥔 채 실패해도 session-start 가 안내할 시간이 남는다.
+	// 15초 + version 확인 5초 = 20초로 MCP 30초 제한 안이다.
+	if a := newApp(); a.bridgeBudget != 15*time.Second || a.bridgeBudget >= a.sessionStartBudget || a.probeTimeout != 5*time.Second {
+		t.Errorf("bridge 예산 %v, probe %v", a.bridgeBudget, a.probeTimeout)
+	}
 }
 
 // 잠금 파일은 "pid epoch\n" 이다(sh 와 같다). 살아 있는 pid 는 epoch 가 최근이거나 없으면(옛 형식) 낡지 않다.
@@ -1280,5 +1287,252 @@ func TestSessionStartRepairsBrokenBinary(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(t2); string(b) != broken {
 		t.Error("실패 시 기존 파일은 제자리")
+	}
+}
+
+const bridgeInit = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}` + "\n"
+
+// 본 바이너리 없이 뜬 bridge 는 스텁으로 굳지 않고 설치를 마친 뒤 본 바이너리 bridge 를 실행한다.
+// stdout 에는 본 바이너리의 출력만 나간다(첫 줄부터).
+func TestBridgeInstallsThenExecs(t *testing.T) {
+	// stdin 첫 줄을 되돌리는 가짜 본 바이너리: 런처가 설치 중에 initialize 를 먹지 않았음을 대조한다.
+	d := newDist(t, strings.Replace(fakeBinary, "exit ${FAKE_EXIT", "IFS= read -r l\necho \"stdin=$l\"\nexit ${FAKE_EXIT", 1))
+	r := newRig(t, d.binSHA)
+	r.useServer(d)
+	r.a.probeTimeout = 5 * time.Second
+	r.a.stdin = strings.NewReader(bridgeInit)
+	if code := r.run("bridge"); code != 0 {
+		t.Fatalf("code=%d out=%s err=%s", code, r.out.String(), r.errb.String())
+	}
+	out := r.out.String()
+	if !strings.HasPrefix(out, "args=bridge\n") || strings.Contains(out, "baton-setup") {
+		t.Errorf("본 바이너리 bridge 가 아님(첫 줄부터 본 바이너리 출력이어야 함): %q", out)
+	}
+	if want := "stdin=" + strings.TrimSuffix(bridgeInit, "\n") + "\n"; !strings.HasSuffix(out, want) {
+		t.Errorf("본 바이너리가 initialize 첫 줄을 그대로 받지 못함(런처가 먹었다): %q", out)
+	}
+	if _, err := os.Stat(binaryPath(r.data, d.binSHA)); err != nil {
+		t.Errorf("바이너리 미설치: %v", err)
+	}
+	if _, err := os.Stat(errorFile(r.data)); err == nil {
+		t.Error("성공했는데 .bootstrap-error 가 있다")
+	}
+	if _, err := os.Stat(noticeFile(r.data)); err == nil {
+		t.Error("bridge 는 안내 표식을 남기지 않는다")
+	}
+}
+
+// 다운로드 실패면 시간 안에 새 안내문의 스텁으로 응답하고 실패를 기록한다. 재시도(쿨다운 안)는 네트워크를 쓰지 않는다.
+func TestBridgeDownloadFailureStubs(t *testing.T) {
+	d := newDist(t, fakeBinary)
+	d.status.Store(404)
+	r := newRig(t, d.binSHA)
+	r.useServer(d)
+	r.a.probeTimeout = 5 * time.Second
+	r.a.stdin = strings.NewReader(bridgeInit)
+	start := time.Now()
+	code := r.run("bridge")
+	if code != 0 || !strings.HasPrefix(r.out.String(), `{"jsonrpc":"2.0"`) || !strings.Contains(r.out.String(), `"baton-setup"`) || !strings.Contains(stubInstructionsOf(t, r.out.String()), "아직 설치하지 못했다") {
+		t.Fatalf("스텁 폴백: %d out=%s err=%s", code, r.out.String(), r.errb.String())
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Errorf("너무 오래 걸림: %v", time.Since(start))
+	}
+	if b, _ := os.ReadFile(errorFile(r.data)); len(b) == 0 {
+		t.Error(".bootstrap-error 가 없다")
+	}
+	hits := d.binHits.Load()
+	r.a.stdin = strings.NewReader(bridgeInit)
+	r.run("bridge")
+	if d.binHits.Load() != hits {
+		t.Error("쿨다운 안인데 네트워크를 썼다")
+	}
+}
+
+// 시간 제한: 멈추는 설치(잠금을 쥐고 안 놓는 보유자)에도 bridgeBudget 안에 스텁으로 응답한다.
+func TestBridgeBudgetBoundsLockWait(t *testing.T) {
+	d := newDist(t, fakeBinary)
+	r := newRig(t, d.binSHA)
+	r.useServer(d)
+	r.a.bridgeBudget = 400 * time.Millisecond
+	dir := lockDir(r.data)
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "pid"), []byte(strconv.Itoa(os.Getpid())+" "+strconv.FormatInt(r.clock.Unix(), 10)+"\n"), 0o600)
+	r.a.stdin = strings.NewReader(bridgeInit)
+	start := time.Now()
+	code := r.run("bridge")
+	if code != 0 || !strings.Contains(r.out.String(), `"baton-setup"`) {
+		t.Fatalf("스텁 폴백: %d out=%s", code, r.out.String())
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Errorf("예산을 넘김: %v", time.Since(start))
+	}
+	if d.binHits.Load() != 0 {
+		t.Error("잠금이 있는데 받았다")
+	}
+}
+
+// 동시 session-start 와 bridge 는 같은 잠금으로 한 번만 받고 둘 다 본 바이너리까지 간다.
+func TestBridgeAndSessionStartShareLock(t *testing.T) {
+	d := newDist(t, fakeBinary)
+	r := newRig(t, d.binSHA)
+	r.useServer(d)
+	var wg sync.WaitGroup
+	var bout, sout bytes.Buffer
+	var bcode, scode int
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		a := r.newApp()
+		a.probeTimeout = 5 * time.Second
+		a.stdin = strings.NewReader(bridgeInit)
+		a.stdout, a.stderr = &bout, new(bytes.Buffer)
+		bcode = a.run([]string{"bridge"})
+	}()
+	go func() {
+		defer wg.Done()
+		a := r.newApp()
+		a.stdout, a.stderr = &sout, new(bytes.Buffer)
+		scode = a.run([]string{"hook", "session-start"})
+	}()
+	wg.Wait()
+	if bcode != 0 || !strings.HasPrefix(bout.String(), "args=bridge\n") {
+		t.Errorf("bridge: %d %q", bcode, bout.String())
+	}
+	if scode != 0 || !strings.Contains(sout.String(), "BATON_JUST_INSTALLED=1") {
+		t.Errorf("session-start: %d %q", scode, sout.String())
+	}
+	if n := d.binHits.Load(); n != 1 {
+		t.Errorf("바이너리 요청은 1회여야 함: %d", n)
+	}
+}
+
+// stubInstructionsOf 는 스텁의 initialize 응답 첫 줄에서 instructions 를 꺼낸다.
+func stubInstructionsOf(t *testing.T, out string) string {
+	t.Helper()
+	var resp struct {
+		Result struct {
+			Instructions string `json:"instructions"`
+		} `json:"result"`
+	}
+	line, _, _ := strings.Cut(out, "\n")
+	if err := json.Unmarshal([]byte(line), &resp); err != nil {
+		t.Fatalf("JSON-RPC 첫 줄이 아님: %q", out)
+	}
+	return resp.Result.Instructions
+}
+
+// M1: session-start 가 잠금 대기 시간 초과로 끝나도, 대기 중에 다른 설치(bridge 등)가 기록한 실패 원인이 있으면 그 원인으로 안내한다.
+func TestSessionStartLockTimeoutAnnouncesNewError(t *testing.T) {
+	d := newDist(t, fakeBinary)
+	r := newRig(t, d.binSHA)
+	r.useServer(d)
+	r.a.sessionStartBudget = 400 * time.Millisecond
+	os.MkdirAll(lockDir(r.data), 0o700)
+	os.WriteFile(filepath.Join(lockDir(r.data), "pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		os.WriteFile(errorFile(r.data), []byte("서버가 바쁨(429)\n"), 0o600)
+	}()
+	if code := r.run("hook", "session-start"); code != 0 {
+		t.Fatalf("code=%d", code)
+	}
+	if !strings.Contains(r.out.String(), `"systemMessage"`) || !strings.Contains(r.out.String(), `\ubc14\uc068`) {
+		t.Errorf("새 실패 원인(.bootstrap-error)으로 안내해야 함: %q", r.out.String())
+	}
+	if !fileExists(noticeFile(r.data)) {
+		t.Error("안내했으면 24시간 표식을 남긴다")
+	}
+	if _, err := os.Stat(lockDir(r.data)); err != nil {
+		t.Error("남의 살아 있는 잠금을 지우면 안 된다")
+	}
+}
+
+// 대기를 시작하기 전부터 있던 실패 기록은 새 원인이 아니다(다른 설치가 진행 중일 뿐이므로 조용하다).
+func TestSessionStartLockTimeoutIgnoresOldError(t *testing.T) {
+	d := newDist(t, fakeBinary)
+	r := newRig(t, d.binSHA)
+	r.useServer(d)
+	r.a.sessionStartBudget = 200 * time.Millisecond
+	os.MkdirAll(lockDir(r.data), 0o700)
+	os.WriteFile(filepath.Join(lockDir(r.data), "pid"), []byte(strconv.Itoa(os.Getpid())+"\n"), 0o600)
+	os.MkdirAll(filepath.Dir(errorFile(r.data)), 0o700)
+	os.WriteFile(errorFile(r.data), []byte("옛 실패\n"), 0o600)
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(errorFile(r.data), old, old)
+	r.clock = time.Now()
+	if code := r.run("hook", "session-start"); code != 0 || r.out.Len() != 0 {
+		t.Fatalf("옛 실패 기록으로 안내하면 안 된다: code=%d out=%q", code, r.out.String())
+	}
+}
+
+// M2: bridge 의 쿨다운은 30초다. 그보다 오래된 실패면(/mcp 재연결·재시도) 다시 시도한다.
+func TestBridgeCooldownIs30Seconds(t *testing.T) {
+	d := newDist(t, fakeBinary)
+	d.status.Store(404)
+	r := newRig(t, d.binSHA)
+	r.useServer(d)
+	os.MkdirAll(filepath.Dir(errorFile(r.data)), 0o700)
+	os.WriteFile(errorFile(r.data), []byte("옛 실패\n"), 0o600)
+	r.clock = time.Now()
+	set := func(age time.Duration) {
+		m := r.clock.Add(-age)
+		os.Chtimes(errorFile(r.data), m, m)
+	}
+	bridge := func() {
+		r.a.stdin = strings.NewReader(bridgeInit)
+		r.run("bridge")
+	}
+	set(10 * time.Second)
+	bridge()
+	if d.binHits.Load() != 0 {
+		t.Fatal("10초 전 실패는 쿨다운 안이다")
+	}
+	set(60 * time.Second)
+	bridge()
+	if d.binHits.Load() == 0 {
+		t.Fatal("60초 전 실패는 쿨다운이 아니다(5분이 아니라 30초)")
+	}
+	// hook wait 의 쿨다운은 그대로 5분이다.
+	hits := d.binHits.Load()
+	set(60 * time.Second)
+	r.run("hook", "wait")
+	if d.binHits.Load() != hits {
+		t.Error("hook wait 의 쿨다운은 5분이다")
+	}
+}
+
+// M3: 시작 실패가 재시도 대상 오류인 동안은 2초까지 다시 시도하고, 그 밖의 오류는 곧장 돌려준다.
+func TestRetrySharing(t *testing.T) {
+	errShare := errors.New("sharing")
+	errOther := errors.New("other")
+	isRetry := func(err error) bool { return errors.Is(err, errShare) }
+	var clock time.Time = time.Unix(1000, 0)
+	now := func() time.Time { return clock }
+	sleep := func(d time.Duration) { clock = clock.Add(d) }
+	run := func(errs ...error) (int, error) {
+		n := 0
+		err := retrySharing(isRetry, now, sleep, 2*time.Second, func() error {
+			n++
+			if n <= len(errs) {
+				return errs[n-1]
+			}
+			return nil
+		})
+		return n, err
+	}
+	if n, err := run(errShare, errShare, errShare); n != 4 || err != nil {
+		t.Errorf("검사가 끝나면 성공해야 함: n=%d err=%v", n, err)
+	}
+	if n, err := run(errOther); n != 1 || err != errOther {
+		t.Errorf("다른 오류는 재시도하지 않음: n=%d err=%v", n, err)
+	}
+	always := make([]error, 100)
+	for i := range always {
+		always[i] = errShare
+	}
+	n, err := run(always...)
+	if !errors.Is(err, errShare) || n < 15 || n > 25 {
+		t.Errorf("2초 동안 100ms 간격(약 21회) 재시도 뒤 포기: n=%d err=%v", n, err)
 	}
 }

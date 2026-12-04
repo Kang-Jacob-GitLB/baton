@@ -485,7 +485,7 @@ baton/                         # 공개 저장소 (Go 1 모듈)
   2. 런처(POSIX sh, Windows Go 런처 exe)가 `SessionStart` 훅에서 `ca.pem`과 본 바이너리를 받아 설치한다. 본 바이너리는 SHA-256을 검증한 뒤에만 `DATA/bin/v/<sha>/`에 놓는다(DIST.md 8.5절).
   3. SHA-256 기대값(`dist.sha256`)은 플러그인 저장소에 고정한다. 배포원(빌드서버)과 분리해, 빌드서버만 털려서는 악성 바이너리가 검증을 통과하지 못하게 하려는 것이다. 릴리스 순서(서버 업로드 → 기대값 커밋 → 공개 저장소 push)는 DIST.md 11.3절.
   4. Windows는 Git Bash 없이 동작한다. 저장소에 커밋된 Go 런처 exe가 설치·실행·스텁을 모두 하고 PowerShell을 쓰지 않는다(U-6, U-11, DIST.md 10절).
-  5. 첫 설치 세션은 재시작이 1회 필요하다(U-7). 그 세션에서 훅·대기자는 동작하고 MCP는 도구 0개의 스텁으로 연결되며, 재시작 뒤 메일 도구가 생긴다(DIST.md 4.3절, 6절).
+  5. 첫 설치는 `/restart` 1회에 끝난다(U-7). 훅과 MCP bridge 가 같은 잠금으로 설치하고 bridge 는 설치가 끝나면 본 바이너리로 떠 메일 도구가 바로 생긴다. 다운로드 실패·시간 초과일 때만 스텁이라 `/mcp` 재연결이 필요하다(DIST.md 4.3절, 6절).
   6. 본 바이너리가 없거나 실행되지 않으면 `bridge`는 스텁 MCP(깨짐 안내판)로 응답하고, `hook session-start`가 replace 설치로 자가 복구한다. 메일 턴 가드(`hook pretool`)는 바이너리가 없어도 이 세션의 mailturn만 보고 닫힌 쪽(deny)으로 동작한다(DIST.md 6.3·7.6·8.1절).
   - 한계 [설계 판단]: SHA-256 고정은 본 바이너리만 지킨다. 같은 저장소의 런처(exe 포함)·훅·`hooks.json`은 변조되면 그대로 실행되므로, 저장소 소유 계정 탈취는 막지 못한다(10절, DIST.md R1). 런처 exe는 diff로 검토할 수 없어 재현 빌드와 `launcher version` 대조로 보완한다(DIST.md 10.5·12.2절).
   - 구현은 이 저장소에 들어와 있으나(`cmd/baton-launcher`, `plugin/baton/libexec`, `internal/fetch`, `internal/server/dist.go`), 실측하지 않은 항목이 남아 있다(Git Bash 없는 Windows의 경로 해석, 스텁 MCP와 Claude Code의 협상, Windows 런처의 stdio·종료 코드·Job Object, Defender 반응, macOS 지연 등. DIST.md 16.1절 「M0 대기」).
@@ -600,7 +600,7 @@ web 쪽에서 user.id를 string으로 받고 있는데 …
 | 노트북 절전·망 변경 | 읽기 데드라인 6분 | 최대 약 6분 지연 wake | 자동 재연결 |
 | 플러그인 업데이트 중 | `${CLAUDE_PLUGIN_ROOT}`가 버전별 디렉터리로 바뀐다 [문서: plugins-reference Environment variables] | 실행 중인 대기자는 옛 경로 바이너리를 쓴다 | 상태는 `${CLAUDE_PLUGIN_DATA}`에만 두고, API에 버전 협상(`/v1`)을 둔다. 세션을 재시작하면 새 버전. 본 바이너리는 SHA별 디렉터리에 공존하고 옛 세션의 대기자가 새 버전 바이너리를 미리 받아 둔다(선반입, DIST.md 8.2절. 캐시 디렉터리 배치 가정은 「M0 대기」) |
 | 인증서 만료 | `doctor`, 서버가 만료 30일 전 감사 경보 | 전원 연결 실패 | 서버 인증서만 재발급하면 된다(플러그인 변경 없음). |
-| 본 바이너리 설치 실패·없음·손상(서버 불통, 지문·SHA 불일치, 404, 실행 차단 등) | 런처가 `session-start`에서 설치를 시도하고, `bridge`는 실행 전 `version` 확인으로 알아본다 | 설치 실패 원인이 `systemMessage`로 24시간에 1회 나온다. MCP 도구는 0개(스텁 MCP, 연결은 성공해 실패 캐시에 안 들어간다). 첫 설치 세션은 재시작 1회 필요 | 다음 세션의 `session-start`가 replace 설치로 자가 복구를 시도한다. 안 풀리면 `/baton:doctor`의 `launcher check`·`launcher reinstall`. **바이너리가 없어도 메일 턴 가드는 닫힌 쪽이다**(mailturn이 있으면 deny, 사람이 입력하면 해제). 자세한 것은 DIST.md 6.3·6.4·7.6·8.1·9.3절. 런처 자체가 실행 차단되면(AppLocker·Defender) MCP·훅이 실패한다(DIST.md R4) |
+| 본 바이너리 설치 실패·없음·손상(서버 불통, 지문·SHA 불일치, 404, 실행 차단 등) | 런처가 `session-start`에서 설치를 시도하고, `bridge`는 실행 전 `version` 확인으로 알아본다 | 설치 실패 원인이 `systemMessage`로 24시간에 1회 나온다. MCP 도구는 0개(스텁 MCP, 연결은 성공해 실패 캐시에 안 들어간다). 첫 설치는 `/restart` 1회(실패 시 스텁이라 `/mcp` 재연결) | 다음 세션의 `session-start`가 replace 설치로 자가 복구를 시도한다. 안 풀리면 `/baton:doctor`의 `launcher check`·`launcher reinstall`. **바이너리가 없어도 메일 턴 가드는 닫힌 쪽이다**(mailturn이 있으면 deny, 사람이 입력하면 해제). 자세한 것은 DIST.md 6.3·6.4·7.6·8.1·9.3절. 런처 자체가 실행 차단되면(AppLocker·Defender) MCP·훅이 실패한다(DIST.md R4) |
 | 서버 디스크 가득 | INSERT 실패 → 503 | 발송 실패 | 본문 30일 삭제로 증가를 억제한다. 관리자 경보 |
 
 ---
@@ -630,7 +630,7 @@ web 쪽에서 user.id를 string으로 받고 있는데 …
 | 0'. git | Xcode CLT는 **관리자 필요 가능(미확인)**. 대부분 이미 설치돼 있음 | Git for Windows "나만 설치" 모드(관리자 불필요, 합리적). baton의 훅·MCP는 exec form과 Go 런처 exe라 Git Bash가 없어도 동작하도록 설계했다(U-6. 단 Git Bash 없는 Windows 실측은 대기, DIST.md M0-5) | WSL 배포판 git | 패키지 git(대개 존재) |
 | 1. 마켓플레이스 추가 | 세션 안에서 `/plugin marketplace add <GitHub 저장소>` | 같음 | 같음(WSL 쪽) | 같음 |
 | 2. 설치·설정 | `/plugin install baton@<마켓플레이스 이름>` → 대화상자에서 `server_url`, `token`(masked), `ca_sha256` [문서: plugins/components "When the configuration dialog appears"] | 같음(5.10절, OS 공통) | 같음(WSL 쪽) | 같음 |
-| 3. 첫 세션과 재시작 | 첫 세션: 런처가 `ca.pem`(지문 대조)과 본 바이너리(SHA-256 검증)를 빌드서버에서 받아 설치한다. MCP는 도구 0개의 스텁이라 메일 도구는 **재시작(`/restart`) 1회 뒤** 생긴다(U-7). 메일을 받으려면 그 세션에서 `/baton:join` 으로 등록한다(DIST.md 4.3절). | 같음. 런처는 Go 런처 exe(`libexec/baton.exe`). PowerShell·Git Bash·`curl.exe` 불필요(DIST.md 10절) | 같음(WSL 안에서는 Linux 런처) | 같음 |
+| 3. 첫 세션과 재시작 | 첫 세션: 런처가 `ca.pem`(지문 대조)과 본 바이너리(SHA-256 검증)를 빌드서버에서 받아 설치한다. bridge 가 같은 잠금으로 설치를 기다렸다가 본 바이너리로 떠서 메일 도구는 **`/restart` 1회**에 생긴다(U-7. 실패 시에만 스텁, `/mcp` 재연결). 메일을 받으려면 그 세션에서 `/baton:join` 으로 등록한다(DIST.md 4.3절). | 같음. 런처는 Go 런처 exe(`libexec/baton.exe`). PowerShell·Git Bash·`curl.exe` 불필요(DIST.md 10절) | 같음(WSL 안에서는 Linux 런처) | 같음 |
 | 4. 점검 | `/baton:doctor`: TLS 핀, 토큰, CA 지문, 본 바이너리 SHA, 세션 등록 | 같음 | 같음. 내부 DNS가 안 되면 `server_url`에 IP를 넣는다. | 같음 |
 | 실행 차단 위험 | Gatekeeper: 본 바이너리를 git이 아니라 sh 런처가 curl로 내려받으므로 "git clone 파일에는 quarantine이 없다"는 전제는 쓰지 못한다. curl 다운로드에는 quarantine 속성이 붙지 않고 Go 링커가 darwin/arm64를 ad-hoc 서명한다고 보지만 둘 다 합리적 가정이고 미실측이다(확인: M0 #14에서 받은 바이너리에 `xattr`로 속성 확인, DIST.md 9.2절) | SmartScreen·Defender, 조직의 AppLocker·WDAC가 사용자 프로필 exe를 막을 수 있다(미확인, M0). 대상은 서명 없는 Go 런처 exe(약 7.0MB, 플러그인 캐시 안)와 런처가 받은 본 바이너리다. 런처가 막히면 훅·MCP가 실패한다(DIST.md R4, M0-16 대기) | 없음 | 없음 |
 | sudo/관리자 | 1~4 불필요 | 1~4 불필요 | 1~4 불필요 | 1~4 불필요 |
@@ -863,7 +863,7 @@ web 쪽에서 user.id를 string으로 받고 있는데 …
 2. 플러그인 마켓플레이스 저장소를 어디에 둘 것이며, 전원이 clone할 수 있는가?
    - **결정(U13): GitHub 공개 저장소를 마켓플레이스로 쓴다.** 서버·클라이언트·플러그인 소스를 한 저장소에 공개해 투명성을 확보한다. 저장소에 본 바이너리·서버 주소·`ca.pem`·토큰을 넣지 않는다(Windows 런처 exe 1개만 예외, 아래 U-11). 알려진 위험: 조직 코드의 외부 공개 정책 적합성, 저장소 소유 계정 탈취 시 공급망 위험(SHA-256 고정은 바이너리만 지키고 런처·훅 변조는 못 막는다), 팀원 PC의 github.com 접근 필요(10절, U31).
    - **결정(U16·U29): 실행 파일(합계 약 61MB)은 git에 올리지 않는다.** 서버 `baton serve`가 같은 HTTPS 포트에서 핀 검증 TLS로 직접 배포하고, 런처가 처음 실행 때 받아 SHA-256을 검증한다. 기대값은 플러그인 저장소에 고정해 배포원과 분리한다. 세부는 `docs/DIST.md` 3판으로 확정됐다(5.12절 요약).
-   - **결정(DIST.md 1.1절 U-5~U-12):** CA 신뢰는 `userConfig.ca_sha256`을 관리자가 토큰과 함께 DM으로 전달한다(U-5). Windows는 Git Bash 없이도 지원한다(U-6). 첫 설치 세션의 재시작 1회를 수용한다(U-7). 저장소 보호(2FA·패스키, force-push 금지, main ruleset)는 저장소 소유자가 직접 설정한다(U-8). **Windows 런처 exe 1개를 공개 저장소에 넣는다(U-11).** 이에 따라 PowerShell 런처 계획은 폐기됐다.
+   - **결정(DIST.md 1.1절 U-5~U-12):** CA 신뢰는 `userConfig.ca_sha256`을 관리자가 토큰과 함께 DM으로 전달한다(U-5). Windows는 Git Bash 없이도 지원한다(U-6). 첫 설치는 `/restart` 1회로 끝난다(U-7). 저장소 보호(2FA·패스키, force-push 금지, main ruleset)는 저장소 소유자가 직접 설정한다(U-8). **Windows 런처 exe 1개를 공개 저장소에 넣는다(U-11).** 이에 따라 PowerShell 런처 계획은 폐기됐다.
 3. 토큰 1회 전달에 쓸 채널(조직 메신저 DM, 대면)과 서버 관리자(토큰 발급·CA 키 보관 책임자)를 누구로 할 것인가? `server_url`·`ca_sha256`도 같은 채널로 전달한다(DIST.md U-5, 4.3절).
 4. 백업 사본을 둘 두 번째 저장소(다른 호스트·NAS)가 있는가?
 5. 본문 30일 삭제, 봉투 180일, 감사 365일이라는 기본 보존 기간이 조직의 정보보호 정책과 맞는가? 소스 코드 조각이 메일 본문으로 오가는 것에 제약이 있는가?

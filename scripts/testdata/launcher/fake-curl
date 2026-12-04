@@ -21,7 +21,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo "curl${insecure:+ insecure}${cacert:+ cacert} $url" >> "$FAKE_LOG"
-echo "curl maxfilesize=$maxfs url=$url" >> "$FAKE_LOG.args"
+echo "curl maxfilesize=$maxfs url=$url maxtime=$maxtime" >> "$FAKE_LOG.args"
+# FAKE_CURL_SLEEP: 서빙 전에 그 초만큼 쉰다(동시 설치 경합 시험용).
+[ -z "${FAKE_CURL_SLEEP:-}" ] || sleep "$FAKE_CURL_SLEEP"
 case ${FAKE_MODE:-} in
   hang) sleep "${maxtime:-1}"; exit 28 ;;
   tls) exit 60 ;;

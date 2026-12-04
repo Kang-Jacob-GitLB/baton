@@ -18,6 +18,13 @@ if [ -n "${FAKE_SLEEP:-}" ]; then
   printf '%s\n' "${BATON_LAUNCHER_PID-unset}" > "$FAKE_PIDFILE.lpid"
   exec sleep "$FAKE_SLEEP"
 fi
+# FAKE_MCP: bridge 로 불리면 줄마다 도구 1개짜리 tools/list 응답(id 1)을 낸다. 아무 잡음도 앞에 쓰지 않는다(MCP 채널 시험용).
+if [ -n "${FAKE_MCP:-}" ] && [ "${1:-}" = bridge ]; then
+  while IFS= read -r _l; do
+    printf '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"fake_tool"}]}}\n'
+  done
+  exit 0
+fi
 printf 'args=%s\n' "$*"
 printf 'LAUNCHED=%s ABI=%s JUST=%s PARENT=%s LPID=%s\n' "${BATON_LAUNCHED-unset}" "${BATON_LAUNCHER_ABI-unset}" "${BATON_JUST_INSTALLED-unset}" "${BATON_PARENT_PID-unset}" "${BATON_LAUNCHER_PID-unset}"
 if [ -n "${FAKE_JSON:-}" ]; then

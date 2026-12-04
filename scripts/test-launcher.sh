@@ -636,7 +636,7 @@ for entry in $SHELLS; do
   eq "그 밖 stdout ($name)" "" "$OUT"
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" -- launcher version
   eq "launcher version 종료 ($name)" 0 $RC
-  eq "launcher version 출력 ($name)" 'launcher=sh-L1 abi=1' "$OUT"
+  eq "launcher version 출력 ($name)" 'launcher=sh-L2 abi=1' "$OUT"
   run_l "$sh_cmd" "$C/root" "$C/data" "$T/shim-base" -- launcher bogus
   eq "launcher 모르는 하위 명령 ($name)" 1 $RC
 done
@@ -1164,6 +1164,139 @@ run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" -- hook session-start
 kill $holder 2>/dev/null
 has "경합: session-start JUST_INSTALLED" 'JUST=1' "$OUT"
 eq "경합: 직접 내려받지 않음" 0 "$(wc -l < "$T/curl.log" | tr -d ' ')"
+
+# bridge 가 본 바이너리 없이 뜨면 스텁으로 굳지 않고 설치를 마친 뒤 본 바이너리 bridge 를 실행한다(/restart 한 번).
+# stdout 은 MCP 채널이라 bootstrap 출력이 한 바이트도 섞이면 안 된다(첫 줄부터 JSON-RPC).
+BRIDGE_REQ='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+newcase bridge-install
+with_stdin "$BRIDGE_REQ"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MCP=1 -- bridge
+with_stdin ''
+eq "bridge 설치: 종료" 0 $RC
+eq "bridge 설치: stdout 은 본 바이너리의 JSON-RPC 한 줄뿐" '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"fake_tool"}]}}' "$OUT"
+hasnt "bridge 설치: 스텁이 아니다" 'baton-setup' "$OUT"
+check "bridge 설치: 본 바이너리 설치" test -x "$C/data/bin/v/$BINSHA/baton"
+check "bridge 설치: ca.pem 설치" cmp -s "$SRV/ca.pem" "$C/data/ca.pem"
+check "bridge 설치: 잠금 해제" test ! -e "$C/data/bin/.install.lock"
+check "bridge 설치: 실패 기록·안내 표식 없음" test ! -e "$C/data/bin/.bootstrap-notice" -a ! -e "$C/data/bin/.bootstrap-error"
+# .mcp.json 환경(BATON_*)만 있어도 같은 설정·같은 DATA 로 설치한다
+newcase bridge-env
+with_stdin "$BRIDGE_REQ"
+env -i PATH="$P_ALL" HOME="$T" CLAUDE_PLUGIN_ROOT="$C/root" BATON_DATA="$C/data" BATON_CA="$C/data/ca.pem" \
+  BATON_SERVER=https://127.0.0.1:7443 BATON_CA_SHA256="$CASHA" BATON_TOKEN=x FAKE_SRV="$SRV" FAKE_LOG="$T/curl.log" FAKE_MCP=1 \
+  /bin/sh "$C/root/libexec/baton" bridge < "$T/stdin.in" > "$T/out" 2> "$T/err"
+with_stdin ''
+eq "bridge BATON_* 환경: 본 바이너리 응답" '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"fake_tool"}]}}' "$(cat "$T/out")"
+# 다운로드 실패: 시간 안에 스텁으로 응답하고(첫 줄부터 JSON-RPC, 새 안내문) 실패를 기록한다
+newcase bridge-fail
+with_stdin '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}'
+start=$(date +%s)
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MODE=hang BATON_BOOTSTRAP_BUDGET=3 -- bridge
+with_stdin ''
+spent=$(($(date +%s) - start))
+eq "bridge 다운로드 실패: 종료 0" 0 $RC
+case $OUT in '{"jsonrpc":"2.0"'*) ok ;; *) nok "bridge 다운로드 실패: 첫 줄이 JSON-RPC 가 아님: $OUT" ;; esac
+has "bridge 다운로드 실패: 스텁 안내" '아직 설치하지 못했다' "$(printf '%s' "$OUT" | python3 -I -c 'import sys,json; print(json.loads(sys.stdin.readline())["result"]["instructions"])')"
+check "bridge 다운로드 실패: 실패 기록" test -s "$C/data/bin/.bootstrap-error"
+check "bridge 다운로드 실패: 안내 표식은 남기지 않는다(session-start 안내를 가리지 않는다)" test ! -e "$C/data/bin/.bootstrap-notice"
+check "bridge 다운로드 실패(멈추는 서버): 총 ${spent}초 <= 예산 3 + 여유 2" test "$spent" -le 5
+# 멈추는 서버: 예산(BATON_BOOTSTRAP_BUDGET) 안에 스텁으로 응답한다
+newcase bridge-hang
+with_stdin "$BRIDGE_REQ"
+start=$(date +%s)
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MODE=hang BATON_BOOTSTRAP_BUDGET=4 -- bridge
+with_stdin ''
+spent=$(($(date +%s) - start))
+has "bridge 멈추는 서버: 스텁 응답" '"tools":[]' "$OUT"
+check "bridge 멈추는 서버: 총 ${spent}초 <= 예산 4 + 여유 2" test "$spent" -le 6
+# 직전 실패 5분 안이면 네트워크를 쓰지 않고 스텁
+: > "$T/curl.log"
+with_stdin "$BRIDGE_REQ"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" -- bridge
+with_stdin ''
+has "bridge 쿨다운: 스텁" '"tools":[]' "$OUT"
+eq "bridge 쿨다운: 네트워크 없음" 0 "$(wc -l < "$T/curl.log" | tr -d ' ')"
+# M2: bridge 의 쿨다운은 30초다. 30초보다 오래된 실패면(/mcp 재연결) 다시 시도하고, 그 안이면 네트워크를 쓰지 않는다.
+newcase bridge-cool30
+mkdir -p "$C/data/bin"
+printf 'old\n%s\n' "$(($(date +%s) - 60))" > "$C/data/bin/.bootstrap-error"
+with_stdin "$BRIDGE_REQ"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MODE=net -- bridge
+with_stdin ''
+check "bridge 쿨다운 30초: 60초 전 실패면 다시 시도한다" test -s "$T/curl.log"
+: > "$T/curl.log"
+printf 'recent\n%s\n' "$(($(date +%s) - 10))" > "$C/data/bin/.bootstrap-error"
+with_stdin "$BRIDGE_REQ"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MODE=net -- bridge
+with_stdin ''
+has "bridge 쿨다운 30초: 10초 전 실패면 스텁" '"tools":[]' "$OUT"
+check "bridge 쿨다운 30초: 10초 전 실패면 네트워크를 쓰지 않는다" test ! -s "$T/curl.log"
+# L1: 잠금 보유자가 예산 끝 무렵에 풀면 남은 예산이 3초 미만이라 받지 않고 스텁으로 끝난다(fetch 최소 3초 보장이 예산을 넘기지 않게)
+newcase bridge-late
+mkdir -p "$C/data/bin/.install.lock"
+sleep 30 &
+holder=$!
+echo "$holder $(date +%s)" > "$C/data/bin/.install.lock/pid"
+( sleep 3; rm -rf "$C/data/bin/.install.lock" ) &
+with_stdin "$BRIDGE_REQ"
+start=$(date +%s)
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MODE=hang BATON_BOOTSTRAP_BUDGET=5 -- bridge
+with_stdin ''
+spent=$(($(date +%s) - start))
+kill $holder 2>/dev/null
+has "bridge 늦은 잠금 해제: 스텁 응답" '"tools":[]' "$OUT"
+check "bridge 늦은 잠금 해제: 남은 예산 3초 미만이면 받지 않는다" test ! -s "$T/curl.log"
+check "bridge 늦은 잠금 해제: 총 ${spent}초 <= 예산 5 + 여유 2" test "$spent" -le 7
+# 잠금이 일찍 풀리면 fetch 의 --max-time 은 남은 예산을 넘지 않는다
+newcase bridge-late2
+mkdir -p "$C/data/bin/.install.lock"
+sleep 30 &
+holder=$!
+echo "$holder $(date +%s)" > "$C/data/bin/.install.lock/pid"
+( sleep 1; rm -rf "$C/data/bin/.install.lock" ) &
+with_stdin "$BRIDGE_REQ"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_MODE=net BATON_BOOTSTRAP_BUDGET=6 -- bridge
+with_stdin ''
+kill $holder 2>/dev/null
+mt=$(sed -n 's/.*maxtime=\([0-9]*\)$/\1/p' "$T/curl.log.args" | head -n 1)
+check "bridge fetch --max-time(${mt:-없음}) <= 남은 예산 5" test -n "$mt" -a "${mt:-99}" -le 5
+# M1: session-start 가 잠금 대기 시간초과로 끝나도, 대기 중에 다른 설치(bridge 등)가 기록한 실패 원인이 있으면 그것으로 안내한다
+newcase ss-lockerr
+mkdir -p "$C/data/bin/.install.lock"
+sleep 30 &
+holder=$!
+echo "$holder $(date +%s)" > "$C/data/bin/.install.lock/pid"
+( sleep 1; printf '%s\n%s\n%s\n' 'baton: 서버에 연결할 수 없음' "$(date +%s)" 'baton: \uc11c\ubc84\uc5d0 \uc5f0\uacb0\ud560 \uc218 \uc5c6\uc74c' > "$C/data/bin/.bootstrap-error" ) &
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" BATON_BOOTSTRAP_BUDGET=3 -- hook session-start
+kill $holder 2>/dev/null
+eq "잠금 대기 시간초과 + 새 실패 기록: 종료 0" 0 $RC
+has "잠금 대기 시간초과 + 새 실패 기록: 그 원인으로 안내" '\uc11c\ubc84\uc5d0 \uc5f0\uacb0' "$OUT"
+check "잠금 대기 시간초과 + 새 실패 기록: systemMessage JSON 1개" test "$(json_docs "$OUT")" = 1
+# 대기를 시작하기 전에 있던 실패 기록은 새 원인이 아니므로 안내하지 않는다(다른 설치가 진행 중일 뿐)
+newcase ss-lockerr-old
+mkdir -p "$C/data/bin/.install.lock"
+sleep 30 &
+holder=$!
+echo "$holder $(date +%s)" > "$C/data/bin/.install.lock/pid"
+printf '%s\n%s\n%s\n' 'baton: 옛 실패' "$(($(date +%s) - 100))" 'baton: old' > "$C/data/bin/.bootstrap-error"
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" BATON_BOOTSTRAP_BUDGET=2 -- hook session-start
+kill $holder 2>/dev/null
+eq "잠금 대기 시간초과 + 옛 실패 기록: 안내 없음" "" "$OUT"
+# 동시 session-start 와 bridge: 같은 잠금을 써서 한 번만 받는다. 둘 다 본 바이너리까지 간다.
+newcase bridge-concurrent
+with_stdin "$BRIDGE_REQ"
+cp "$T/stdin.in" "$T/stdin.conc"
+with_stdin ''
+env -i PATH="$P_ALL" HOME="$T" CLAUDE_PLUGIN_ROOT="$C/root" CLAUDE_PLUGIN_DATA="$C/data" "$SHA_ENV" FAKE_SRV="$SRV" FAKE_LOG="$T/curl.log" FAKE_CURL_SLEEP=1 FAKE_MCP=1 \
+  /bin/sh "$C/root/libexec/baton" bridge < "$T/stdin.conc" > "$T/out.bridge" 2> "$T/err.bridge" &
+bpid=$!
+sleep 0.3
+run_l /bin/sh "$C/root" "$C/data" "$P_ALL" "$SHA_ENV" FAKE_CURL_SLEEP=1 -- hook session-start
+wait $bpid
+has "동시 설치: session-start 는 본 바이너리 실행" 'args=hook session-start' "$OUT"
+eq "동시 설치: bridge 는 본 바이너리 응답" '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"fake_tool"}]}}' "$(cat "$T/out.bridge")"
+eq "동시 설치: ca.pem 은 한 번만 받는다" 1 "$(grep -c '/dist/ca.pem' "$T/curl.log")"
+eq "동시 설치: 본 바이너리는 한 번만 받는다" 1 "$(grep -c "/dist/sha256/$BINSHA" "$T/curl.log")"
 
 # 예산: 응답이 멈추는 서버여도 총 시간이 예산을 넘지 않는다(시도 2번이어도 합산)
 newcase budget

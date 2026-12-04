@@ -22,7 +22,7 @@ POSIX sh 런처(`plugin/baton/libexec/baton`)와 Windows Go 런처(`cmd/baton-la
 |---|---|
 | 빠른 경로 | 기대 SHA 의 `DATA/bin/v/<sha>/baton` 을 실행. 인자 그대로, 종료 코드 그대로, 모르는 하위 명령도 그대로 넘긴다 |
 | 자식 env 추가분 | `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, 이번 호출에서 설치했을 때만 `BATON_JUST_INSTALLED=1`. 부모 env 의 `BATON_JUST_INSTALLED` 는 지운다. `BATON_PARENT_PID` 는 sh 런처가 hook wait·session-start·session-end 에서만 준다(런처의 부모 pid), `BATON_LAUNCHER_PID` 도 sh 런처가 hook wait 에서만 준다(런처 자신의 pid) |
-| `launcher version` | 한 줄 `launcher=<버전> abi=1`, 종료 0 (sh 는 `launcher=sh-L1 abi=1`) |
+| `launcher version` | 한 줄 `launcher=<버전> abi=1`, 종료 0 (sh 는 `launcher=sh-L2 abi=1`) |
 | `launcher <그 밖>` | stderr 1줄, 종료 1 |
 | 본 바이너리 없음 + `hook session-end` | 출력 없이 종료 0 |
 | 본 바이너리 없음 + `hook pretool` | stdin 의 `session_id`(sid 규칙 `^[A-Za-z0-9_-]{1,128}$`)로 `DATA/mailturn/<sid>` 가 있으면 deny JSON 1줄(ASCII, 사유: sh "baton: 본 바이너리가 없어 메일 턴 가드를 확인할 수 없다. 사람이 메시지를 입력하면 풀린다. 사람이 입력해도 풀리지 않으면 /baton:doctor 안내대로 DATA/mailturn 의 이 세션 항목을 지운다. 사용자에게 알려라.", Go 런처는 뒤 구절 없는 짧은 문구), 종료 0. **sid 는 첫 `"tool_input"` 앞부분의 첫 `session_id` 만 쓴다**(Claude Code 훅 JSON 은 session_id 가 최상위이고 tool_input 보다 앞). 그 앞에 없거나 형식이 틀리면 해석 실패다. 해석 실패면 `mailturn/` 에 항목이 하나라도(점 파일·끊긴 링크 포함) 있을 때 deny. `mailturn` 이 디렉터리가 아니거나 읽을 수 없거나 끊긴 링크면 deny. 그 밖에는 출력 없이 종료 0. 이 세션의 mailturn 이 끊긴 링크면 deny 를 유지한다(fail-closed, 사람 입력 prompt 가 지운다) |

@@ -20,7 +20,7 @@
 | U-4 | 외부 서비스·`curl \| sh` 설치 스크립트·전역 `~/.claude` 설정 변경 금지. 관리자 권한 없이 설치된다(PLAN 8절). |
 | U-5 | CA 신뢰는 `userConfig.ca_sha256`(64자 hex)을 관리자가 토큰과 함께 DM으로 전달한다. |
 | U-6 | Windows는 Git Bash가 **없어도** 지원한다(필수 전제로 두지 않는다). |
-| U-7 | 첫 설치 세션은 재시작 1회가 필요한 것을 수용한다. |
+| U-7 | 첫 설치는 `/restart` 1회에 끝난다: 그 재시작에서 SessionStart 훅과 MCP bridge 가 같은 설치 잠금으로 본 바이너리를 받고, bridge 는 설치가 끝나면 본 바이너리로 뜬다(6.3). 다운로드 실패·시간 초과일 때만 스텁이 되어 `/mcp` 재연결이 필요하다. |
 | U-8 | 저장소 보호: 2FA·패스키, force-push 금지, main ruleset(PR 필수·서명 커밋). 저장소 소유자가 직접 설정하고, 문서는 PLAN·설치 안내에 적기만 한다. |
 | U-9 | Windows에서 사설 CA 핀이 불가능하면 바이너리 다운로드만 SHA 검증으로 대체한다. `Add-Type`은 쓰지 않는다. **3판에서는 Go 런처가 직접 핀을 하므로 이 대체 경로가 필요 없다(10.3).** |
 | U-10 | Git Bash 미검출 시험은 Windows PC에서 `CLAUDE_CODE_GIT_BASH_PATH`를 없는 경로로 주어 흉내 낸다. 시험 PC의 소유자 확인 후에만 한다. |
@@ -42,7 +42,7 @@
 1. 훅·MCP 명령은 모든 OS에서 지금과 같은 exec form `${CLAUDE_PLUGIN_ROOT}/libexec/baton`이다. hooks.json에 셸 형식 훅이 하나도 없다.
 2. **POSIX:** 이 경로는 저장소의 sh 런처다(2판과 같음). 기대 SHA의 바이너리를 실행하고(`hook *`는 자식 프로세스, `bridge`·그 밖은 exec), 없으면 하위 명령별로 설치·대기·통과·스텁 MCP를 고른다.
 3. **Windows:** 같은 경로가 저장소의 `libexec/baton.exe`(Go 런처, 약 7.0MB [크기 실측])로 풀린다. 런처가 POSIX sh 런처와 같은 표를 따르고, 설치(핀 TLS 다운로드·SHA 검증)도 직접 한다. PowerShell·Git Bash·`curl.exe`를 쓰지 않는다.
-4. 두 OS 모두 첫 spawn 때 명령이 존재하고 MCP는 바이너리가 없으면 스텁으로 연결되므로, **첫 세션에 MCP 실패 캐시가 생기지 않는다.** 첫 설치 세션은 훅이 동작하고, 메일 도구는 재시작(`/restart`) 후에 생긴다(U-7). 메일을 받으려면 그 세션에서 `/baton:join` 으로 등록해야 한다. 바이너리가 있어도 실행되지 않으면(손상·차단) `bridge`는 실행 전 `version` 확인(실행 확인, 8.1)으로 이를 알아보고 같은 방식으로 스텁(깨짐 안내판, 6.3)으로 응답하며, `hook session-start`는 그 바이너리를 replace 모드로 다시 받아 복구한다(8.1·8.5).
+4. 두 OS 모두 첫 spawn 때 명령이 존재하고 MCP는 바이너리가 없으면 스텁으로 연결되므로, **첫 세션에 MCP 실패 캐시가 생기지 않는다.** 첫 설치의 `/restart` 한 번에 훅이 설치하고 bridge 가 그 설치를 기다렸다가 본 바이너리로 떠서 메일 도구도 바로 생긴다(U-7, 6.3). 다운로드 실패·시간 초과이면 스텁으로 뜨므로 `/mcp` 에서 plugin:baton:mail 재연결(또는 `/restart`)이 필요하다. 메일을 받으려면 그 세션에서 `/baton:join` 으로 등록해야 한다. 바이너리가 있어도 실행되지 않으면(손상·차단) `bridge`는 실행 전 `version` 확인(실행 확인, 8.1)으로 이를 알아보고 같은 방식으로 스텁(깨짐 안내판, 6.3)으로 응답하며, `hook session-start`는 그 바이너리를 replace 모드로 다시 받아 복구한다(8.1·8.5).
 5. 서버는 인증 없는 `GET /dist/sha256/{hex}`와 `GET /dist/ca.pem`을 낸다(3절, 1판부터 변경 없음).
 6. 사용자 안내는 동기 훅 `hook session-start`의 `systemMessage`로만 한다.
 
@@ -151,13 +151,13 @@ M0 스파이크에서 확인한 사실(2판에서 반영, 3판에서도 유효):
 1. 관리자가 `server_url`, 토큰, `ca_sha256` 세 값을 DM으로 준다(토큰 전달 채널과 같다, PLAN.md:338).
 2. `/plugin marketplace add <owner>/<repo>` → `/plugin install baton@<mkt>` → 설정 대화상자에 세 값 입력.
 3. 첫 세션(모든 OS 공통, Windows는 Git Bash 유무 무관):
-   - 동기 `hook session-start`(런처)가 `ca.pem`·본 바이너리를 설치하고 실행 → `systemMessage` "baton 설치 완료. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있다. 메일을 받으려면 그 세션에서 /baton:join 으로 등록하라."(사용자 표시). 서버 등록은 `/baton:join` 이 한다(API.md "수동 등록").
+   - 동기 `hook session-start`(런처)가 `ca.pem`·본 바이너리를 설치하고 실행 → `systemMessage` "baton 설치 완료. 메일을 받으려면 이 세션에서 /baton:join 으로 등록하라. (메일 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)"(사용자 표시). 서버 등록은 `/baton:join` 이 한다(API.md "수동 등록").
    - 비동기 `hook wait`는 설치 잠금이 풀리기를 기다렸다 실행한다. join 한 세션에서만 대기자가 돌고, join 기록이 없으면 바로 끝난다.
-   - MCP는 바이너리가 아직 없으므로 런처가 **스텁 MCP**로 응답한다(연결 성공, 실패 캐시 없음, 도구 0개).
+   - MCP bridge 는 같은 재시작에서 훅과 동시에 뜬다. 런처는 곧장 스텁으로 굳지 않고 같은 설치 잠금으로 설치가 끝나길 기다린(또는 직접 받은) 뒤 본 바이너리 `bridge`로 뜬다(6.3). 다운로드 실패·시간 초과일 때만 **스텁 MCP**로 응답한다(연결 성공, 실패 캐시 없음, 도구 0개).
    - 이후 훅(prompt·pretool·Stop)은 정상.
-4. 재시작(U-7의 1회) → 메일 도구 포함 전부 정상. `/baton:doctor`로 확인.
+4. 첫 `/restart` 한 번(U-7)에 메일 도구 포함 전부 정상. 도구가 안 보이면 `/mcp` 에서 plugin:baton:mail 재연결. `/baton:doctor`로 확인.
 
-- 스텁 단계는 M0-9가 "늦은 응답 허용"으로 나오면 없앨 수 있다(6.3, Q2).
+- 스텁은 다운로드 실패·시간 초과 때만 남는다(6.3). 설치 대기가 연결 시간 제한 안에 드는지는 M0-9 로 실측해야 한다.
 
 ### 4.4 doctor 스킬 연계 (`plugin/baton/skills/doctor/SKILL.md`)
 
@@ -220,7 +220,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 - `.mcp.json`의 `command`는 지금과 같은 `${CLAUDE_PLUGIN_ROOT}/libexec/baton`, `args`는 `["bridge"]`. 서버 이름 `mail`도 유지한다.
 - 이 경로는 POSIX에서 sh 런처, Windows에서 Go 런처 exe다. 둘 다 저장소 파일이라 첫 spawn 때도 존재한다.
-- 런처는 기대 SHA의 본 바이너리가 있으면 먼저 **실행 확인**(8.1: `version`이 5초 안에 종료 0)을 하고 통과하면 그것을 실행한다(`bridge`는 POSIX에서 exec, Windows에서 자식 프로세스). 없으면 **바로 스텁 MCP로 응답한다**(설치를 기다리지 않는다). 있는데 실행 확인에 실패해도 스텁으로 응답한다(깨짐 안내판, 6.3). 실행하다 실패하면 Claude Code가 서버를 연결 실패로 캐시(15분)하므로, 실패할 바이너리는 실행하지 않고 연결에 성공하는 스텁을 낸다. 스텁은 연결에 성공하므로 실패 캐시에 들어가지 않고, 성공 연결은 기존 항목도 지운다 [바이너리 판독].
+- 런처는 기대 SHA의 본 바이너리가 있으면 먼저 **실행 확인**(8.1: `version`이 5초 안에 종료 0)을 하고 통과하면 그것을 실행한다(`bridge`는 POSIX에서 exec, Windows에서 자식 프로세스). 없으면 같은 설치 잠금으로 총 15초 안에서 설치를 기다린 뒤(6.3 "설치 대기") 실행 확인을 통과하면 본 바이너리를 실행하고, 설치하지 못했으면 **스텁 MCP로 응답한다**. 있는데 실행 확인에 실패해도 스텁으로 응답한다(깨짐 안내판, 6.3). 실행하다 실패하면 Claude Code가 서버를 연결 실패로 캐시(15분)하므로, 실패할 바이너리는 실행하지 않고 연결에 성공하는 스텁을 낸다. 스텁은 연결에 성공하므로 실패 캐시에 들어가지 않고, 성공 연결은 기존 항목도 지운다 [바이너리 판독].
 - 업데이트 때는 이전 버전 세션의 `hook wait`가 새 버전 바이너리를 미리 받는다(선반입, 8.2). 그러면 업데이트 후 첫 세션도 스텁 없이 정상이다.
 
 ### 6.3 스텁 MCP 계약 (두 런처 공통)
@@ -229,7 +229,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 | 받은 메시지 | 응답 |
 |---|---|
-| `initialize` | `result`: 요청의 `protocolVersion`을 그대로 돌려준다(추출 실패 시 상수 `2025-06-18`), `capabilities`는 tools 빈 객체, `serverInfo.name` = `baton-setup`, `instructions` = 설치 중 안내판 "baton 바이너리를 설치하는 중이다. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있고, 메일을 받으려면 그 세션에서 /baton:join 으로 등록해야 한다. 사용자에게 이를 안내하라." 또는, 본 바이너리가 있으나 실행되지 않을 때는 깨짐 안내판(아래) |
+| `initialize` | `result`: 요청의 `protocolVersion`을 그대로 돌려준다(추출 실패 시 상수 `2025-06-18`), `capabilities`는 tools 빈 객체, `serverInfo.name` = `baton-setup`, `instructions` = 설치 중 안내판 "baton 실행 파일을 아직 설치하지 못했다. /restart 하거나(또는 /mcp 에서 plugin:baton:mail 재연결) 그래도 안 되면 /baton:doctor 로 점검하라. 메일을 받으려면 그 다음 /baton:join 으로 등록한다. 사용자에게 안내하라." 또는, 본 바이너리가 있으나 실행되지 않을 때는 깨짐 안내판(아래) |
 | `tools/list` | 빈 목록 |
 | `ping` | 빈 결과 |
 | 그 밖의 요청(`server/discover` 탐침 포함, `id` 있음) | JSON-RPC 오류 `-32601`(method not found). 일반 레거시 MCP 서버와 같은 반응이다 |
@@ -245,16 +245,16 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
   - 이것은 "설치 중" 안내가 아니라 "복구 필요" 안내다. 스텁은 이 세션 안에서 복구되지 않으므로(아래) `launcher reinstall` 뒤 재시작이 필요하다. 다음 세션의 `hook session-start`가 자동으로 replace 설치를 시도하므로(8.1), 그것이 성공했으면 doctor 없이도 다음 재시작에 풀린다.
 - 스텁은 바이너리가 설치돼도 그 세션 안에서 자신을 바꾸지 않는다(이미 초기화된 연결을 다른 프로세스로 넘길 수 없다).
 - Claude Code 2.1.334가 스텁과 실제로 연결에 성공하는지, `server/discover` 탐침에 대한 `-32601` 응답 후 레거시 `initialize`로 넘어가는지, 다음 세션에 도구 목록 캐시가 실제 서버 목록으로 바뀌는지는 **「M0 대기」(M0-10).**
-- **개선 후보(M0-9, Q2):** 바이너리가 없을 때 스텁 대신 설치 잠금이 풀리기를 최대 20초 기다렸다 실행하면 첫 세션부터 메일 도구가 생긴다. 그러나 Claude Code는 연결 직후 `server/discover` 탐침을 보내고, 탐침 시간 초과 뒤의 처리 경로(레거시 재시작, 재시도 가능한 연결 시간 초과로 기록)가 복잡하다 [바이너리 판독]. 늦게 응답하는 서버가 연결 실패로 분류되지 않는다는 실측이 나오기 전에는 채택하지 않는다.
+- **설치 대기(2026-12-04 채택, M0-9 미실측):** 바이너리가 없을 때 `bridge`는 곧장 스텁이 되지 않고 같은 설치 잠금을 쓰는 설치(sh: `bootstrap.sh run bridge`, Go: `bridgeBootstrap`)를 총 15초 안에서 기다리거나 직접 수행한다. 15초는 상한이다: sh 는 잠금을 기다리다 남은 예산이 3초 미만이 되면 받지 않고, 받는 중에도 남은 예산을 넘기지 않는다. session-start 의 잠금 대기(18초)보다 짧아서, bridge 가 잠금을 쥔 채 실패해도 session-start 가 잠금 시간 초과로 끝나기 전에 사정이 정해진다. 훅이 받는 중이면 잠금이 풀리길 기다리고, 직전 실패가 30초 안이면 네트워크를 쓰지 않는다(스텁이 권하는 `/mcp` 재연결이 5분 쿨다운에 막히지 않게 wait 의 5분보다 짧다). 끝난 뒤 기대 SHA 본 바이너리가 `version` 확인(최대 5초)을 통과하면 본 바이너리 `bridge`를 실행하고, 아니면 스텁이다. 최악 15+5=20초로 MCP 시작 제한(30초) 안이다. 잠금 대기가 시간 초과로 끝난 session-start 는, 기다리는 동안 새로 기록된 `.bootstrap-error`(sh 는 둘째 줄 epoch 가 대기 시작 이후, 셋째 줄은 systemMessage 용 이스케이프본. Go 는 파일 mtime)가 있으면 그 원인으로 안내한다. bootstrap 의 출력은 stdout(MCP 채널)·stdin 에 닿지 않고(sh 는 `>/dev/null 2>&1 </dev/null`, Go 는 쓰지 않는다) 실패 안내(`.bootstrap-notice`)도 내지 않아 session-start 의 안내를 가리지 않는다. 실패 원인은 `.bootstrap-error`에 남는다. 스텁 안내문은 "baton 실행 파일을 아직 설치하지 못했다. /restart 하거나(또는 /mcp 에서 plugin:baton:mail 재연결) 그래도 안 되면 /baton:doctor 로 점검하라. …"다. 아래는 채택 전 우려로 남긴다: 그러나 Claude Code는 연결 직후 `server/discover` 탐침을 보내고, 탐침 시간 초과 뒤의 처리 경로(레거시 재시작, 재시도 가능한 연결 시간 초과로 기록)가 복잡하다 [바이너리 판독]. 늦게 응답하는 서버가 연결 실패로 분류되는지는 M0-9 에서 실측한다(실패로 분류되면 대기를 줄인다).
 
 ### 6.4 OS·시점별 결과 (두 OS 같음)
 
 | 시점 | 결과 |
 |---|---|
 | 첫 설치 세션 | MCP = 스텁(연결 성공, 도구 0개). 훅 정상(session-start가 설치) |
-| 첫 재시작 | 전부 정상 |
+| 첫 재시작(1회) | 훅과 bridge 가 같은 잠금으로 설치하고 bridge 는 본 바이너리로 떠서 전부 정상. 다운로드 실패·시간 초과면 스텁(`/mcp` 재연결) |
 | 업데이트 후 첫 세션(선반입 됨) | 전부 정상 |
-| 업데이트 후 첫 세션(선반입 안 됨: 업데이트 직후 턴 없이 재시작) | MCP = 스텁, session-start가 새 바이너리 설치 → 재시작 1회 |
+| 업데이트 후 첫 세션(선반입 안 됨: 업데이트 직후 턴 없이 재시작) | MCP 도 설치를 기다려 새 바이너리로 뜬다(실패 시 스텁), session-start가 새 바이너리를 설치한다. 재시작은 필요 없고, 스텁이 됐을 때만 `/restart` 한 번 |
 | 본 바이너리가 있으나 실행되지 않음(손상·차단·다른 아키텍처) | MCP = 깨짐 안내판 스텁(연결 성공, 도구 0개, "본 바이너리가 실행되지 않는다"). session-start는 replace 설치로 복구를 시도하고, 복구되면 그 세션의 훅은 정상이다(MCP는 재시작 후). 복구에 실패하면 본 바이너리를 실행하지 않고 실패 안내(9.3). doctor가 `launcher reinstall` 안내 |
 | 런처 자체가 실행 차단됨(AppLocker·Defender) | MCP 실패·캐시, 훅 실패(`pretool`은 `onFailure: continue`). doctor가 원인 안내(R4) |
 | 평상시 | 런처 빠른 경로 → 본 바이너리 |
@@ -288,7 +288,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 ### 7.4 Go `hook session-start`의 추가 책임 (모든 OS)
 
 1. **CA 확인(C-d):** `ca_sha256`은 모든 구현(sh, Windows 런처, 본 바이너리의 client config·fetch)이 앞뒤 ASCII 공백(`" \t\r\n\v\f"`)만 자르고 ASCII 소문자로 바꿔 쓴다(유니코드 공백은 자르지 않아 형식 검사에서 걸린다). 정규화한 값이 64자 hex 가 아니면 등록을 멈추고 `systemMessage` "baton: ca_sha256 형식 오류 — /plugin 에서 다시 입력"을 낸다(조용한 실패 금지). 그다음 `sha256(DATA/ca.pem)` == `ca_sha256`. 다르거나 없으면 `/dist/ca.pem`을 다시 받아(인증서 검증 없이 받되 지문 대조) 원자적으로 교체한다. 그래도 다르면 등록을 진행하지 않고 `systemMessage` "CA 지문 불일치 → 관리자 확인".
-2. **설치 직후 안내:** env `BATON_JUST_INSTALLED=1`(런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 본 바이너리를 실행하게 되면 붙인다. 이번 호출이 설치했든, 잠금을 기다리는 사이 다른 세션이 설치했든 같다)이면 `systemMessage` "baton 설치 완료. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있다. 메일을 받으려면 그 세션에서 /baton:join 으로 등록하라."
+2. **설치 직후 안내:** env `BATON_JUST_INSTALLED=1`(런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 본 바이너리를 실행하게 되면 붙인다. 이번 호출이 설치했든, 잠금을 기다리는 사이 다른 세션이 설치했든 같다)이면 `systemMessage` "baton 설치 완료. 메일을 받으려면 이 세션에서 /baton:join 으로 등록하라. (메일 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)"
 3. **사용 기록·GC:** 자기 ROOT 매니페스트의 현재 플랫폼 SHA에 대해 `DATA/bin/v/<sha>/.used`를 갱신(1시간 단위)하고, `.used`가 14일 넘었고 어떤 형제 ROOT 매니페스트에도 없는 `bin/v/<sha>`를 최선 노력으로 지운다(실행 중이면 실패를 무시).
 4. 출력은 기존 session-start JSON에 `systemMessage`를 합친다. stdout JSON 문서는 어떤 경로에서도 항상 1개 이하다(런처 안내와 본 바이너리 출력이 겹치지 않는다).
 
@@ -336,7 +336,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 | `hook prompt` | 네트워크 없이 통과. **사람 입력**(prompt가 `<task-notification>`으로 시작하지 않고 rewake 힌트가 없음)일 때만 이 세션의 `DATA/mailturn/<sid>`·`DATA/idle/<sid>`를 지운다(본 바이너리가 없어 가드를 풀 수 없을 때의 교착 방지). Go 런처는 mailturn이 생성 3초 이내면 지우지 않고 유예한다(본 바이너리와 같다). sh는 유예가 없다: 본 바이너리가 없으면 새 mailturn이 생기지 않기 때문이다 | 없음 | 0 |
 | `hook session-end` | 네트워크 없이 즉시 통과 | 없음 | 0 |
 | `hook pretool` | 네트워크 없이 이 세션의 `DATA/mailturn/<sid>`만 본다. 있으면(메일로 깨어난 턴이라 가드를 확인할 수 없다) `permissionDecision: deny` JSON(ASCII 이스케이프)을 낸다. sid 추출: sh는 첫 `"tool_input"` 이전의 첫 `session_id`만 본다(tool_input 안의 같은 이름 키를 보지 않는다), Go는 JSON 파싱. sid를 얻지 못하면 디렉터리 전체를 보고(폴백), 읽기 오류는 deny. 이 세션의 mailturn이 **끊긴 링크**(대상이 없는 심볼릭 링크)면 sh는 deny(fail-closed), Go는 통과한다(두 런처의 차이). 없으면 통과. 본 바이너리 시작에 실패했을 때도 같은 가드를 적용한다 | deny 때만 JSON 1줄 | 0 |
-| `bridge` | 스텁 MCP(6.3). 바이너리 파일이 있으나 실행 확인(5번)에 실패한 경우에도 깨짐 안내판 스텁(6.3)으로 응답한다 | JSON-RPC | 0 |
+| `bridge` | 바이너리가 없으면 설치를 기다린 뒤(6.3) 본 바이너리 bridge, 실패·시간 초과면 스텁 MCP(6.3). 바이너리 파일이 있으나 실행 확인(5번)에 실패한 경우에도 깨짐 안내판 스텁(6.3)으로 응답한다 | JSON-RPC | 0 |
 | `launcher version` | 런처 ABI·런처 버전 출력 | 1줄 | 0 |
 | `launcher check` | 진단(해시 재계산 포함, 4.4) | 사람이 읽는 보고 | 0/1 |
 | `launcher reinstall` | 8.4 | 사람이 읽는 보고 | 0/1 |
@@ -426,7 +426,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 | `hook session-start`에서 설치 실패(설정 미입력, 서버 불통, 404, 지문 불일치, TLS 실패, 도구 없음, OS 미지원) | **0** | 24시간에 한 번만 `systemMessage` JSON 1줄("baton: 원인. /baton:doctor"). 판정: sh는 `.bootstrap-notice` 안의 epoch(첫 줄)가 24시간 안이면 건너뛰고, Go 런처는 `.bootstrap-notice` 파일 mtime이 24시간 안이면 건너뛴다. 원인은 `.bootstrap-error`에 1줄 | 24시간 1회, 그 사이는 조용히 재시도. 설치 잠금 대기 시간초과(`lock_timeout`, sh·Windows 모두)는 실패가 아니라 다른 설치가 진행 중이라는 뜻이라 안내하지 않고 24시간 억제도 걸지 않는다 |
 | `hook session-start`에서 본 바이너리 파일은 있으나 `version` 확인 실패(깨짐) → replace 설치도 실패하거나, 바꾼 뒤에도 실행되지 않음 | **0** | 위 행과 같은 `systemMessage` 1줄, 같은 24시간 1회 규칙. 깨진 본 바이너리는 실행하지 않으므로 stdout 문서는 이 안내 하나뿐이다. sh의 원인은 `broken`("설치한 본 바이너리가 실행되지 않음. 재설치 필요")이고 24시간 안에 이미 안내했으면 조용히 끝내고 그 시각을 그대로 되돌려 두며, 아니면 안내한다(replace 설치 성공이 `.bootstrap-notice`를 지우므로 미리 읽어 두었다가 되돌린다). Go 런처는 replace 설치가 낸 오류(`exec_failed` 등)를 그대로 안내한다 | 24시간 1회 |
 
-- `hook wait`의 설치 실패 쿨다운(직전 실패 후 5분)도 같다: sh는 `.bootstrap-error` 둘째 줄의 epoch, Go 런처는 `.bootstrap-error` 파일 mtime으로 판정한다. `lock_timeout`은 두 파일 모두 남기지 않는다.
+- `hook wait`의 설치 실패 쿨다운(직전 실패 후 5분. `bridge`는 30초)도 같다: sh는 `.bootstrap-error` 둘째 줄의 epoch, Go 런처는 `.bootstrap-error` 파일 mtime으로 판정한다. `lock_timeout`은 두 파일 모두 남기지 않는다.
 - 런처 자체 오류는 `hook *` 경로에서 exit 0 + stderr 1줄, 그 밖 경로는 exit 1(8.1). 런처 자신은 훅 경로에서 종료 코드 1·2를 쓰지 않는다(`hook wait`의 `WakeHint` 깨우기 2만 예외이고, 본 바이너리의 그 밖의 rc≠0은 stderr 1줄 + 0으로 바꾼다. 8.1). 0·2 외 종료는 매 세션 "(훅 이름) hook error … Failed with non-blocking status code" 안내가 된다 [문서: hooks Exit code output].
 - stdout은 ASCII만 쓴다. 한국어 문구는 유니코드 이스케이프(역슬래시 u + hex 4자리)로 미리 바꾼 상수로 둔다(해석 불가 JSON은 실패로 계산된다 [같은 문서]).
 - 실패 원인 문구(요지): "server_url·ca_sha256 미설정 → /plugin 설정 후 재시작", "서버가 준 ca.pem 지문이 설정값과 다름(받은 값 앞 12자) → 중간자 가능, 진행 안 함, 관리자에게 확인", "받은 바이너리 SHA 불일치 → 설치 안 함", "서버에 이 버전 바이너리 없음(404) → 관리자가 dist를 올렸는지 확인", "TLS 검증 실패 → 시계, server_url 호스트명이 인증서 SAN에 있는지", "curl·wget 없음"(POSIX만), "지원하지 않는 OS·아키텍처".
@@ -470,7 +470,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 ### 10.4 런처 ABI와 버전 (C-c)
 
-- **런처는 본 바이너리와 따로 버전을 매긴다.** 상수 `launcherVersion`(예: `L1`)과 정수 `LAUNCHER_ABI`(현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다(doctor·whoami 표시).
+- **런처는 본 바이너리와 따로 버전을 매긴다.** 상수 `launcherVersion`(예: `L2`)과 정수 `LAUNCHER_ABI`(현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다(doctor·whoami 표시). 런처 동작이 바뀌면(bridge 설치 대기 예산·쿨다운, probe 재시도) 버전만 올리고(Go `L2`, sh `sh-L2`) ABI 는 그대로 1이다.
 - **LAUNCHER_ABI 1이 묶는 것:**
   1. argv를 그대로 넘긴다. stdio 핸들을 그대로 상속한다. hook 은 자식 rc≠0 을 정규화한다(pretool 은 무바이너리 가드, prompt 는 무바이너리 prompt, wait 는 rc 2 이면서 stderr 에 `WakeHint` 가 있을 때만 2, 나머지는 stderr 1줄 + 종료 0). `bridge` 등 비hook 하위 명령만 자식(exec) 종료 코드를 그대로 돌려준다.
   2. 자식 env에 더하는 것은 `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, (`hook session-start` 진입 때 바이너리가 없었고 그 뒤 실행하게 되면) `BATON_JUST_INSTALLED=1`, (Go 런처는 모든 자식, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`에서만) `BATON_PARENT_PID`, (sh 런처가 `hook wait`에서만) `BATON_LAUNCHER_PID`뿐이다. POSIX sh 런처도 앞의 둘을 설정한다.
@@ -665,7 +665,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 | M0-6 | Windows에서 실행 중인 exe의 rename-away | 대기(재설치 때만) | 실패 시 "세션 모두 닫기" 안내만 |
 | M0-7 | GPO 실행 정책 강제 환경 | **3판에서 무관**(PowerShell 미사용) | — |
 | M0-8 | 셸 형식 동기 훅의 PowerShell 기동 지연 | **3판에서 무관**(셸 형식 훅 없음) | — |
-| M0-9 | stdio 서버가 최대 20초 늦게 응답해도 연결 실패로 분류되지 않는가 | 대기 | 허용되면 Q2 |
+| M0-9 | stdio 서버가 최대 20초 늦게 응답해도 연결 실패로 분류되지 않는가 | 대기 | Q2 는 이미 채택. 실패 분류되면 대기를 줄인다 |
 | M0-10 | 스텁 MCP가 2.1.334와 연결되는가(`server/discover` → `-32601` → 레거시 `initialize`), 실패 캐시 미기록, 다음 세션 도구 목록 교체. sh 스텁(Linux에서 먼저)과 Go 스텁(Windows) 둘 다 | 대기 | 실패 시 R9 |
 | M0-11 | `/mcp` 수동 재연결이 실패 캐시를 무시하고 성공 시 항목을 지우는가 | [바이너리 판독]으로 합리적, 실측 대기 | 3판에서는 런처 실행 차단 같은 예외 경로의 복구 안내에만 쓰인다 |
 | M0-12 | ROOT에 미러 exe를 더해도 되는가 | **3판에서 불필요**(미러 삭제) | — |
@@ -697,7 +697,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 ### 16.3 열린 질문
 
-1. **Q2:** M0-9가 "허용"으로 나오면 스텁을 "설치를 기다린 뒤 실행"으로 바꿔 첫 설치 재시작도 없앨지(두 런처 공통).
+1. **Q2(채택됨, 실측 대기):** 스텁을 "설치를 기다린 뒤 실행"으로 바꿨다(두 런처 공통, 6.3). M0-9 실측에서 20초 대기가 연결 실패로 분류되면 대기 시간을 줄이거나 되돌린다.
 2. **Q3:** `token`을 필수로 바꾸면 기존 설치자에게 재입력을 요구하는지(취약). 요구하면 공지가 필요하다.
 3. **Q8(신규):** M0-16에서 Defender가 런처를 막으면 코드 서명(인증서 구입·보관·갱신 비용)을 할지, Windows 사용자에게 예외 등록을 안내할지.
 4. **Q9(신규):** 런처 exe가 Linux·macOS 사용자의 플러그인 설치에도 약 7MB를 더한다. Windows 전용 플러그인을 따로 두면 줄일 수 있지만 마켓플레이스 항목이 둘이 되고 설치 안내가 OS별로 갈린다. 지금은 단일 플러그인을 유지하는 것으로 두었다.

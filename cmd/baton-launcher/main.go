@@ -27,7 +27,7 @@ const (
 )
 
 // launcherVersion 은 빌드 때 -X main.launcherVersion 으로 주입한다(scripts/build-launcher.sh).
-var launcherVersion = "L1"
+var launcherVersion = "L2"
 
 // app 은 외부 세계(env·stdio·시계)를 한곳에 모아 시험에서 바꿔 끼울 수 있게 한다.
 type app struct {
@@ -48,6 +48,7 @@ type app struct {
 	sessionStartBudget time.Duration
 	waitLockBudget     time.Duration
 	waitInstallBudget  time.Duration
+	bridgeBudget       time.Duration // bridge 가 본 바이너리 없이 뜰 때 설치를 기다리는 총 시간. session-start 의 잠금 대기(18초)보다 짧고, version 확인(5초)을 더해 20초 안이다
 	probeTimeout       time.Duration // bridge·session-start 의 `version` 확인 제한(기본 5초)
 }
 
@@ -65,6 +66,7 @@ func newApp() *app {
 		sessionStartBudget: 18 * time.Second,
 		waitLockBudget:     60 * time.Second,
 		waitInstallBudget:  120 * time.Second,
+		bridgeBudget:       15 * time.Second,
 		probeTimeout:       5 * time.Second,
 	}
 }
@@ -117,7 +119,7 @@ func (a *app) run(args []string) int {
 	case "hook session-end":
 		return 0
 	case "bridge":
-		return runStub(a.stdin, a.stdout)
+		return a.bridgeBootstrap(cfg, args)
 	}
 	return a.fail(sub, "알 수 없는 명령 %q", sub)
 }

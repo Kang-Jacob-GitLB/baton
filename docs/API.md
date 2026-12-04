@@ -199,7 +199,7 @@ bin/old/                       재설치 때 rename-away 된 파일(Windows). PO
 | 이름 | 방향 | 의미 |
 |---|---|---|
 | `BATON_CA_SHA256` | 입력(`.mcp.json` env) | `ca_sha256`. 우선순위 `BATON_CA_SHA256` > `CLAUDE_PLUGIN_OPTION_CA_SHA256`. 모든 구현(sh, Windows 런처, 본 바이너리)이 앞뒤 ASCII 공백(`" \t\r\n\v\f"`)만 자르고 ASCII 소문자로 바꾼다. 64자 hex 가 아니면 session-start 가 등록을 멈추고 "ca_sha256 형식 오류"를 안내한다 |
-| `BATON_JUST_INSTALLED=1` | 두 런처 → 본 바이너리 | 런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 실행하게 되면(설치했든 다른 세션이 설치했든). hook session-start가 `systemMessage` "baton 설치 완료. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있다. 메일을 받으려면 그 세션에서 /baton:join 으로 등록하라."를 낸다 |
+| `BATON_JUST_INSTALLED=1` | 두 런처 → 본 바이너리 | 런처가 `hook session-start`에 진입했을 때 본 바이너리가 없었고 그 뒤 실행하게 되면(설치했든 다른 세션이 설치했든). hook session-start가 `systemMessage` "baton 설치 완료. 메일을 받으려면 이 세션에서 /baton:join 으로 등록하라. (메일 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)"를 낸다 |
 | `BATON_LAUNCHED=1` | 두 런처 → 본 바이너리 | 런처를 거쳐 실행됨(본 바이너리 실행 때마다) |
 | `BATON_PARENT_PID=<pid>` | 두 런처 → 본 바이너리 | 런처의 부모(Claude) pid(두 런처 모두 준다. Go 런처는 모든 자식에게, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`에서만). 본 바이너리의 부모 감시가 이 값을 우선해 대기자가 Claude 종료 뒤에 남지 않게 하고, session-start·session-end 는 /clear 인계(`carry/<pid>.json`)의 키로 쓴다 |
 | `BATON_LAUNCHER_PID=<pid>` | sh 런처 → 본 바이너리 | sh 런처 자신의 pid(`hook wait`에서만, sh 런처만 준다). 런처가 SIGKILL로 죽으면 정리 trap이 돌지 못해 대기자가 고아로 깨움을 삼키므로, 부모 감시가 이 pid도 봐서 둘 중 하나라도 죽으면 종료한다 |
@@ -219,7 +219,7 @@ bin/old/                       재설치 때 rename-away 된 파일(Windows). PO
 | `hook prompt` | 네트워크 없이 통과. **사람 입력**(prompt가 `<task-notification>`으로 시작하지 않고 rewake 힌트가 없음)일 때만 이 세션의 `DATA/mailturn/<sid>`·`DATA/idle/<sid>`를 지운다(교착 방지). Go는 mailturn이 생성 3초 이내면 유예, sh는 유예 없음(본 바이너리가 없으면 새 mailturn이 생기지 않는다) | 없음 | 0 |
 | `hook session-end` | 네트워크 없이 즉시 통과 | 없음 | 0 |
 | `hook pretool` | 네트워크 없이 이 세션의 `DATA/mailturn/<sid>`만 본다(sid 추출: sh는 첫 `"tool_input"` 이전의 첫 `session_id`, Go는 JSON 파싱. 실패 시 디렉터리 전체 폴백, 읽기 오류는 deny). 있으면 가드를 확인할 수 없으므로 `permissionDecision: deny` JSON(ASCII 이스케이프)을 낸다. 이 세션의 mailturn이 끊긴 링크면 sh는 deny(fail-closed), Go는 통과. 본 바이너리 시작 실패 때도 같은 가드. 없으면 통과 | deny 때만 JSON 1줄 | 0 |
-| `bridge` | 스텁 MCP. 본 바이너리 파일이 있으나 실행 확인에 실패한 경우에도 깨짐 안내판 스텁으로 응답한다 | JSON-RPC | 0 |
+| `bridge` | 본 바이너리 없으면 설치를 기다린 뒤 본 바이너리 bridge, 설치 실패·시간 초과면 스텁 MCP. 본 바이너리 파일이 있으나 실행 확인에 실패한 경우에도 깨짐 안내판 스텁으로 응답한다 | JSON-RPC | 0 |
 | `launcher version` | 런처 ABI·런처 버전 출력 | 1줄 | 0 |
 | `launcher check` | 진단(해시 재계산 포함) | 사람이 읽는 보고 | 0/1 |
 | `launcher reinstall` | 재설치 후 재시작 안내. 두 런처 모두 설치 잠금 안에서 현재 매니페스트 SHA의 `bin/v/<sha>`와 `bin/platform`(POSIX)만 `bin.old-*`로 옮기고(Windows는 현재 `baton.exe`→`bin\old\baton-<시각>.exe` rename-away) 스테이징 → 교체 → `version` 확인 → 실패 시 원복한다(다른 버전의 `bin/v/<sha>`는 보존, `DATA/bin` 전체를 옮기지 않는다). rename 실패 시 "다른 Claude Code 세션을 모두 닫은 뒤 다시 실행" 안내 | 사람이 읽는 보고 | 0/1 |
@@ -241,11 +241,11 @@ bin/old/                       재설치 때 rename-away 된 파일(Windows). PO
 6. 성공하면 `.bootstrap-error`·`.bootstrap-notice`를 지우고, 실패하면 원인 1줄을 `.bootstrap-error`에 쓴다.
 
 ### 스텁 MCP 계약 (두 런처 공통)
-`bridge`를 부를 때 기대 SHA의 본 바이너리가 없으면 런처가 설치를 기다리지 않고 바로 스텁으로 응답한다(파일은 있으나 실행되지 않을 때는 아래 "깨짐 안내판"). 스텁은 연결에 성공하므로 첫 세션에 MCP 연결 실패(15분 캐시)가 생기지 않는다. 줄 단위 JSON-RPC 2.0(stdio). **도구를 하나도 내지 않는다**(다음 세션에 실제 서버로 바뀔 때 도구 목록 캐시에 스텁 도구가 남지 않게). 안내는 `initialize`의 `instructions`와 session-start의 `systemMessage`로 한다.
+`bridge`를 부를 때 기대 SHA의 본 바이너리가 없으면 런처는 같은 설치 잠금으로 총 15초(상한, 이어서 `version` 확인 5초) 안에서 설치를 기다리거나 직접 받은 뒤(출력은 stdout·stdin 에 닿지 않는다, 직전 실패 30초 안이면 네트워크를 쓰지 않는다) 본 바이너리가 실행되면 그것으로 `bridge`를 돌린다. 다운로드 실패·시간 초과일 때만 스텁으로 응답한다(파일은 있으나 실행되지 않을 때는 아래 "깨짐 안내판"). 스텁은 연결에 성공하므로 첫 세션에 MCP 연결 실패(15분 캐시)가 생기지 않는다. 줄 단위 JSON-RPC 2.0(stdio). **도구를 하나도 내지 않는다**(다음 세션에 실제 서버로 바뀔 때 도구 목록 캐시에 스텁 도구가 남지 않게). 안내는 `initialize`의 `instructions`와 session-start의 `systemMessage`로 한다.
 
 | 받은 메시지 | 응답 |
 |---|---|
-| `initialize` | `result`: 요청의 `protocolVersion`을 그대로 회신(추출 실패 시 `2025-06-18`), `capabilities`는 tools 빈 객체, `serverInfo.name` = `baton-setup`, `instructions` = "baton 바이너리를 설치하는 중이다. 메일 도구는 /restart(없으면 세션 재시작) 뒤 쓸 수 있고, 메일을 받으려면 그 세션에서 /baton:join 으로 등록해야 한다. 사용자에게 이를 안내하라." |
+| `initialize` | `result`: 요청의 `protocolVersion`을 그대로 회신(추출 실패 시 `2025-06-18`), `capabilities`는 tools 빈 객체, `serverInfo.name` = `baton-setup`, `instructions` = "baton 실행 파일을 아직 설치하지 못했다. /restart 하거나(또는 /mcp 에서 plugin:baton:mail 재연결) 그래도 안 되면 /baton:doctor 로 점검하라. 메일을 받으려면 그 다음 /baton:join 으로 등록한다. 사용자에게 안내하라." |
 | `tools/list` | 빈 목록 |
 | `ping` | 빈 결과 |
 | 그 밖의 요청(`id` 있음, `server/discover` 포함) | JSON-RPC 오류 `-32601` |
@@ -268,7 +268,7 @@ bin/old/                       재설치 때 rename-away 된 파일(Windows). PO
 바꿔야 하면 제자리 변경이 아니라 새 경로(예: `bin/v2/`)를 만들어 옛 버전과 공존시킨다.
 
 ### LAUNCHER_ABI 1
-Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매긴다(`launcherVersion` 예 `L1`, 정수 `LAUNCHER_ABI` 현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다. ABI 1이 묶는 것:
+Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매긴다(`launcherVersion` 예 `L2`, sh 런처는 `sh-L2`, 정수 `LAUNCHER_ABI` 현재 1). `launcher version`이 둘을 출력하고, 자식 env `BATON_LAUNCHER_ABI`로 본 바이너리에 알린다. ABI 1이 묶는 것:
 1. argv를 그대로 넘긴다. stdio 핸들을 그대로 상속한다. hook 은 자식 rc≠0 을 정규화한다(pretool 은 무바이너리 가드, prompt 는 무바이너리 prompt, wait 는 rc 2 이면서 stderr 에 `WakeHint` 가 있을 때만 2, 나머지는 stderr 1줄 + 종료 0). `bridge` 등 비hook 하위 명령만 자식(exec) 종료 코드를 그대로 돌려준다.
 2. 자식 env에 더하는 것은 `BATON_LAUNCHED=1`, `BATON_LAUNCHER_ABI=1`, (이번 호출에서 설치했으면) `BATON_JUST_INSTALLED=1`, (Go 런처는 모든 자식, sh 런처는 `hook wait`·`hook session-start`·`hook session-end`에서만) `BATON_PARENT_PID`, (sh 런처가 `hook wait`에서만) `BATON_LAUNCHER_PID`뿐이다. POSIX sh 런처도 앞의 둘을 설정한다.
 3. 읽는 입력은 env `CLAUDE_PLUGIN_ROOT`(없으면 자기 위치의 상위), `BATON_DATA` > `CLAUDE_PLUGIN_DATA`, `BATON_SERVER` > `CLAUDE_PLUGIN_OPTION_SERVER_URL` > 내장 기본값, `BATON_CA_SHA256` > `CLAUDE_PLUGIN_OPTION_CA_SHA256`와 위 버전 간 공유 계약뿐이다.

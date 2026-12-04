@@ -21,6 +21,8 @@ const (
 	// waitCooldown: 직전 설치 실패 뒤 이 시간 안에는 hook wait 가 네트워크를 쓰지 않는다.
 	// 대기자가 훅 실행마다 서버를 두드리지 않게 한다. session-start·launcher 명령은 무시한다.
 	waitCooldown = 5 * time.Minute
+	// bridgeCooldown: bridge 의 쿨다운은 짧다. 스텁이 권하는 /mcp 재연결·재시도가 막히지 않게 이 시간보다 오래된 실패면 다시 시도한다.
+	bridgeCooldown = 30 * time.Second
 )
 
 func notConfigured(msg string) *installError {
@@ -243,6 +245,7 @@ func (a *app) announce(cfg config, e *installError) {
 // 실패하면 종료 코드 0, 안내는 24시간 1회다.
 func (a *app) hookSessionStart(cfg config, args []string, broken bool) int {
 	const sub = "hook session-start"
+	began := a.now()
 	sha, e := a.prepare(cfg)
 	if e == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), a.sessionStartBudget)
@@ -256,11 +259,34 @@ func (a *app) hookSessionStart(cfg config, args []string, broken bool) int {
 		if path, _ := a.expectedBinary(cfg); path != "" && fileExists(path) && (!broken || a.probeOK(path)) {
 			return a.execBinary(cfg, sub, path, args, true)
 		}
+		// 잠금 대기가 시간 초과로 끝났어도 기다리는 동안 잠금을 쥔 설치(bridge 등)가 실패해 새 원인을 남겼으면 그것으로 안내한다.
+		if e.code == "lock_timeout" {
+			if prior := a.errorSince(cfg, began); prior != nil {
+				e = prior
+			}
+		}
 		a.announce(cfg, e)
 		return 0
 	}
 	a.clearFailure(cfg)
 	return a.execBinary(cfg, sub, binaryPath(cfg.data, sha), args, true)
+}
+
+// errorSince 는 since 이후에 기록된 .bootstrap-error 의 원인을 돌려준다. 없으면 nil 이다.
+func (a *app) errorSince(cfg config, since time.Time) *installError {
+	if cfg.data == "" {
+		return nil
+	}
+	st, err := os.Stat(errorFile(cfg.data))
+	if err != nil || st.ModTime().Before(since.Add(-time.Second)) { // 파일 시각 해상도 여유 1초
+		return nil
+	}
+	b, err := os.ReadFile(errorFile(cfg.data))
+	msg := strings.TrimSpace(string(b))
+	if err != nil || msg == "" {
+		return nil
+	}
+	return &installError{"prior_failure", msg}
 }
 
 // hookWait 는 설치 잠금이 풀리기를 기다리고(최대 60초), 그래도 없으면 스스로 설치한 뒤(예산 120초) 실행한다.
@@ -302,4 +328,41 @@ func (a *app) hookWait(cfg config, args []string) int {
 func (a *app) probeOK(path string) bool {
 	_, err := a.probe(path, a.probeTimeout)
 	return err == nil
+}
+
+// bridgeBootstrap 은 본 바이너리가 없을 때의 bridge 다. 곧장 스텁으로 뜨면 설치가 끝나도 도구가 붙지 않으므로,
+// MCP 시작 시간 안(bridgeBudget)에서 설치를 마치게 한다: SessionStart 훅이 받는 중이면 같은 잠금으로 기다리고, 아니면 직접 받는다.
+// 설치 중 출력은 하지 않는다 — stdout 은 MCP 채널이고 실패 원인은 .bootstrap-error 에 남는다.
+// 설치 후 본 바이너리가 실제로 뜨면 그것을 실행하고, 아니면(실패·시간 초과·실행 불가) 스텁으로 응답한다.
+func (a *app) bridgeBootstrap(cfg config, args []string) int {
+	if cfg.data != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), a.bridgeBudget)
+		defer cancel()
+		a.waitUnlocked(ctx, cfg.data)
+		// 잠금 대기 뒤에 쿨다운을 본다: 기다리는 동안 훅이 성공했으면 아래 재확인에서 잡히고, 실패했으면 직후라 쿨다운이 걸린다.
+		cooling := false
+		if path, _ := a.expectedBinary(cfg); path == "" || !fileExists(path) {
+			if st, err := os.Stat(errorFile(cfg.data)); err == nil && a.now().Sub(st.ModTime()) < bridgeCooldown {
+				cooling = true
+			}
+		}
+		if !cooling && ctx.Err() == nil {
+			if sha, e := a.prepare(cfg); e == nil {
+				if _, e = a.install(ctx, cfg, sha, false, false); e == nil {
+					a.clearFailure(cfg)
+				} else {
+					a.recordFailure(cfg, e)
+				}
+			} else {
+				a.recordFailure(cfg, e)
+			}
+		}
+	}
+	if path, _ := a.expectedBinary(cfg); path != "" && fileExists(path) {
+		if _, err := a.probe(path, a.probeTimeout); err != nil {
+			return a.bridgeBroken(cfg, err)
+		}
+		return a.execBinary(cfg, "bridge", path, args, false)
+	}
+	return runStub(a.stdin, a.stdout)
 }

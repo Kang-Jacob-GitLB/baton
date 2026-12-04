@@ -130,12 +130,30 @@ func (a *app) probe(path string, timeout time.Duration) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "version")
-	cmd.Env = childEnv(a.environ(), os.Getppid(), false)
-	cmd.WaitDelay = time.Second // 손자 프로세스가 파이프를 쥐어도 Output 이 끝나게 한다
-	out, err := cmd.Output()
+	var out []byte
+	// 방금 받은 exe 를 Defender 가 검사하는 중이면 시작이 ERROR_SHARING_VIOLATION 으로 실패한다(runChild 와 같다). 2초까지 재시도하되 timeout 안에서만 한다.
+	err := retrySharing(func(err error) bool { return ctx.Err() == nil && isSharingViolation(err) }, time.Now, time.Sleep, 2*time.Second, func() error {
+		cmd := exec.CommandContext(ctx, path, "version")
+		cmd.Env = childEnv(a.environ(), os.Getppid(), false)
+		cmd.WaitDelay = time.Second // 손자 프로세스가 파이프를 쥐어도 Output 이 끝나게 한다
+		var err error
+		out, err = cmd.Output()
+		return err
+	})
 	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 	return line, err
+}
+
+// retrySharing 은 try 가 isRetry 인 오류로 실패하는 동안 limit 안에서 100ms 간격으로 다시 시도한다. 마지막 결과를 돌려준다.
+func retrySharing(isRetry func(error) bool, now func() time.Time, sleep func(time.Duration), limit time.Duration, try func() error) error {
+	deadline := now().Add(limit)
+	for {
+		err := try()
+		if err == nil || !isRetry(err) || now().After(deadline) {
+			return err
+		}
+		sleep(100 * time.Millisecond)
+	}
 }
 
 // launcherReinstall 은 새 바이너리를 받아 검증한 뒤에만 옛것을 bin/old/ 로 rename-away 하고 바꾼다(8.4).

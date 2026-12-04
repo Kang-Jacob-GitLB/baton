@@ -64,7 +64,7 @@ baton serve --db ~/baton/data/mail.db --tls-dir ~/baton/tls \
    /plugin install baton@baton
    ```
    설정 대화상자에 `server_url`, `token`, `ca_sha256` 을 넣는다.
-3. 첫 세션에서 런처가 CA(지문 대조)와 본 바이너리(SHA-256 검증)를 서버에서 받아 설치한다. 메일 도구는 `/restart`(없으면 세션 재시작) 1회 뒤에 생긴다.
+3. 첫 세션에서 런처가 CA(지문 대조)와 본 바이너리(SHA-256 검증)를 서버에서 받아 설치한다. 첫 `/restart` 한 번에 설치와 메일 도구 연결이 끝난다(도구가 안 보이면 `/mcp` 에서 `plugin:baton:mail` 재연결).
 4. 메일을 쓸 대화마다 `/baton:join` 으로 등록한다. 자동 등록은 하지 않아서 등록하지 않은 대화는 서버에 보이지 않는다. 등록한 대화는 재개(`--resume`, `--continue`, compact, `/restart`, `/clear`)해도 다시 등록되고, 새 대화와 fork 는 등록되지 않는다. 등록을 끝내려면 `/baton:leave` 를 쓴다.
 5. `/baton:doctor` 로 서버·토큰·CA·본 바이너리·세션 등록을 점검한다.
 
