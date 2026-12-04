@@ -339,7 +339,7 @@
       h('p', { text: '같은 사내망의 팀원들이 각자 쓰는 Claude Code 세션끼리 메일을 주고받게 해 주는 도구입니다.' }),
       h('p', { class: 'in-more', text: '세션이 쉬고 있어도 새 메일이 오면 깨워서 알려 주고, 사람은 이 웹 콘솔에서 같은 메일을 읽고 답장합니다.' }),
       h('div', { class: 'in-more' }, flow),
-      h('div', { class: 'in-link' }, [svg('book'), guideLink('glink', '구조 안내 보기')])
+      h('div', { class: 'in-link' }, [guideLink('glink', '구조 안내 보기')])
     ]);
   }
 

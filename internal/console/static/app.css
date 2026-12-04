@@ -177,8 +177,8 @@ h4.sec::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
 .tl2 li::after { content: ""; position: absolute; left: 7px; top: 18px; bottom: -2px; width: 2px; background: repeating-linear-gradient(to bottom, #c3cdc7 0 4px, transparent 4px 8px); }
 .tl2 li.lk::after { background: var(--route); }
 .tl2 li:last-child::after { display: none; }
-.tl2 .th { display: flex; align-items: baseline; gap: 12px; }
-.tl2 .th b { font-size: 14.5px; }
+.tl2 .th { display: flex; align-items: center; gap: 12px; min-height: 20px; }
+.tl2 .th b { font-size: 14.5px; line-height: 20px; }
 .tl2 li:not(.done) .th b { color: var(--mute); font-weight: 600; }
 .tl2 time { margin-left: auto; font-size: 12.5px; color: var(--mute); white-space: nowrap; }
 .tl2 small { display: block; color: var(--mute); font-size: 12.5px; overflow-wrap: anywhere; }
@@ -279,10 +279,11 @@ dl.cfg dt { font-family: var(--mono); color: var(--mute); } dl.cfg dd { margin: 
 /* 단계 표시 */
 .steps { display: flex; list-style: none; margin: 0 0 24px; padding: 0; }
 .steps li { position: relative; flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
-.steps li::after { content: ""; position: absolute; top: 13px; left: calc(50% + 20px); right: calc(-50% + 20px); height: 2px; background: var(--rule); }
+.steps { --dot: 28px; --ln: 2px; }
+.steps li::after { content: ""; position: absolute; top: calc((var(--dot) - var(--ln)) / 2); left: calc(50% + var(--dot) / 2); right: calc(-50% + var(--dot) / 2); height: var(--ln); background: var(--rule); }
 .steps li:last-child::after { display: none; }
 .steps li.done::after { background: var(--route); }
-.steps .n { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #fff; border: 2px solid var(--rule-s); color: var(--mute); font-size: 13px; font-weight: 700; position: relative; z-index: 1; transition: all var(--ease); }
+.steps .n { display: grid; place-items: center; width: var(--dot); height: var(--dot); border-radius: 50%; background: #fff; border: 2px solid var(--rule-s); color: var(--mute); font-size: 13px; font-weight: 700; position: relative; z-index: 1; transition: all var(--ease); }
 .steps .l { font-size: 12.5px; color: var(--mute); font-weight: 600; }
 .steps li.done .n { background: var(--route); border-color: var(--route); color: #fff; }
 .steps li.cur .n { border-color: var(--route); color: var(--route); box-shadow: 0 0 0 4px rgba(214, 18, 126, .15); }
@@ -298,13 +299,14 @@ dl.cfg dt { font-family: var(--mono); color: var(--mute); } dl.cfg dd { margin: 
 .auth-intro { position: sticky; top: 24px; }
 .auth-intro h2 { margin: 0 0 8px; font-size: 18px; }
 .auth-intro p { margin: 0 0 8px; font-size: 14px; color: var(--mute); }
-.in-flow { list-style: none; margin: 16px 0 12px; padding: 0 0 0 4px; display: grid; gap: 0; }
-.in-flow li { position: relative; display: flex; flex-direction: column; padding: 0 0 14px 24px; font-size: 13px; }
-.in-flow li::before { content: ""; position: absolute; left: 2px; top: 5px; width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 3px solid var(--route); }
-.in-flow li::after { content: ""; position: absolute; left: 7px; top: 20px; bottom: -2px; width: 3px; border-radius: 2px; background: var(--sea); }
+.in-flow { --dot: 16px; --ln: 3px; --lh: 20px; list-style: none; margin: 16px 0 12px; padding: 0; display: grid; gap: 0; }
+.in-flow li { position: relative; display: flex; flex-direction: column; padding: 0 0 14px calc(var(--dot) + 8px); font-size: 13px; }
+/* 원과 선은 같은 기준(li 왼쪽 0)에서 시작하고, 선은 원 뒤로 이웃 원 중심까지 이어진다. 원 세로 중심 = 제목 줄(--lh) 가운데 */
+.in-flow li::before { content: ""; position: absolute; z-index: 1; box-sizing: border-box; left: 0; top: calc((var(--lh) - var(--dot)) / 2); width: var(--dot); height: var(--dot); border-radius: 50%; background: #fff; border: 3px solid var(--route); }
+.in-flow li::after { content: ""; position: absolute; box-sizing: border-box; left: calc((var(--dot) - var(--ln)) / 2); top: calc(var(--lh) / 2); bottom: calc(var(--lh) / -2); width: var(--ln); background: var(--sea); }
 .in-flow li:last-child { padding-bottom: 0; }
 .in-flow li:last-child::after { display: none; }
-.in-flow b { font-size: 14px; }
+.in-flow b { font-size: 14px; line-height: var(--lh); }
 .in-flow span { color: var(--mute); }
 .in-link { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .auth-card::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 8px; background: repeating-linear-gradient(135deg, var(--route) 0 12px, #fff 12px 20px, var(--sea) 20px 32px, #fff 32px 40px); }
@@ -431,11 +433,12 @@ a.glink { color: var(--route-d); font-weight: 700; text-decoration: underline; t
 .gul li { margin: 4px 0; overflow-wrap: anywhere; }
 .gsteps { list-style: none; margin: 16px 0; padding: 0; }
 .gsteps > li { position: relative; padding: 0 0 20px 52px; }
-.gsteps > li::before { content: ""; position: absolute; left: 15px; top: 32px; bottom: 0; width: 3px; border-radius: 2px; background: var(--sea); }
+.gsteps { --dot: 34px; --ln: 4px; }
+.gsteps > li::before { content: ""; position: absolute; box-sizing: border-box; left: calc((var(--dot) - var(--ln)) / 2); top: calc(var(--dot) / 2); bottom: calc(var(--dot) / -2); width: var(--ln); background: var(--sea); }
 .gsteps > li:last-child { padding-bottom: 0; }
 .gsteps > li:last-child::before { display: none; }
-.gn { position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: #fff; border: 3px solid var(--route); color: var(--route-d); font-weight: 800; font-size: 15px; box-shadow: 0 0 0 4px var(--bg); }
-.gb h3 { margin: 4px 0 6px; font-size: 16px; }
+.gn { position: absolute; z-index: 1; left: 0; top: 0; display: grid; place-items: center; width: var(--dot); height: var(--dot); border-radius: 50%; background: #fff; border: 3px solid var(--route); color: var(--route-d); font-weight: 800; font-size: 15px; }
+.gb h3 { margin: 0 0 6px; font-size: 16px; line-height: var(--dot); }
 .gb > :last-child { margin-bottom: 0; }
 .gcb { position: relative; margin: 8px 0; }
 .gcode { margin: 0; padding: 12px 96px 12px 16px; background: var(--ink); color: var(--bg); border-radius: 10px; font-family: var(--mono); font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
