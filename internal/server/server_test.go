@@ -284,11 +284,16 @@ func TestRecipientResolution(t *testing.T) {
 	if r.status != 201 || r.body["to"].([]any)[0] != st.name {
 		t.Fatalf("단일: %d %v", r.status, r.body)
 	}
-	// 없는 사람 / 없는 세션 / 세션 없는 사람 → 404
-	for _, to := range []string{"nobody", "grace.ws01.web#9", "grace.ws99.web", "ghost"} {
+	// 없는 사람 / 없는 세션 → 404
+	for _, to := range []string{"nobody", "grace.ws01.web#9", "grace.ws99.web"} {
 		if r := e.send(j, map[string]any{"to": []string{to}}); r.status != 404 {
 			t.Fatalf("%s: %d %v", to, r.status, r.body)
 		}
+	}
+	// 세션 없는 사람 → 그 사람의 콘솔 수신함으로 푼다(콘솔 비밀번호가 있을 때)
+	e.setPW("ghost")
+	if r := e.send(j, map[string]any{"to": []string{"ghost"}}); r.status != 201 || r.body["to"].([]any)[0] != "ghost.console" {
+		t.Fatalf("ghost: %d %v", r.status, r.body)
 	}
 	// 수신자 5명 → 400
 	if r := e.send(j, map[string]any{"to": []string{"a1", "a2", "a3", "a4", "a5"}}); r.status != 400 {

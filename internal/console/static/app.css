@@ -771,6 +771,7 @@ button.bt-brand, a.bt-brand { border: 0; background: none; padding: 0; font: inh
 .bt-who.is-adm { background: var(--tint); }
 .bt-bar :focus-visible { outline-color: var(--route); }
 .bt-bar .bt-btn.is-icon { color: var(--ink-2); }
+.bt-bar .bt-btn.is-icon.is-on { color: var(--route-d); background: var(--tint); border-color: var(--track-t); } /* 알림 켜짐 */
 /* 인쇄·초점 등 공용 */
 a.bt-link { text-decoration: underline; }
 
