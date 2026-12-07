@@ -494,6 +494,10 @@ baton/                         # 공개 저장소 (Go 1 모듈)
 
 설계·결정은 [ROOMS-PLAN.md](ROOMS-PLAN.md), 계약은 [API.md](API.md)(방 엔드포인트·`POST /v1/messages` 방 글·`/v1/rooms*`). 구현 요점: 방 글은 `messages` 한 행(`room_id≠0`)이고 접근은 수신 행이 아니라 **현재 참여 여부**로 판정한다. 판정 지점은 `Tx.envelopes()`(봉투 단일 관문), `CanRead`, `IsParticipant`, `PersonIsParty`, `PersonParticipates` 이고 모두 `IsRoomMember` 를 쓴다. 팀 현황·요약·KPI·변경 커서는 방 글을 세지 않는다. 수신 행은 언급·원글 작성 세션에만 만들고 `recipients.wake` 로 깨움 여부를 가른다(방 깨우기 예산 방당 10분 12개, 발신 사람당 4개 몫). 방 행은 만료·축출 반송 알림을 보내지 않는다. 스키마는 v8(추가만, 되돌림은 [SERVER.md](SERVER.md) 3절).
 
+### 5.12b 파일 전송 (서버)
+
+설계는 [FILES-PLAN.md](FILES-PLAN.md), 계약은 [API.md](API.md)(`/v1/attachments`). DB 연결이 하나라 BLOB 대신 디스크(`files/<id>`)에 두고 메타만 `attachments` 표(v9)에 둔다. 업로드는 본문을 메모리에 읽어(상한 10MiB) 형식 판정·DLP 를 마친 뒤 임시 파일 → fsync → rename → DB 행 순으로 저장하고 행 삽입이 실패하면 파일을 지운다. 첨부는 올린 **세션**에 묶인 미연결 상태로 시작해 발송 트랜잭션에서 메시지에 단다(행 수가 다르면 롤백). 접근은 메시지 접근 규칙을 따른다: `CanRead`(세션), `PersonIsParty`(콘솔, 방 글은 현재 참여자). 첨부 메타는 `Tx.envelopes()` 와 읽기 핸들러에서 당사자일 때만 채워 비당사자 응답에는 키가 없다. DLP 는 본문과 같은 `dlpHit`(`internal/server/dlp.go`)를 공용으로 쓴다. 정리는 Sweep 이 하고(미연결 만료 행 삭제, 보존이 지난 첨부는 내용만 삭제, 행 없는 오래된 파일 삭제) 감사에는 크기·종류만 남긴다. 스키마는 v9(추가만, 되돌림은 [SERVER.md](SERVER.md)).
+
 ### 5.13 팀 콘솔 (웹, 세션 없이 읽고 답하기)
 
 세션이 꺼져 있어도 사람이 브라우저로 전달 현황을 보고, 내 메시지를 읽고 답하게 한다. AI는 끼지 않는다. 결정 근거: 세션 없이 AI가 대신 답하는 방식(PC 상주 데몬 + `claude -p`)은 PC 상시 가동, 무인 AI 실행의 유출 위험, OS별 상주 등록, 사용량 문제로 MVP에서 제외했다 [설계 판단].

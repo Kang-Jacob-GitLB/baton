@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"baton/internal/store"
@@ -74,15 +75,17 @@ type roomMsgJSON struct {
 	Mentions  []string `json:"mentions"`
 	AIHop     int      `json:"ai_hop"`
 	CreatedAt string   `json:"created_at"`
+	// Attachments 는 글에 단 첨부(참여자에게만 나간다). 없으면 키가 없다.
+	Attachments []attachJSON `json:"attachments,omitempty"`
 }
 
-func roomMsgOf(m store.Message) roomMsgJSON {
+func roomMsgOf(m store.Message, now time.Time) roomMsgJSON {
 	mentions := m.To
 	if mentions == nil {
 		mentions = []string{}
 	}
 	return roomMsgJSON{ID: m.ID, Room: m.RoomSlug, Seq: m.Seq, ThreadID: m.ThreadID, ReplyTo: m.ReplyTo, From: fromJSON{m.FromPerson, m.FromSession},
-		Kind: m.Kind, Origin: m.Origin, Subject: m.Subject, Text: m.Text, Mentions: mentions, AIHop: m.AIHop, CreatedAt: fmtTime(m.CreatedAt)}
+		Kind: m.Kind, Origin: m.Origin, Subject: m.Subject, Text: m.Text, Mentions: mentions, AIHop: m.AIHop, CreatedAt: fmtTime(m.CreatedAt), Attachments: attachJSONs(m.Attachments, now)}
 }
 
 // roomErr 는 store 의 방 오류를 API 오류로 바꾼다. 알 수 없는 오류는 nil(호출자가 500 처리).
@@ -285,7 +288,11 @@ func (s *Server) handleConsoleRoomMessages(w http.ResponseWriter, r *http.Reques
 		if _, aerr, err := requireMember(tx, room, c.person); aerr != nil || err != nil {
 			return nil, aerr, err
 		}
-		return roomPage(tx, room, before, limit)
+		var legacy *store.Session // /v1 세션이면 files 를 모르는 플러그인에게 첨부 안내 한 줄을 붙인다
+		if !c.console {
+			legacy = &c.sess
+		}
+		return roomPage(tx, room, before, limit, legacy)
 	})
 }
 
@@ -312,14 +319,24 @@ func roomPageParams(w http.ResponseWriter, r *http.Request) (before int64, limit
 	return before, limit, true
 }
 
-func roomPage(tx *store.Tx, room store.Room, before int64, limit int) (any, *apiError, error) {
+func roomPage(tx *store.Tx, room store.Room, before int64, limit int, legacy *store.Session) (any, *apiError, error) {
 	ms, more, err := tx.RoomMessages(room.ID, before, limit)
 	if err != nil {
 		return nil, nil, err
 	}
+	ptrs := make([]*store.Message, len(ms))
+	for i := range ms {
+		ptrs[i] = &ms[i]
+	}
+	if err := tx.FillAttachments(ptrs); err != nil { // 호출자가 참여자임을 확인했다
+		return nil, nil, err
+	}
 	out := make([]roomMsgJSON, 0, len(ms))
 	for _, m := range ms {
-		out = append(out, roomMsgOf(m))
+		if legacy != nil {
+			legacyFilesNote(*legacy, &m)
+		}
+		out = append(out, roomMsgOf(m, tx.Now()))
 	}
 	next := int64(0)
 	if more && len(ms) > 0 {
@@ -396,7 +413,7 @@ func (s *Server) handleConsoleRoomPost(w http.ResponseWriter, r *http.Request, c
 		err = s.db.View(func(tx *store.Tx) error {
 			m, ok, err := tx.MessageByID(id)
 			if ok {
-				msg, found = roomMsgOf(m), true
+				msg, found = roomMsgOf(m, tx.Now()), true
 			}
 			return err
 		})

@@ -168,8 +168,9 @@ type sendReq struct {
 	AckRequired bool     `json:"ack_required"`
 	TTLSeconds  *int     `json:"ttl_seconds"`
 	DedupKey    string   `json:"dedup_key"`
-	MailTurn    bool     `json:"mail_turn"` // 메시지 턴 발송이라고 클라이언트가 보고(서버 판정과 OR)
-	Mention     []string `json:"mention"`   // 방 글의 언급 대상(최대 4, 참여자만). 사람 id 또는 세션 이름
+	MailTurn    bool     `json:"mail_turn"`   // 메시지 턴 발송이라고 클라이언트가 보고(서버 판정과 OR)
+	Mention     []string `json:"mention"`     // 방 글의 언급 대상(최대 4, 참여자만). 사람 id 또는 세션 이름
+	Attachments []string `json:"attachments"` // POST /v1/attachments 로 올린 첨부 id(최대 4, 같은 세션이 올린 미연결 첨부만)
 
 	skipped []string // 콘솔 답장이 비활성 수신자를 뺀 이름들(응답 skipped 로 나간다). JSON 으로는 받지 않는다
 }
@@ -194,6 +195,10 @@ type sendResp struct {
 	WakeSuppressed bool `json:"wake_suppressed,omitempty"`
 	// WakeLimited 는 방 깨우기 예산(방당 10분 12개)이 차서 수신 행만 저장하고 깨우지 않았다는 표시다.
 	WakeLimited bool `json:"wake_limited,omitempty"`
+	// Deduped 는 같은 dedup_key 로 이미 저장된 메시지의 재응답(200)일 때 true 다.
+	Deduped bool `json:"deduped,omitempty"`
+	// Attachments 는 메시지에 단 첨부다(보낸 요청의 attachments 를 되돌려 준다).
+	Attachments []attachJSON `json:"attachments,omitempty"`
 	// Legacy 는 rooms 기능을 모르는 옛 세션이라 `<사람>.console` 로 바꾼 대상의 원래 이름이다.
 	Legacy []string `json:"legacy,omitempty"`
 }
@@ -389,6 +394,15 @@ func (s *Server) runSend(w http.ResponseWriter, c *reqCtx, req sendReq) {
 			return
 		}
 		if hit {
+			if len(req.Attachments) > 0 { // 응답이 유실돼 재시도한 경우: 기존 메시지로 200 을 주고 새로 올린 미연결 첨부는 버린다
+				c.discard = nil
+				if err := s.db.Update(func(tx *store.Tx) error { s.discardAttachments(tx, c, c.sess, req.Attachments); return nil }); err != nil {
+					s.cfg.Logger.Printf("dedup 첨부 정리 실패: %v", err)
+				} else {
+					s.removeAttachFiles(c.discard)
+				}
+			}
+			resp.Deduped = true
 			writeJSON(w, http.StatusOK, resp)
 			return
 		}
@@ -432,7 +446,9 @@ func (s *Server) runSend(w http.ResponseWriter, c *reqCtx, req sendReq) {
 	var aerr *apiError
 	status := http.StatusCreated
 	wakeup := false
+	c.discard = nil
 	err := s.db.Update(func(tx *store.Tx) error {
+		c.discard = nil
 		resp, status, wakeup, aerr = s.doSend(tx, c, req, prep, over)
 		if aerr != nil && aerr.Status >= 500 {
 			return aerr // 5xx 는 롤백한다(부분 커밋 후 재시도하면 중복 배달된다)
@@ -443,6 +459,7 @@ func (s *Server) runSend(w http.ResponseWriter, c *reqCtx, req sendReq) {
 		internalErr(w, s.cfg.Logger, err)
 		return
 	}
+	s.removeAttachFiles(c.discard) // 커밋된 뒤에만 지운다(5xx 롤백이면 위에서 이미 반환했다)
 	if aerr == nil && status == http.StatusCreated || (aerr != nil && hasReal && (aerr.Code == "dlp_blocked" || aerr.Code == "rate_limited")) {
 		countDLP() // 저장 성공 또는 DLP 거부
 	}
@@ -607,85 +624,24 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 				return dberr(err)
 			}
 			if ok {
+				s.discardAttachments(tx, c, sess, req.Attachments) // 재시도가 새로 올린 첨부는 쓰이지 않으니 버린다
 				existing, err := s.existingResp(tx, m)
 				if err != nil {
 					return dberr(err)
 				}
+				existing.Deduped = true
 				return existing, http.StatusOK, false, nil
 			}
 		}
 	}
 
 	// 4. DLP(탐지는 prepareSend 에서 끝났다). 회수 조회는 rate·일치 개수와 무관하게 고유 일치 앞 64개까지 한다.
-	if toks := prep.toks; len(toks) > 0 {
-		type revokedTok struct {
-			Prefix string `json:"prefix"`
-			Person string `json:"person"`
-			Ended  int    `json:"ended_sessions"`
-		}
-		var revoked []revokedTok
-		var invites []string // 폐기한 대기 초대의 사람 id
-		persons := map[string]bool{}
-		for _, t := range toks[:min(len(toks), maxDLPLookups)] {
-			if isInviteCode(t) {
-				if person, did, err := tx.RevokeInviteByHash(store.HashToken(t)); err != nil {
-					return dberr(err)
-				} else if did {
-					invites = append(invites, person)
-					if err := tx.Audit(c.person, "invite.dlp_revoked", person, c.ip, map[string]string{"session": sess.Name}); err != nil {
-						return dberr(err)
-					}
-				}
-				continue
-			}
-			if tk, did, err := tx.RevokeHash(store.HashToken(t)); err != nil {
-				return dberr(err)
-			} else if did {
-				revoked = append(revoked, revokedTok{t[:min(12, len(t))], tk.Person, tk.EndedSessions})
-				persons[tk.Person] = true
-			}
-		}
-		detail := map[string]any{"matches": len(toks), "revoked": revoked}
-		if len(invites) > 0 {
-			detail["invites_revoked"] = invites
-		}
-		if len(revoked)+len(invites) > 0 { // 회수·폐기가 일어난 거부만 즉시 기록한다
-			if err := tx.Audit(c.person, "send.dlp_blocked", sess.Name, c.ip, detail); err != nil {
-				return dberr(err)
-			}
-		} else if err := s.auditReject(tx, c.person, "send.dlp_blocked", sess.Name, c.ip, detail); err != nil {
+	if len(prep.toks) > 0 {
+		wake, aerr, err := s.dlpHit(tx, c, sess, prep.toks, overGate, "send", "본문")
+		if err != nil {
 			return dberr(err)
 		}
-		for _, rv := range revoked { // 토큰 주인의 살아 있는 세션에 알린다(wake 안 함)
-			if !persons[rv.Person] {
-				continue
-			}
-			persons[rv.Person] = false
-			live, err := tx.LiveSessions(rv.Person, "", "")
-			if err != nil {
-				return dberr(err)
-			}
-			for _, l := range live {
-				if _, err := tx.InsertSystem(store.NewULID(now), l.Name, "토큰 회수",
-					fmt.Sprintf("토큰 %s… 이 메시지 본문에서 발견돼 회수됐다. 새 토큰을 발급받아라.", rv.Prefix), 0); err != nil {
-					return dberr(err)
-				}
-			}
-		}
-		if overGate { // 회수 조회 뒤에 거부 사유를 정한다: 한도 초과면 429, 아니면 422
-			if err := s.auditReject(tx, c.person, "send.rate_limited", sess.Name, c.ip, map[string]any{"via": "dlp"}); err != nil {
-				return dberr(err)
-			}
-			return sendResp{}, 0, len(revoked) > 0, errf(http.StatusTooManyRequests, "rate_limited", "발송 시도가 한도를 넘었다(DLP 거부 포함)")
-		}
-		msg := "본문에 baton 토큰·초대 코드 패턴이 있어 거부했다"
-		if len(revoked) > 0 {
-			msg += fmt.Sprintf(" (일치한 활성 토큰 %d개 자동 회수)", len(revoked))
-		}
-		if len(invites) > 0 {
-			msg += fmt.Sprintf(" (일치한 대기 초대 %d개 자동 폐기)", len(invites))
-		}
-		return sendResp{}, 0, len(revoked) > 0, errf(http.StatusUnprocessableEntity, "dlp_blocked", msg)
+		return sendResp{}, 0, wake, aerr
 	}
 
 	// 길이 상한(DLP 이후에 보고한다). 계산은 prepareSend 에서 끝났다.
@@ -800,6 +756,15 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 		return fail(errf(http.StatusTooManyRequests, "rate_limited", "사람당 10분 40건 한도를 넘었다"))
 	}
 
+	// 첨부: 수신자 해석을 마친 뒤 저장 전에 검사한다(같은 사람·같은 세션이 올린 미연결 첨부, 기한 전, 개수·합계).
+	if mail && len(req.Attachments) > 0 { // 메시지 턴(AI 가 이어 쓰는 턴)에서는 파일을 보내지 못한다
+		return fail(errf(http.StatusForbidden, "mail_turn_attach", "메시지 턴에서는 첨부를 보낼 수 없다"))
+	}
+	links, lerr := s.validateLinks(tx, c, sess, req.Attachments)
+	if lerr != nil {
+		return fail(lerr)
+	}
+
 	// 방 글의 수신 행: 언급(사람 턴 글만)과 원글 작성 세션. AI 턴 글은 언급을 버리고 원글 작성 세션 하나만 깨운다.
 	var plan roomWake
 	if room.ID != 0 {
@@ -825,6 +790,15 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 	if err != nil {
 		return dberr(err)
 	}
+	if len(links) > 0 { // 같은 트랜잭션에서 message_id 를 단다. 행 수가 다르면 롤백한다(5xx).
+		ids := make([]string, len(links))
+		for i, a := range links {
+			ids[i] = a.ID
+		}
+		if err := tx.LinkAttachments(ids, id, c.person, sess.ID, now.Add(s.cfg.FilesRetention), now); err != nil {
+			return dberr(err)
+		}
+	}
 	if s.afterInsertHook != nil {
 		if err := s.afterInsertHook(); err != nil {
 			return dberr(err)
@@ -843,6 +817,15 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 	}
 	if c.console {
 		detail["via"] = "console"
+	}
+	if len(links) > 0 { // 감사에는 개수·크기·종류만 남긴다
+		var bytes int64
+		kinds := map[string]bool{}
+		for _, a := range links {
+			bytes += a.Size
+			kinds[a.Kind] = true
+		}
+		detail["attachments"] = map[string]any{"count": len(links), "bytes": bytes, "kinds": sortedKeys(kinds)}
 	}
 	if room.ID != 0 {
 		detail["room"] = room.Slug
@@ -870,7 +853,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 		if err != nil {
 			return dberr(err)
 		}
-		return sendResp{ID: id, ThreadID: threadID, To: []string{"#" + room.Slug}, Queued: q, AIHop: newHop, Room: room.Slug,
+		return sendResp{ID: id, ThreadID: threadID, To: []string{"#" + room.Slug}, Queued: q, AIHop: newHop, Room: room.Slug, Attachments: linkJSON(links, now),
 				Mentioned: plan.mentioned(), WakeSuppressed: plan.suppressed, WakeLimited: plan.limited, Legacy: plan.legacy, ConsoleFallback: plan.fallback, Ended: mention.ended},
 			http.StatusCreated, plan.wakesSession(), nil
 	}
@@ -878,11 +861,21 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 	if err != nil {
 		return dberr(err)
 	}
-	return sendResp{ID: id, ThreadID: threadID, To: names, Queued: q, AIHop: newHop, Ended: endedOf(tx, names), ConsoleFallback: fallback}, http.StatusCreated, true, nil
+	return sendResp{ID: id, ThreadID: threadID, To: names, Queued: q, AIHop: newHop, Ended: endedOf(tx, names), ConsoleFallback: fallback, Attachments: linkJSON(links, now)}, http.StatusCreated, true, nil
 }
 
 // existingResp 는 이미 저장된 메시지(dedup 재요청)의 발송 응답을 되살린다.
 func (s *Server) existingResp(tx *store.Tx, m store.Message) (sendResp, error) {
+	resp, err := s.existingRespBase(tx, m)
+	if err != nil {
+		return resp, err
+	}
+	by, err := tx.AttachmentsOfMessages([]string{m.ID}) // 원래 연결된 첨부(재시도한 브리지가 개수를 맞춘다)
+	resp.Attachments = attachJSONs(by[m.ID], tx.Now())
+	return resp, err
+}
+
+func (s *Server) existingRespBase(tx *store.Tx, m store.Message) (sendResp, error) {
 	if m.RoomID != 0 {
 		// 저장된 수신 행에서 되살린다: mentioned 는 깨운(wake=1) 세션만, wake_limited 는 깨우지 않은 세션 행이 있는지.
 		// wake_suppressed·legacy·console_fallback 은 저장되지 않아 복원하지 못한다(docs/API.md).
@@ -953,6 +946,8 @@ type msgJSON struct {
 	ReadVia     string   `json:"read_via,omitempty"` // 사람이 콘솔에서 읽었으면 "console"
 	Room        string   `json:"room,omitempty"`     // 방 글이면 슬러그(to 는 ["#slug", ...언급 수신자])
 	Seq         int64    `json:"seq,omitempty"`      // 방 글이면 항상 있다(방 기록의 before 페이지네이션 키)
+	// Attachments 는 첨부 메타다(읽을 수 있는 응답에만. 비당사자 응답에는 키가 없다).
+	Attachments []attachJSON `json:"attachments,omitempty"`
 }
 
 type fromJSON struct {
@@ -968,13 +963,13 @@ func roomSeq(m store.Message) int64 {
 	return 0
 }
 
-func toMsgJSON(m store.Message) msgJSON {
+func toMsgJSON(m store.Message, now time.Time) msgJSON {
 	to := m.To
 	if m.RoomID != 0 {
 		to = append([]string{"#" + m.RoomSlug}, m.To...)
 	}
 	return msgJSON{m.ID, m.ThreadID, m.ReplyTo, fromJSON{m.FromPerson, m.FromSession}, to, m.Kind, m.Subject, m.Text,
-		m.AckRequired, fmtTime(m.CreatedAt), m.AIHop, m.ReadVia, m.RoomSlug, roomSeq(m)}
+		m.AckRequired, fmtTime(m.CreatedAt), m.AIHop, m.ReadVia, m.RoomSlug, roomSeq(m), attachJSONs(m.Attachments, now)}
 }
 
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, c *reqCtx) {
@@ -990,13 +985,24 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 	out := []msgJSON{}
 	err := s.db.Update(func(tx *store.Tx) error {
 		ms, err := tx.InboxSized(c.sess.Name, limit, func(m store.Message) int {
-			b, _ := json.Marshal(toMsgJSON(m)) // 실제 응답 인코딩 크기(HTML 이스케이프 포함)
+			b, _ := json.Marshal(toMsgJSON(m, tx.Now())) // 실제 응답 인코딩 크기(HTML 이스케이프 포함)
 			return len(b) + 1
 		})
-		for _, m := range ms {
-			out = append(out, toMsgJSON(m))
+		if err != nil {
+			return err
 		}
-		return err
+		ptrs := make([]*store.Message, len(ms))
+		for i := range ms {
+			ptrs[i] = &ms[i]
+		}
+		if err := tx.FillAttachments(ptrs); err != nil { // 받을 수 있는 메시지라 첨부 메타도 준다
+			return err
+		}
+		for i := range ms {
+			legacyFilesNote(c.sess, &ms[i])
+			out = append(out, toMsgJSON(ms[i], tx.Now()))
+		}
+		return nil
 	})
 	if err != nil {
 		internalErr(w, s.cfg.Logger, err)
@@ -1050,7 +1056,7 @@ type detailJSON struct {
 }
 
 func detailOf(tx *store.Tx, m store.Message) (detailJSON, error) {
-	d := detailJSON{msgJSON: toMsgJSON(m), Recipients: []recJSON{}}
+	d := detailJSON{msgJSON: toMsgJSON(m, tx.Now()), Recipients: []recJSON{}}
 	rs, err := tx.Recipients(m.ID)
 	for _, rc := range rs {
 		d.Recipients = append(d.Recipients, recJSON{rc.Session, fmtTime(rc.DeliveredAt), fmtTime(rc.AckedAt)})
@@ -1069,6 +1075,10 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, c *req
 			return err
 		}
 		found = true
+		if err := tx.FillAttachments([]*store.Message{&m}); err != nil {
+			return err
+		}
+		legacyFilesNote(c.sess, &m)
 		out, err = detailOf(tx, m)
 		return err
 	})
@@ -1109,7 +1119,12 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request, c *reqCtx)
 		}
 		for _, m := range ms {
 			if !tx.CanRead(m, c.sess.Name) {
-				m.Text = "" // 같은 스레드의 남끼리 주고받은 메시지는 본문을 주지 않는다(봉투만)
+				m.Text = "" // 같은 스레드의 남끼리 주고받은 메시지는 본문을 주지 않는다(봉투만, 첨부 메타도 없다)
+			} else {
+				if err := tx.FillAttachments([]*store.Message{&m}); err != nil {
+					return err
+				}
+				legacyFilesNote(c.sess, &m)
 			}
 			d, err := detailOf(tx, m)
 			if err != nil {

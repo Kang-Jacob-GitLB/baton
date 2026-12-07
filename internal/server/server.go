@@ -29,6 +29,10 @@ type Config struct {
 	Version     string // 서버 버전(/console/api/info 로 낸다). 비면 "dev"
 	Commit      string // 빌드 커밋 짧은 해시(/console/api/info 로 낸다). 비면 "unknown"
 
+	FilesDir       string        // 첨부 파일 저장 디렉터리. 비면 첨부 기능이 꺼진다(404 files_disabled)
+	FilesMax       int64         // 첨부 서버 전체 보관 상한 바이트(기본 4GiB)
+	FilesRetention time.Duration // 메시지에 단 첨부의 보존 기간(기본 30일). 지나면 내용만 지운다
+
 	HashConcurrency int // 비밀번호 해시(PBKDF2)를 동시에 계산할 수 있는 요청 수(기본 2). 넘으면 429
 }
 
@@ -41,18 +45,23 @@ type Server struct {
 	mu      sync.Mutex
 	waiters map[int64]*waiter // session id -> 현재 활성 /wait(세션당 1개)
 
-	fails         *failTracker   // 인증 실패(IP 별)
-	rejects       *failTracker   // 거부 감사((person, action) 별)
-	regRate       *rateCounter   // register rate(person 별 1분 창)
-	sendSess      *rateCounter   // send 시도 게이트(세션별, 10분 창)
-	sendPerson    *rateCounter   // send 시도 게이트(사람별)
-	sending       map[int64]int  // 세션별 진행 중인 send 요청 수
-	sendingPerson map[string]int // 사람별 진행 중인 send 요청 수
-	sendingTotal  int            // 서버 전체 진행 중인 send 요청 수
-	tc            tokenCache     // 활성 토큰 해시 집합(DLP 실재 토큰 판정)
-	dist          *distState     // /dist 인덱스·동시 제한
-	consoleRL     consoleLimits  // 콘솔 로그인·초대·재발급 속도 제한
-	pair          *pairStore     // 장치 승인(PC 연결) 대기 요청(메모리)
+	fails           *failTracker   // 인증 실패(IP 별)
+	rejects         *failTracker   // 거부 감사((person, action) 별)
+	regRate         *rateCounter   // register rate(person 별 1분 창)
+	sendSess        *rateCounter   // send 시도 게이트(세션별, 10분 창)
+	sendPerson      *rateCounter   // send 시도 게이트(사람별)
+	sending         map[int64]int  // 세션별 진행 중인 send 요청 수
+	sendingPerson   map[string]int // 사람별 진행 중인 send 요청 수
+	sendingTotal    int            // 서버 전체 진행 중인 send 요청 수
+	upRate          *rateCounter   // 첨부 업로드 시도(사람별, 10분 창)
+	uploading       map[int64]int  // 세션별 진행 중인 업로드 수
+	uploadingPerson map[string]int // 사람별 진행 중인 업로드 수
+	uploadingTotal  int            // 서버 전체 진행 중인 업로드 수
+	lastOrphanSweep time.Time      // 행 없는 첨부 파일을 마지막으로 훑은 시각
+	tc              tokenCache     // 활성 토큰 해시 집합(DLP 실재 토큰 판정)
+	dist            *distState     // /dist 인덱스·동시 제한
+	consoleRL       consoleLimits  // 콘솔 로그인·초대·재발급 속도 제한
+	pair            *pairStore     // 장치 승인(PC 연결) 대기 요청(메모리)
 
 	// hashHook 은 테스트에서 비밀번호 해시 계산 중간(DB 트랜잭션 밖)에 끼어드는 용도다(운영에서는 nil).
 	hashHook func()
@@ -62,6 +71,8 @@ type Server struct {
 
 	// afterInsertHook 은 테스트에서 저장 직후 오류를 주입하는 용도다(운영에서는 nil).
 	afterInsertHook func() error
+	// beforeAttachInsert 는 시험에서 첨부 행 삽입 직전에 끼어드는 용도다(운영에서는 nil).
+	beforeAttachInsert func()
 	// beforeSetWakeHook 은 테스트에서 wake 확정 직전에 끼어드는 용도다(운영에서는 nil).
 	beforeSetWakeHook func()
 }
@@ -92,10 +103,16 @@ func New(cfg Config) *Server {
 	if cfg.ReadTimeout <= 0 {
 		cfg.ReadTimeout = 30 * time.Second
 	}
+	if cfg.FilesMax <= 0 {
+		cfg.FilesMax = 4 << 30
+	}
+	if cfg.FilesRetention <= 0 {
+		cfg.FilesRetention = 30 * 24 * time.Hour
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = log.New(io.Discard, "", 0)
 	}
-	s := &Server{cfg: cfg, db: cfg.DB, notify: newNotifier(), waiters: map[int64]*waiter{}, fails: newFailTracker(), rejects: newFailTracker(), regRate: newRateCounter(time.Minute), sendSess: newRateCounter(10 * time.Minute), sendPerson: newRateCounter(10 * time.Minute), sending: map[int64]int{}, sendingPerson: map[string]int{}}
+	s := &Server{cfg: cfg, db: cfg.DB, notify: newNotifier(), waiters: map[int64]*waiter{}, fails: newFailTracker(), rejects: newFailTracker(), regRate: newRateCounter(time.Minute), sendSess: newRateCounter(10 * time.Minute), sendPerson: newRateCounter(10 * time.Minute), sending: map[int64]int{}, sendingPerson: map[string]int{}, upRate: newRateCounter(10 * time.Minute), uploading: map[int64]int{}, uploadingPerson: map[string]int{}}
 	s.consoleRL = newConsoleLimits(cfg.HashConcurrency)
 	s.pair = newPairStore()
 	s.dist = newDistState(s)
@@ -115,6 +132,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/messages/{id}/ack", s.session(s.handleAck))
 	mux.HandleFunc("GET /v1/threads/{thread_id}", s.session(s.handleThread))
 	mux.HandleFunc("GET /v1/wait", s.session(s.handleWait))
+	mux.HandleFunc("POST /v1/attachments", s.session(s.handleUpload))
+	mux.HandleFunc("GET /v1/attachments/{id}", s.session(s.handleDownload))
 	// 방 조회: 세션 인증으로 콘솔 방 조회와 같은 핸들러·응답을 쓴다(브리지의 baton_rooms·baton_room_history 용).
 	mux.HandleFunc("GET /v1/rooms", s.session(s.handleConsoleRooms))
 	mux.HandleFunc("GET /v1/rooms/{slug}", s.session(s.handleConsoleRoom))
@@ -195,6 +214,9 @@ func (s *Server) Sweep() error {
 		_, err := tx.ExpireSweep()
 		return err
 	})
+	if err == nil {
+		s.sweepFiles()
+	}
 	if err == nil {
 		s.fails.commit(snap)
 		s.rejects.commit(rsnap)
@@ -386,6 +408,7 @@ type reqCtx struct {
 	sess      store.Session // session 래퍼에서만 채운다
 	console   bool          // 콘솔 래퍼를 거친 요청이다(sess 는 사람의 `<id>.console` 세션)
 	cs        store.ConsoleSession
+	discard   []string // 커밋 뒤에 디스크에서 지울 첨부 id(트랜잭션이 롤백되면 지우지 않는다)
 }
 
 type handler func(http.ResponseWriter, *http.Request, *reqCtx)

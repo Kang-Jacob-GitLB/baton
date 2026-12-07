@@ -338,6 +338,27 @@ var migrations = []string{
 	CREATE INDEX messages_room ON messages(room_id, seq) WHERE room_id<>0;
 	ALTER TABLE recipients ADD COLUMN wake INTEGER NOT NULL DEFAULT 1;
 	ALTER TABLE sessions ADD COLUMN features TEXT NOT NULL DEFAULT '';`,
+	// v9: 첨부 파일(docs/FILES-PLAN.md). 추가만이라 옛 바이너리로 되돌릴 때는 schema_version 의 v9 행만 지우면 된다
+	// (docs/SERVER.md). 내용은 서버 디스크 files/<id> 에 있고 이 표는 메타만 갖는다. message_id='' 는 미연결 업로드,
+	// purged_at≠0 은 보존 기간이 지나 내용만 지운 행이다.
+	`CREATE TABLE attachments(
+		id TEXT PRIMARY KEY,
+		person TEXT NOT NULL,
+		session_id INTEGER NOT NULL,
+		session_name TEXT NOT NULL,
+		name TEXT NOT NULL,
+		size INTEGER NOT NULL,
+		sha256 TEXT NOT NULL,
+		type TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		message_id TEXT NOT NULL DEFAULT '',
+		created INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL,
+		purged_at INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX attachments_message ON attachments(message_id) WHERE message_id<>'';
+	CREATE INDEX attachments_person ON attachments(person);
+	CREATE INDEX attachments_expiry ON attachments(expires_at) WHERE purged_at=0;`,
 }
 
 // SchemaVersion 은 현재 코드가 기대하는 스키마 버전이다.

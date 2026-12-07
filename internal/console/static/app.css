@@ -1147,6 +1147,27 @@ a.bt-link { text-decoration: underline; }
 .bt-thread { grid-template-columns: minmax(0, 1fr); }
 .bt-thread > li, .bt-tcard, .bt-tcard__b { min-width: 0; }
 
+/* ======================= 대화(스레드) 목록 ======================= */
+.bt-mail__pv { margin-top: 2px; font-size: 13px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-mail__row.is-unread .bt-mail__pv { color: var(--ink-2); }
+.bt-cntb { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 6px; background: var(--sand); color: var(--ink-2); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.bt-tcard.is-unread { border-color: var(--route); }
+.bt-thread__who { flex-basis: 100%; margin: 0; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
+.bt-tcomp { margin-top: 16px; }
+.bt-rto { margin: 0 0 8px; font-size: 13px; font-weight: 700; color: var(--route-d); overflow-wrap: anywhere; }
+.bt-tcomp .bt-composer { position: static; }
+
+/* ======================= 첨부 칩 ======================= */
+.bt-atts { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.bt-atts li { min-width: 0; max-width: 100%; }
+.bt-att { display: inline-flex; align-items: baseline; gap: 8px; max-width: 100%; padding: 6px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--ink); font-size: 13px; text-decoration: none; }
+.bt-att b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.bt-att small { flex: none; color: var(--mute); font-size: 12px; }
+a.bt-att:hover { border-color: var(--route); }
+a.bt-att:focus-visible { outline: 2px solid var(--route); outline-offset: 2px; }
+.bt-att.is-expired { color: var(--mute); background: var(--sand); }
+.bt-att.is-expired b { text-decoration: line-through; }
+
 /* 움직임을 줄이는 설정이면 전부 멈춘다 */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

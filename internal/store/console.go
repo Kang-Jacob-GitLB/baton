@@ -442,6 +442,7 @@ func (t *Tx) EnsureConsoleSession(person string) (Session, error) {
 
 // MarkReadByPerson 은 사람이 수신자인 행 중 아직 읽지 않은 행에 read_at, read_via 를 기록하고 건수를 돌려준다.
 // `<사람>.console` 행이면 delivered_at 도 함께 기록한다(그 행은 세션 inbox 로 배달되지 않는다).
+// Claude 세션 행까지 읽음으로 찍는 것은 의도다: 콘솔에서 읽은 메시지는 그 세션을 깨우지 않고 반송 알림도 없다(wake 억제).
 func (t *Tx) MarkReadByPerson(id, person, via string) (int, error) {
 	r, err := t.tx.Exec(`UPDATE recipients SET read_at=?, read_via=?,
 			delivered_at=CASE WHEN session_name=? AND delivered_at=0 THEN ? ELSE delivered_at END
@@ -593,6 +594,17 @@ func (t *Tx) envelopes(person string, text bool, where, order string, args ...an
 		}
 		if !e.Party {
 			e.Text = "" // 당사자가 아니면 본문을 절대 내보내지 않는다
+		}
+	}
+	if text { // 첨부 메타도 당사자에게만 준다(비당사자 봉투에는 이름·크기·개수를 넣지 않는다)
+		var ptrs []*Message
+		for i := range out {
+			if out[i].Party {
+				ptrs = append(ptrs, &out[i].Message)
+			}
+		}
+		if err := t.FillAttachments(ptrs); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil

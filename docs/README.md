@@ -10,6 +10,7 @@
 | [API.md](API.md) | 개발자 | `/v1`·`/dist`·`/console` API, 클라이언트 훅·브리지 동작, 런처 계약, admin CLI |
 | [DIST.md](DIST.md) | 개발자 | 바이너리 배포·런처·CA 신뢰·릴리스 순서·공개 전 검사·위험 |
 | [CONSOLE-PLAN.md](CONSOLE-PLAN.md) | 개발자 | 팀 웹 콘솔과 초대 링크 설계 |
+| [FILES-PLAN.md](FILES-PLAN.md) | 개발자 | 파일 전송(첨부) 설계와 결정 |
 | [PLAN.md](PLAN.md) | 개발자 | 전체 설계 근거, 비교한 대안, 안전 규칙, 미확인 항목 |
 
 바이너리 배포 계약은 [DIST.md](DIST.md) 가 단일 출처이고([API.md](API.md) 의 "바이너리 배포" 절은 요약), API·클라이언트 동작은 [API.md](API.md) 가 단일 출처다.

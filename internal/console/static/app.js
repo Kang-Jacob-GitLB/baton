@@ -1331,7 +1331,9 @@
   }
   // 메시지를 열어 읽음이 찍혔을 때 등: 다음 주기를 기다리지 않고 바로 다시 센다.
   function watchRefresh() { if (NW.key && !NW.busy) watchTick(NW.key); }
-  function msgIdInView(id) {
+  function msgIdInView(id, tid) {
+    var t = /^#\/t\/([^/?]+)/.exec(location.hash);
+    if (t && tid) { try { return decodeURIComponent(t[1]) === tid; } catch (x) { return false; } }
     var m = /^#\/(?:team|mine\/[a-z]+)\/(.+)$/.exec(location.hash);
     if (!m) return false;
     try { return decodeURIComponent(m[1]) === id; } catch (x) { return false; }
@@ -1362,8 +1364,44 @@
     if (un !== NW.unread) { NW.unread = un; paintTitle(); }
     if (first || silent || !fresh.length || !notifyOn()) return;
     // 지금 보고 있는 메시지는 알리지 않는다(탭이 보일 때만).
-    if (document.visibilityState === 'visible') fresh = fresh.filter(function (m) { return !msgIdInView(m.id); });
+    if (document.visibilityState === 'visible') fresh = fresh.filter(function (m) { return !msgIdInView(m.id, m.thread_id); });
     if (fresh.length) notifyShow(fresh);
+  }
+  // 수열에서 증가하는 가장 긴 부분을 고른다(-1 은 제외). 반환: 각 위치를 남길지 여부. O(n²), n 은 화면에 불러온 줄 수다.
+  function lisKeep(a) {
+    var n = a.length, len = new Array(n), prev = new Array(n), best = -1, bi = -1, k, j;
+    for (k = 0; k < n; k++) {
+      len[k] = 0; prev[k] = -1;
+      if (a[k] < 0) continue;
+      len[k] = 1;
+      for (j = 0; j < k; j++) if (a[j] >= 0 && a[j] < a[k] && len[j] + 1 > len[k]) { len[k] = len[j] + 1; prev[k] = j; }
+      if (len[k] > best) { best = len[k]; bi = k; }
+    }
+    var keep = new Array(n);
+    for (k = 0; k < n; k++) keep[k] = false;
+    while (bi >= 0) { keep[bi] = true; bi = prev[bi]; }
+    return keep;
+  }
+  // 첨부 칩: 이름(글자로만)·크기·내려받기 링크. 내려받기는 같은 출처의 GET 이고 <a download> 로 연다. 지워진 첨부는 링크 없이 '만료'로 보인다.
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+    return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+  }
+  function attachChips(list) {
+    if (!Array.isArray(list) || !list.length) return null;
+    var ul = h('ul', { class: 'bt-atts', 'aria-label': '첨부 파일' });
+    list.forEach(function (a) {
+      if (!a || !a.id) return;
+      var name = String(a.name || '(이름 없음)'), size = fmtBytes(a.size);
+      var meta = h('small', { text: a.expired ? '만료' : size });
+      var chip = a.expired
+        ? h('span', { class: 'bt-att is-expired', 'aria-disabled': 'true', title: '보존 기간이 지나 내용이 지워졌습니다' }, [h('b', { text: name }), meta])
+        : h('a', { class: 'bt-att', href: '/console/api/attachments/' + pathId(a.id), download: name, title: name + ' 내려받기', 'aria-label': name + ' 내려받기 (' + size + ')' }, [h('b', { text: name }), meta]);
+      ul.appendChild(h('li', null, chip));
+    });
+    return ul.firstChild ? ul : null;
   }
   function clip(t, n) { t = String(t == null ? '' : t); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
   function notifyShow(msgs) {
@@ -1372,7 +1410,7 @@
       var m = msgs[0], fi = fromInfo(m);
       title = '새 메시지 · ' + (fi.session || fi.person || '시스템');
       opt = { body: clip(m.subject || '(제목 없음)', 120), tag: 'baton-msg-' + m.id };
-      go2 = '#/mine/in/' + pathId(m.id);
+      go2 = m.room ? '#/r/' + pathId(m.room) : '#/mine/in/' + pathId(m.id);
     } else {
       title = '새 메시지 ' + msgs.length + '건';
       var lines = msgs.slice(0, 3).map(function (m) { var fi = fromInfo(m); return clip((fi.session || fi.person || '시스템') + ': ' + (m.subject || '(제목 없음)'), 80); });
@@ -1488,7 +1526,7 @@
     }
     if (S.person && filt) {
       var timer = null;
-      var q = h('input', { type: 'search', id: 'qf', class: 'bt-input', placeholder: '세션 이름 검색', autocomplete: 'off', 'aria-label': '세션 이름 검색', maxlength: 64,
+      var q = h('input', { type: 'search', id: 'qf', class: 'bt-input', placeholder: filt === 'mine' ? '참여자·세션·제목 검색' : '세션 이름 검색', autocomplete: 'off', 'aria-label': filt === 'mine' ? '참여자·세션·제목 검색' : '세션 이름 검색', maxlength: 64,
         on: { input: function () { clearTimeout(timer); timer = setTimeout(apply, 300); }, keydown: function (ev) { if (ev.key === 'Enter') { clearTimeout(timer); apply(); } } } });
       q.value = S.f.q;
       tools.push(h('span', { class: 'bt-search' }, [svg('search'), q]));
@@ -1498,7 +1536,7 @@
       return h('button', { type: 'button', class: 'bt-tab', text: label, 'aria-current': active === key ? 'page' : null, on: { click: function () { go(hash); } } });
     }
     var tabs = [];
-    if (S.person) tabs.push(tab('팀 현황', '#/team', 'team'), tab('내 메시지', '#/mine/in', 'mine'), roomTab(tab('방', '#/rooms', 'rooms')));
+    if (S.person) tabs.push(tab('팀 현황', '#/team', 'team'), tab('내 메시지', '#/mine/all', 'mine'), roomTab(tab('방', '#/rooms', 'rooms')));
     tabs.push(tab('관리', '#/admin', 'admin'));
     if (S.person) tabs.push(tab('계정', '#/account', 'account'));
     // 바 버튼은 처음부터 아이콘만 쓰고 이름은 aria-label·title 로 준다(관리 칩이 붙어도 글자가 세로로 꺾이지 않는다).
@@ -1875,16 +1913,15 @@
     renderTop(group, group);
     S.seq++;
     var tk = S.seq;
-    var items = {};   // id → 봉투(또는 Message)
-    var rows = {};    // id → li
+    var items = {};   // 상세로 연 메시지 id → 봉투(또는 Message)
+    var rows = {};    // thread_id → li
     var sel = '';
     var lseq = 0, dseq = 0, next = null, auto = 0, lastDay = '';
-    var order = [];   // 목록에 있는 id(위가 최신)
+    var order = [];   // 목록에 있는 thread_id(위가 최신)
     var loading = false, pendingRefresh = false, rseq = 0;
     var shownSig = '', curForm = null;
     var splitEl = null;
 
-    function hashFor(id) { return (key === 'team' ? '#/team/' : '#/mine/' + key + '/') + pathId(id); }
     function live() { return tk === S.seq; }
 
     // KPI 카드: 누르면 같은 상태의 칩 필터가 걸린다(확인 기다림은 서버 필터가 없어 누를 수 없다).
@@ -1974,7 +2011,7 @@
     if (group === 'mine') {
       // 받은 메시지 / 넘긴 바통: 계주 말은 화면 글자, 원래 말(받은 메시지 / 보낸 메시지)은 title(보이는 글자와 접근 이름을 맞추려 aria-label 은 쓰지 않는다).
       var seg = h('div', { class: 'bt-seg', role: 'group', 'aria-label': '메시지함' });
-      [['in', '받은 바통', '받은 메시지'], ['out', '넘긴 바통', '보낸 메시지']].forEach(function (b) {
+      [['all', '전체', '내가 받은·보낸 대화 모두'], ['in', '받은 바통', '받은 메시지'], ['out', '넘긴 바통', '보낸 메시지']].forEach(function (b) {
         seg.appendChild(h('button', { type: 'button', text: b[1], title: b[2], 'aria-pressed': key === b[0] ? 'true' : 'false', on: { click: function () { if (key !== b[0]) go('#/mine/' + b[0]); } } }));
       });
       chips.appendChild(seg);
@@ -2003,88 +2040,114 @@
     var listBox = h('div', { class: 'bt-list' }, [holder, more]);
     var det = h('div', { class: 'bt-det', 'aria-live': 'polite' });
 
-    function matchMine(m) {
+    // ---- 목록: 한 줄 = 대화(스레드) 하나. 서버가 스레드 요약(건수·안 읽음·마지막 글)을 준다(GET /mine/threads, /team/threads). ----
+    var th = {};      // thread_id → 스레드 요약
+    function matchThread(t) {
       var st = S.f.state, q = S.f.q.toLowerCase();
-      if (st && m.state !== st) return false;
-      if (q && (who(m.from) + ' ' + toList(m.to) + ' ' + (m.subject || '')).toLowerCase().indexOf(q) < 0) return false;
+      var l = t.last || {};
+      if (st && l.state !== st) return false; // 상태 칩은 마지막 글의 상태로 거른다
+      if (key !== 'team' && q && ((t.participants || []).join(' ') + ' ' + ((l.from && l.from.session) || '') + ' ' + (t.subject || '') + ' ' + (l.preview || '')).toLowerCase().indexOf(q) < 0) return false;
       return true;
     }
-    function fillRow(li, m) {
+    function peopleLabel(a) { return a.length > 3 ? a.slice(0, 3).join(', ') + ' 외 ' + (a.length - 3) + '명' : a.join(', '); }
+    function rowSig(t) {
+      var l = t.last || {};
+      return [t.thread_id, t.count, t.unread, t.frozen ? 1 : 0, t.subject, (t.participants || []).join(','), l.id, l.seq, l.state, l.kind, l.ack_required ? 1 : 0, l.preview].join('|');
+    }
+    function fillRow(li, t) {
       clear(li);
-      var unread = isUnread(m);
-      var tl = tailLabel(m);
-      var b = h('button', { type: 'button', class: 'bt-mail__row' + (unread ? ' is-unread' : ''), 'aria-current': sel === m.id ? 'true' : null, on: { click: function () { go(hashFor(m.id)); } } }, [
-        avatar(fromInfo(m).person),
+      var l = t.last || {};
+      var unread = (t.unread || 0) > 0;
+      var ppl = Array.isArray(t.participants) ? t.participants : [];
+      var pv;
+      if (typeof l.preview === 'string') pv = fromLabel(l) + ': ' + (mdPlain(l.preview, 90) || (l.preview.trim() ? '(서식만 있는 글)' : '(본문 없음)')); // 키가 있으면 당사자
+      else pv = fromLabel(l) + ' · 본문은 당사자만 봅니다';
+      var cur = sel && ((items[sel] && items[sel].thread_id === t.thread_id) || l.id === sel);
+      var b = h('button', { type: 'button', class: 'bt-mail__row' + (unread ? ' is-unread' : ''), 'aria-current': cur ? 'true' : null, 'data-tid': t.thread_id, on: { click: function () {
+        S.back = location.hash;
+        if (ppl.indexOf(S.person) < 0 && l.id) go('#/team/' + pathId(l.id)); // 내가 참여하지 않은 대화(팀 현황)는 스레드 본문을 못 열어 봉투 상세로
+        else go('#/t/' + pathId(t.thread_id));
+      } } }, [
+        avatar(fromInfo(l).person),
         h('div', null, [
           h('div', { class: 'bt-mail__l1' }, [
-            h('span', { class: 'bt-mail__who' }, [fromLabel(m) + ' → ' + toLabel(m), unread ? h('span', { class: 'bt-sr', text: ' (안 읽음)' }) : null]),
-            h('span', { class: 'bt-mail__t', title: fmtTime(m.created_at), text: hhmm(m.created_at) })
+            h('span', { class: 'bt-mail__who' }, [peopleLabel(ppl) || fromLabel(l), unread ? h('span', { class: 'bt-sr', text: ' (안 읽음 ' + t.unread + '건)' }) : null]),
+            h('span', { class: 'bt-mail__t', title: fmtTime(l.created_at), text: hhmm(l.created_at) })
           ]),
-          h('div', { class: 'bt-mail__subj', text: m.subject || '(제목 없음)' }),
+          h('div', { class: 'bt-mail__subj', text: t.subject || '(제목 없음)' }),
+          h('div', { class: 'bt-mail__pv', text: pv }),
           h('div', { class: 'bt-mail__l3' }, [
-            m.kind && m.kind !== 'mail' ? kindBadge(m.kind) : null,
-            m.ack_required ? h('span', { class: 'bt-kind is-ask', text: '확인요청' }) : null,
-            badge(m.state),
-            tl ? h('span', { class: 'bt-mail__path', title: tl, text: tl }) : null
+            h('span', { class: 'bt-cntb', title: '이 대화의 메시지 수', text: '메시지 ' + t.count }),
+            unread ? h('span', { class: 'bt-tabn is-row', title: '안 읽은 메시지 ' + t.unread + '건', text: String(t.unread) }) : null,
+            l.kind && l.kind !== 'mail' ? kindBadge(l.kind) : null,
+            l.ack_required ? h('span', { class: 'bt-kind is-ask', text: '확인요청' }) : null,
+            t.frozen ? h('span', { class: 'bt-kind', title: 'AI 끼리 이어진 건수가 상한에 도달해 멈춘 대화', text: '동결' }) : null,
+            l.state ? badge(l.state) : null
           ])
         ])
       ]);
       li.appendChild(b);
     }
     function paintSel() {
-      Object.keys(rows).forEach(function (id) {
-        var b = rows[id].firstChild;
-        if (b) { if (id === sel) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); }
+      var st = sel && items[sel] ? items[sel].thread_id : '';
+      Object.keys(rows).forEach(function (tid) {
+        var b = rows[tid].firstChild, t = th[tid];
+        var cur = !!sel && ((st && tid === st) || (t && t.last && t.last.id === sel));
+        if (b) { if (cur) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); }
       });
     }
     function reload() {
       lseq++; next = null; auto = 0; lastDay = '';
       var keepSel = sel ? items[sel] : null; // 선택한 메시지의 본문·상태는 상세 갱신을 위해 남긴다
-      items = {}; rows = {}; order = []; clear(ul); clear(holder);
+      items = {}; th = {}; rows = {}; order = []; clear(ul); clear(holder);
       if (keepSel) items[sel] = keepSel;
       add(holder, skelList(6));
       more.hidden = true;
       load();
     }
+    // 스레드 목록은 사람당 동시 1건이라(초과 429) 겹치면 잠깐 뒤 다시 보낸다(최대 3번).
+    function fetchPage(before) {
+      var q = '?limit=50' + (before ? '&before=' + encodeURIComponent(before) : '');
+      var path;
+      if (key === 'team') {
+        if (S.f.q) q += '&q=' + encodeURIComponent(S.f.q);
+        if (S.f.person) q += '&person=' + encodeURIComponent(S.f.person);
+        path = '/team/threads' + q;
+      } else path = '/mine/threads' + q + '&box=' + key;
+      function go1(n) {
+        return api('GET', path).then(null, function (e) {
+          if (e && e.status === 429 && n < 3 && live()) return new Promise(function (ok) { setTimeout(ok, 700 * (n + 1)); }).then(function () { return live() ? go1(n + 1) : Promise.reject(e); });
+          throw e;
+        });
+      }
+      return go1(0);
+    }
     function load() {
       var my = lseq;
       loading = true;
       more.disabled = true;
-      var q = '?limit=50' + (next ? '&before=' + encodeURIComponent(next) : '');
-      var path;
-      if (key === 'team') {
-        if (S.f.state) q += '&state=' + encodeURIComponent(S.f.state);
-        if (S.f.q) q += '&q=' + encodeURIComponent(S.f.q);
-        if (S.f.person) q += '&person=' + encodeURIComponent(S.f.person);
-        path = '/team' + q;
-      } else {
-        path = '/mine' + q + '&box=' + key;
-      }
-      api('GET', path).then(function (d) {
+      fetchPage(next).then(function (d) {
         if (my !== lseq || !live()) return;
         loading = false;
-        var msgs = (d && d.messages) || [];
-        msgs.forEach(function (m) {
-          if (key !== 'team' && !matchMine(m)) return;
-          if (rows[m.id]) return;
-          // select() 가 행 없이 items 만 넣어 둔 메시지면 이미 받은 본문을 살려 행을 만든다.
-          if (items[m.id]) m = Object.assign({}, items[m.id], m);
-          items[m.id] = m;
-          order.push(m.id);
-          var dk = dayKey(m.created_at);
-          if (dk !== lastDay) { lastDay = dk; ul.appendChild(h('li', { class: 'bt-mail__day', text: dayLabel(m.created_at) })); }
+        (d && d.threads || []).forEach(function (t) {
+          var tid = t.thread_id;
+          if (!tid || rows[tid] || !matchThread(t)) return;
+          th[tid] = t;
+          order.push(tid);
+          var dk = dayKey(t.last.created_at);
+          if (dk !== lastDay) { lastDay = dk; ul.appendChild(h('li', { class: 'bt-mail__day', text: dayLabel(t.last.created_at) })); }
           var li = h('li');
-          rows[m.id] = li;
-          fillRow(li, m);
+          rows[tid] = li;
+          fillRow(li, t);
           ul.appendChild(li);
         });
         next = d && d.next_before ? d.next_before : null;
         more.hidden = !next; more.disabled = false;
-        // 내 메시지는 필터를 클라이언트에서 적용하므로 비어 보이면 몇 쪽 더 가져온다.
-        if (!ul.firstChild && next && ++auto < 10) { load(); return; }
+        // 상태 칩·검색은 클라이언트에서 적용하므로 비어 보이면 몇 쪽 더 가져온다.
+        if (!ul.firstChild && next && !S.f.q && ++auto < 10) { load(); return; }
         clear(holder);
         if (ul.firstChild) holder.appendChild(ul);
-        else holder.appendChild(emptyState('조건에 맞는 메시지가 없습니다', '상태 필터나 검색어를 바꿔 보세요.'));
+        else holder.appendChild(emptyState('조건에 맞는 대화가 없습니다', next ? '불러온 대화에는 없습니다. [더 보기] 로 이전 대화를 더 찾거나 필터·검색어를 바꿔 보세요.' : '상태 필터나 검색어를 바꿔 보세요.'));
         paintSel();
         runAfter();
         if (pendingRefresh) { pendingRefresh = false; refresh().then(null, function () {}); }
@@ -2100,47 +2163,38 @@
     function runAfter() { var f = afterLoad; afterLoad = null; if (f) f(); }
 
     // ---- 자동 갱신: 변경이 있을 때만 호출된다. 입력 중인 답장칸·필터·검색어·스크롤·포커스는 건드리지 않는다. ----
-    function refillKeep(li, m) {
+    function refillKeep(li, t) {
       var had = li.contains(document.activeElement);
-      fillRow(li, m);
+      fillRow(li, t);
       if (had && li.firstChild) li.firstChild.focus();
     }
     function refresh() {
       var sp = key === 'team' ? loadSess() : Promise.resolve();
       if (loading) { sp.then(null, function () {}); pendingRefresh = true; return Promise.resolve(false); }
       var my = lseq, rs = ++rseq;
-      var q = '?limit=50', path;
-      if (key === 'team') {
-        if (S.f.state) q += '&state=' + encodeURIComponent(S.f.state);
-        if (S.f.q) q += '&q=' + encodeURIComponent(S.f.q);
-        if (S.f.person) q += '&person=' + encodeURIComponent(S.f.person);
-        path = '/team' + q;
-      } else {
-        path = '/mine' + q + '&box=' + key;
-      }
       var fState = S.f.state, fQ = S.f.q, fPerson = S.f.person;
       rbusy = true;
       // 사람당 동시 요청이 1건이라 목록 → 상세 → KPI 를 차례로 보낸다. 목록이 실패하면 거부되어 커서가 확정되지 않는다.
-      var main = api('GET', path).then(function (d) {
+      var main = fetchPage(null).then(function (d) {
         if (my !== lseq || rs !== rseq || !live() || loading) return false;
         if (fState !== S.f.state || fQ !== S.f.q || fPerson !== S.f.person) return false; // 그 사이 필터가 바뀌면 reload 가 처리한다
-        mergeFresh((d && d.messages) || [], d && d.next_before ? d.next_before : null);
+        mergeFresh((d && d.threads) || [], d && d.next_before ? d.next_before : null);
         return refreshDetail().then(function () { return loadKpi(true); }).then(function () { return true; });
       }).then(function (r) { rbusy = false; return r; }, function (e) { rbusy = false; throw e; });
       return Promise.all([sp, main]).then(function (a) { return a[1]; });
     }
-    function mergeFresh(msgs, nextBefore) {
-      if (key !== 'team') msgs = msgs.filter(matchMine);
+    function mergeFresh(list, nextBefore) {
+      list = list.filter(function (t) { return t && t.thread_id && matchThread(t); });
       var low = nextBefore || 0;
       var fresh = {};
-      msgs.forEach(function (m) { fresh[m.id] = true; });
-      var keep = order.filter(function (id) { return !fresh[id] && items[id] && rows[id] && items[id].seq < low; });
-      var newOrder = msgs.map(function (m) { return m.id; }).concat(keep);
+      list.forEach(function (t) { fresh[t.thread_id] = true; });
+      var keep = order.filter(function (id) { return !fresh[id] && th[id] && rows[id] && th[id].last.seq < low; });
+      var newOrder = list.map(function (t) { return t.thread_id; }).concat(keep);
       var added = [];
-      msgs.forEach(function (m) { if (!rows[m.id]) added.push(m.id); });
+      list.forEach(function (t) { if (!rows[t.thread_id]) added.push(t.thread_id); });
       var removed = order.filter(function (id) { return newOrder.indexOf(id) < 0; });
       var changed = [];
-      msgs.forEach(function (m) { var o = items[m.id]; if (o && envSig(o) !== envSig(m)) changed.push(m.id); });
+      list.forEach(function (t) { var o = th[t.thread_id]; if (o && rowSig(o) !== rowSig(t)) changed.push(t.thread_id); });
       var same = newOrder.length === order.length && newOrder.every(function (id, i) { return order[i] === id; });
       if (same && !changed.length) { return; }
       // 스크롤 위치 보정용: 보이는 첫 행의 화면 위치를 기억한다.
@@ -2152,32 +2206,29 @@
           if (r0 && r0.getBoundingClientRect().bottom > lt) { anchor = order[i]; rel = r0.getBoundingClientRect().top - lt; break; }
         }
       }
-      removed.forEach(function (id) { var li = rows[id]; if (li && li.parentNode) li.parentNode.removeChild(li); delete rows[id]; if (id !== sel) delete items[id]; });
-      msgs.forEach(function (m) {
-        var o = items[m.id];
-        if (o) {
-          var merged = Object.assign({}, o, m); // 목록 응답에는 본문이 없으니 이미 받은 본문은 유지한다
-          items[m.id] = merged;
-          if (!rows[m.id]) { var li0 = h('li'); rows[m.id] = li0; fillRow(li0, merged); } // items 만 있고 행이 없던 메시지(선택 상태)
-          else if (changed.indexOf(m.id) >= 0) refillKeep(rows[m.id], merged);
-        } else {
-          items[m.id] = m;
-          var li = h('li');
-          rows[m.id] = li;
-          fillRow(li, m);
-        }
+      removed.forEach(function (id) { var li = rows[id]; if (li && li.parentNode) li.parentNode.removeChild(li); delete rows[id]; delete th[id]; });
+      list.forEach(function (t) {
+        var id = t.thread_id;
+        th[id] = t;
+        if (!rows[id]) { var li = h('li'); rows[id] = li; fillRow(li, t); }
+        else if (changed.indexOf(id) >= 0) refillKeep(rows[id], t);
       });
       // 새 행만 끼워 넣는다(기존 행 노드는 옮기지 않아 포커스·스크롤이 유지된다). 날짜 구분선은 다시 만든다.
       Array.prototype.slice.call(ul.querySelectorAll('li.bt-mail__day')).forEach(function (el) { ul.removeChild(el); });
+      // 이전 순서를 유지하는 가장 긴 부분(LIS)은 그대로 두고 나머지(새 줄·순서가 바뀐 줄)만 옮긴다.
+      var oldPos = {};
+      order.forEach(function (id, ix) { oldPos[id] = ix; });
+      var seqs = newOrder.map(function (id) { return oldPos[id] === undefined ? -1 : oldPos[id]; });
+      var stay = lisKeep(seqs);
       for (var k = newOrder.length - 1; k >= 0; k--) {
         var cur = rows[newOrder[k]];
-        if (cur && cur.parentNode !== ul) ul.insertBefore(cur, k + 1 < newOrder.length ? rows[newOrder[k + 1]] : null);
+        if (cur && (!stay[k] || cur.parentNode !== ul)) ul.insertBefore(cur, k + 1 < newOrder.length ? rows[newOrder[k + 1]] : null);
       }
       var day = '';
       newOrder.forEach(function (id) {
-        if (!items[id] || !rows[id]) return;
-        var dk = dayKey(items[id].created_at);
-        if (dk !== day) { day = dk; ul.insertBefore(h('li', { class: 'bt-mail__day', text: dayLabel(items[id].created_at) }), rows[id]); }
+        if (!th[id] || !rows[id]) return;
+        var dk = dayKey(th[id].last.created_at);
+        if (dk !== day) { day = dk; ul.insertBefore(h('li', { class: 'bt-mail__day', text: dayLabel(th[id].last.created_at) }), rows[id]); }
       });
       lastDay = day;
       order = newOrder;
@@ -2185,14 +2236,14 @@
       more.hidden = !next;
       clear(holder);
       if (ul.firstChild) holder.appendChild(ul);
-      else holder.appendChild(emptyState('조건에 맞는 메시지가 없습니다', '상태 필터나 검색어를 바꿔 보세요.'));
+      else holder.appendChild(emptyState('조건에 맞는 대화가 없습니다', '상태 필터나 검색어를 바꿔 보세요.'));
       paintSel();
       if (anchor && rows[anchor] && rows[anchor].parentNode === ul) {
         var nrel = rows[anchor].getBoundingClientRect().top - listBox.getBoundingClientRect().top;
         listBox.scrollTop += nrel - rel;
       }
-      // 새 메시지는 잠깐 강조한다.
-      added.forEach(function (id) {
+      // 새 대화·새 글은 잠깐 강조한다.
+      added.concat(changed).forEach(function (id) {
         var b = rows[id] && rows[id].firstChild;
         if (!b) return;
         b.classList.add('is-fresh');
@@ -2213,7 +2264,6 @@
         var merged = Object.assign({}, items[id0], v);
         if (items[id0].party === false) merged.party = false;
         items[id0] = merged;
-        if (rows[id0]) refillKeep(rows[id0], merged);
         if (merged.party === false) paintDetail(merged, 'np', true);
         else if (typeof merged.text === 'string') paintDetail(merged, 'ok', true);
       }, function () {});
@@ -2236,7 +2286,7 @@
       api('GET', '/messages/' + pathId(id0)).then(function (m) {
         if (my !== dseq || !live()) return;
         items[id0] = m;
-        if (rows[id0]) fillRow(rows[id0], m);
+        paintSel();
         paintDetail(m, 'ok');
         loadKpi();
         watchRefresh();
@@ -2368,7 +2418,7 @@
         routeNode(m),
         h('p', { class: 'bt-meta' }, [
           h('time', { title: fmtTime(m.created_at), text: fmtRel(m.created_at) }), ' · 스레드 ',
-          m.thread_id ? h('button', { type: 'button', class: 'bt-link', title: '스레드 전체 보기', text: String(m.thread_id).slice(-6), on: { click: function () { go('#/t/' + pathId(m.thread_id)); } } }) : '-',
+          m.thread_id ? h('button', { type: 'button', class: 'bt-link', title: '스레드 전체 보기', text: String(m.thread_id).slice(-6), on: { click: function () { S.back = location.hash; go('#/t/' + pathId(m.thread_id)); } } }) : '-',
           ' · AI 연속 ' + hop + '건' + (m.thread_frozen ? ' (동결)' : '')
         ]),
         h('h4', { class: 'bt-sec' }, [h('span', { text: '진행 경로' }), passScene(m)]),
@@ -2394,7 +2444,8 @@
           h('div', { class: 'bt-strip is-baton', 'aria-hidden': 'true' }),
           h('div', { class: 'bt-letter__h' }, [avatar(f.person), h('span', { class: 'bt-letter__from' }, [h('b', { text: fromLabel(m) }), ' · ' + fmtRel(m.created_at)]), rawBtn, recordChip(m)]),
           h('div', { class: 'bt-zone', 'aria-hidden': 'true' }),
-          bodyEl
+          bodyEl,
+          attachChips(m.attachments)
         ]));
         composer = (soft && composerDirty(curForm)) ? curForm : replyBox(m); // 답장 작성 중이면 그 영역은 갱신을 보류한다
       } else if (mode === 'np') {
@@ -2503,7 +2554,7 @@
     S.banner = null;
     splitEl = h('div', { class: 'bt-split' }, [h('div', { class: 'bt-pane bt-listpane' }, listBox), h('div', { class: 'bt-pane bt-detpane' }, det)]);
     mount(h('div', { class: 'bt-page is-team' }, [
-      h('div', { class: 'bt-ph' }, [h('h1', { text: key === 'team' ? '팀 현황' : '내 메시지' }), h('p', { text: key === 'team' ? '오늘 팀 레인에서 오간 바통' : '내 레인에 들어온 바통' })]),
+      h('div', { class: 'bt-ph' }, [h('h1', { text: key === 'team' ? '팀 현황' : '내 메시지' }), h('p', { text: key === 'team' ? '팀 레인에서 오간 대화, 한 줄이 대화 하나' : '내가 주고받은 대화, 한 줄이 대화 하나' })]),
       banner, kpiBox, key === 'team' ? sessBox : null, chips,
       splitEl,
       h('p', { class: 'bt-hint is-note', text: '모든 팀원은 보낸·받은 세션, 종류, 제목, 시각, 전달 상태를 볼 수 있고, 본문은 주고받은 당사자만 봅니다. 콘솔 답장은 사람이 직접 쓴 것으로 기록되어 AI 연속 건수를 0으로 되돌립니다.' })
@@ -2528,21 +2579,108 @@
 
   // ---- (4) 스레드 ---------------------------------------------------------
   function showThread(tid) {
-    renderTop('team', null);
+    var back = /^#\/(team|mine)/.test(S.back || '') ? S.back : '#/mine/all';
+    S.back = null; // 이 화면에서 한 번 쓰고 비운다(다음 직접 링크·새로고침이 낡은 값을 쓰지 않게)
+    renderTop(/^#\/team/.test(back) ? 'team' : 'mine', null);
     var tk = ++S.seq;
-    mount(h('div', { class: 'bt-page is-thread' }, skelList(3)));
-    var lastSig = '';
+    function live() { return tk === S.seq; }
+    var lastSig = '', marked = {}, target = null, picked = false, visFn = null, loaded = false, dead = false;
+    var titleBox = h('div', { class: 'bt-ph' });
+    var rail = h('ol', { class: 'bt-thread' });
+    var compBox = h('div', { class: 'bt-tcomp' });
+    var errBox = h('div', { 'aria-live': 'polite' });
+    var dkey = DRAFT_PREFIX + S.person + '|thread|' + tid;
+    var enc = new TextEncoder();
+    var ta = h('textarea', { id: 'th-reply', class: 'bt-input', 'aria-label': '이 스레드에 답장', rows: 3, placeholder: '답장 쓰기… (Ctrl+Enter 로 보내기)' });
+    var count = h('span', { class: 'bt-count' });
+    var rto = h('p', { class: 'bt-rto', 'aria-live': 'polite' });
+    var out = h('div', { 'aria-live': 'polite' });
+    var send = gunBtn('답장 보내기', 'go', doSend, { type: 'submit' });
+    var form = h('form', { class: 'bt-composer is-form is-open', on: { submit: function (ev) { ev.preventDefault(); doSend(); } } }, [
+      h('div', { class: 'bt-composer__body' }, [h('div', { class: 'bt-composer__h' }, [h('label', { for: 'th-reply', id: 'th-lab', text: '답장' }), count]), rto, ta, h('div', { class: 'bt-composer__f' }, [h('span', { class: 'bt-sp' }), send])]), out
+    ]);
+    var noReply = h('p', { class: 'bt-hint', text: '이 스레드에는 내가 받은 메시지가 없어 답장할 수 없습니다.' });
+    form.hidden = true; noReply.hidden = true;
+    compBox.appendChild(form); compBox.appendChild(noReply);
+    function bytes() {
+      var n = MAX_REPLY_BYTES - enc.encode(ta.value).length;
+      count.textContent = n >= 0 ? ('남은 ' + n + ' 바이트') : ((-n) + ' 바이트 초과 — 줄여야 보낼 수 있습니다.');
+      count.className = n >= 0 ? 'bt-count' : 'bt-count is-over';
+      return n;
+    }
+    ta.addEventListener('input', function () { bytes(); draftSave(dkey, ta.value); });
+    ta.addEventListener('keydown', function (ev) { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); doSend(); } });
+    var saved = draftLoad(dkey);
+    if (saved) ta.value = saved;
+    bytes();
+    function composerDirty2() { return ta.value !== '' || form.contains(document.activeElement); }
+    function setTarget(m) {
+      target = m;
+      var f = fromInfo(m);
+      rto.textContent = '→ ' + (f.session || f.person || '-') + ' 에게 답장' + (m.subject ? ' (' + m.subject + ')' : '');
+      ta.placeholder = fromLabel(m) + ' 님에게 답장 쓰기… (Ctrl+Enter 로 보내기)';
+    }
+    function doSend() {
+      var t = ta.value;
+      if (!target || !t.trim() || bytes() < 0) return;
+      var tg = target;
+      send.disabled = true; clear(out);
+      api('POST', '/messages/' + pathId(tg.id) + '/reply', { text: t, ack_required: false }).then(function (r) {
+        send.disabled = false;
+        if (draftLoad(dkey) === t) draftSave(dkey, '');
+        if (!live()) return;
+        if (ta.value === t) { ta.value = ''; bytes(); }
+        picked = false;
+        var nm = function (v) { return (Array.isArray(v) ? v : []).map(function (x) { return typeof x === 'string' ? x : (x && (x.person || x.name || x.id)) || ''; }).filter(Boolean).join(', '); };
+        var sk = r ? nm(r.skipped) : '', en = r ? nm(r.ended) : '';
+        if (sk) toast('퇴사·비활성 수신자는 제외하고 보냈습니다: ' + sk, 'warn');
+        if (en) toast('종료된 세션(' + en + ') 앞으로 보냈습니다. 이어받는 대화가 받습니다.', 'warn');
+        refetch().then(null, function () {});
+        watchRefresh();
+      }, function (e) { send.disabled = false; if (live()) add(out, notice(errText(e), 'err')); });
+    }
+    // 내가 받은(서버 기준: 내가 보내지 않았고 수신 행이 내 것인) 메시지
+    function receivedByMe(m) {
+      return fromInfo(m).person !== S.person && Array.isArray(m.recipients) && m.recipients.some(function (r) { return r.person === S.person; });
+    }
+    function unreadMine(m) { return typeof m.text === 'string' && receivedByMe(m) && isUnread(m); }
+    // 답장 대상 후보: 내가 받은 가장 최근 메시지(시스템 글 제외)
+    function pickTarget(msgs) {
+      for (var k = msgs.length - 1; k >= 0; k--) {
+        var m = msgs[k];
+        var sys = m.kind === 'system' || !(m.from && (typeof m.from === 'string' || m.from.person));
+        if (!sys && typeof m.text === 'string' && receivedByMe(m)) return m;
+      }
+      return null;
+    }
+    function attached() { return document.body.contains(rail); }
+    // 화면에 본문을 보여 준 내 안 읽은 메시지는 스레드 단위로 한 번에 읽음으로 남긴다(POST /threads/{tid}/read). 화면에 붙어 있고 탭이 보일 때만.
+    function markReads(msgs) {
+      if (document.visibilityState !== 'visible' || !attached() || !loaded) return;
+      var ids = msgs.filter(function (m) { return unreadMine(m) && !marked[m.id]; }).map(function (m) { return m.id; });
+      if (!ids.length) return;
+      ids.forEach(function (id) { marked[id] = true; });
+      api('POST', '/threads/' + pathId(tid) + '/read', {}).then(function () {
+        if (!live()) return;
+        watchRefresh();
+        refetch().then(null, function () {});
+      }, function () { ids.forEach(function (id) { delete marked[id]; }); }); // 실패하면 다음 갱신에서 다시 시도한다
+    }
     function render(d) {
       var msgs = Array.isArray(d) ? d : (d && d.messages) || [];
-      var parts = [
-        h('div', { class: 'bt-back-row' }, btn('목록으로', 'ghost sm', function () { go('#/team'); })),
-        h('div', { class: 'bt-ph' }, [h('h1', { text: '스레드' }), h('p', { text: msgs.length + '건의 메시지가 오간 대화입니다.' })])
-      ];
-      var rail = h('ol', { class: 'bt-thread' });
-      if (!msgs.length) parts.push(emptyState('메시지가 없습니다'));
+      var ppl = [];
+      msgs.forEach(function (m) { peopleOf2(m).forEach(function (p) { if (ppl.indexOf(p) < 0) ppl.push(p); }); });
+      clear(titleBox);
+      add(titleBox, [h('h1', { text: '스레드' }), h('p', { text: msgs.length + '건의 메시지가 오간 대화입니다.' })]);
+      if (msgs.length) add(titleBox, h('p', { class: 'bt-thread__who', text: (msgs[0].subject || '(제목 없음)') + ' · 참여자 ' + ppl.join(', ') }));
+      clear(rail);
+      if (!msgs.length) rail.appendChild(emptyState('메시지가 없습니다'));
       msgs.forEach(function (m) {
         var party = typeof m.text === 'string';
-        rail.appendChild(h('li', null, h('div', { class: 'bt-tcard' }, [
+        var acts = [btn('상세', 'ghost sm', function () { var bx = /^#\/mine\/(all|in|out)/.exec(back); go((bx ? '#/mine/' + bx[1] + '/' : '#/team/') + pathId(m.id)); })];
+        var sysm = m.kind === 'system' || !(m.from && (typeof m.from === 'string' || m.from.person));
+        if (party && !sysm && receivedByMe(m)) acts.push(btn('이 글에 답장', 'ghost sm', function () { picked = true; setTarget(m); ta.focus(); }));
+        rail.appendChild(h('li', null, h('div', { class: 'bt-tcard' + (unreadMine(m) ? ' is-unread' : '') }, [
           h('div', { class: 'bt-tcard__h' }, [
             avatar(fromInfo(m).person),
             h('div', null, [
@@ -2553,41 +2691,60 @@
           ]),
           h('div', { class: 'bt-tcard__s', text: m.subject || '(제목 없음)' }),
           party ? h('div', { class: 'bt-tcard__b' }, mdRender(m.text)) : h('div', { class: 'bt-tcard__b is-np', text: '(당사자가 아니어서 본문 없음)' }),
-          h('div', { class: 'bt-acts' }, btn('상세', 'ghost sm', function () { go('#/team/' + pathId(m.id)); }))
+          party ? attachChips(m.attachments) : null,
+          h('div', { class: 'bt-acts' }, acts)
         ])));
       });
-      parts.push(rail);
-      mount(h('div', { class: 'bt-page is-thread' }, parts));
+      // 답장칸은 다시 만들지 않는다(IME·포커스·선택 유지). 작성 중이거나 사람이 고른 대상이 아직 있으면 받는 사람도 그대로 둔다.
+      var cand = pickTarget(msgs), keep = null;
+      if (target && (picked || composerDirty2())) msgs.forEach(function (m) { if (m.id === target.id) keep = m; });
+      if (keep) setTarget(keep);
+      else { picked = false; if (cand) setTarget(cand); else target = null; }
+      form.hidden = !target;
+      noReply.hidden = !!target || !msgs.length;
+      markReads(msgs);
     }
-    function onChange() {
+    function peopleOf2(m) { var a = [fromInfo(m).person]; toInfo(m).forEach(function (t) { a.push(t.person); }); return a.filter(Boolean); }
+    var skel = skelList(3);
+    function showErr(e) {
+      clear(errBox);
+      if (e && (e.status === 403 || e.status === 404)) {
+        dead = true;
+        add(errBox, notice(e.status === 403 ? '이 스레드의 참여자가 아닙니다.' : '스레드를 찾을 수 없습니다.', 'err'));
+        return;
+      }
+      add(errBox, [notice(errText(e) + ' 잠시 뒤 자동으로 다시 시도합니다.', 'err'), btn('다시 시도', 'ghost sm', function () { refetch().then(null, function () {}); })]);
+    }
+    // 첫 로드가 실패해도 화면은 그대로 두고, 변경이 있거나 [다시 시도] 를 누르면 다시 받는다. 성공하면 오류를 걷고 그린다.
+    function refetch() {
+      if (dead) return Promise.resolve(true);
       return api('GET', '/threads/' + pathId(tid)).then(function (d2) {
-        if (tk !== S.seq) return false;
+        if (!live()) return false;
+        if (!loaded) { loaded = true; clear(errBox); if (skel.parentNode) skel.parentNode.removeChild(skel); }
         var sg = JSON.stringify(d2);
-        if (sg === lastSig) return true;
+        if (sg === lastSig) { markReads((d2 && d2.messages) || []); return true; }
         lastSig = sg;
-        var y = window.scrollY, fi = Array.prototype.indexOf.call(APP.querySelectorAll('button'), document.activeElement);
+        var y = window.scrollY;
         render(d2);
         window.scrollTo(0, y);
-        if (fi >= 0) { var bs = APP.querySelectorAll('button'); if (bs[fi]) bs[fi].focus(); }
         return true;
       }, function (e) {
-        if (e && (e.status === 403 || e.status === 404)) return true; // 다시 시도해도 같으니 커서를 확정한다
+        if (!live()) return true;
+        if (!loaded) { if (skel.parentNode) skel.parentNode.removeChild(skel); showErr(e); }
+        if (e && (e.status === 403 || e.status === 404)) { dead = true; return true; } // 다시 시도해도 같으니 커서를 확정한다
         throw e;
       });
     }
+    mount(h('div', { class: 'bt-page is-thread' }, [
+      h('div', { class: 'bt-back-row' }, btn('목록으로', 'ghost sm', function () { go(back); })),
+      titleBox, errBox, skel, rail, compBox
+    ]));
+    S.cleanup = function () { if (visFn) { document.removeEventListener('visibilitychange', visFn); visFn = null; } };
+    visFn = function () { if (document.visibilityState === 'visible' && live()) { lastSig = ''; refetch().then(null, function () {}); } };
+    document.addEventListener('visibilitychange', visFn);
     // 기준 커서를 먼저 받고 나서 스레드를 받는다.
-    pollStart(tk, onChange, function () {
-      api('GET', '/threads/' + pathId(tid)).then(function (d) {
-        if (tk !== S.seq) return;
-        lastSig = JSON.stringify(d);
-        render(d);
-      }, function (e) {
-        if (tk !== S.seq) return;
-        mount(h('div', { class: 'bt-page is-thread' }, [h('div', { class: 'bt-ph' }, h('h1', { text: '스레드' })), notice(e.status === 403 ? '이 스레드의 참여자가 아닙니다.' : errText(e), 'err')]));
-      });
-    });
+    pollStart(tk, refetch, function () { refetch().then(null, function () {}); });
   }
-
   // ---- (5b) PC 연결 승인: /baton:token 이 낸 확인 코드로 그 PC 에 토큰을 내준다 ---------------------------
   // 코드는 영숫자 8자를 XXXX-XXXX 로 보여 준다: 대문자로 바꾸고 하이픈·공백 등은 버린다.
   function pairNorm(v) {
@@ -2949,6 +3106,7 @@
     'console.login_fail': ['alert', 'bad', '콘솔 로그인 실패'],
     'console.logout': ['logout', 'auth', '{a}{i} 콘솔에서 로그아웃'],
     'console.read': ['eye', 'mail', '{a}{i} 콘솔에서 읽음'],
+    'console.read_thread': ['eye', 'mail', '{a}{i} 콘솔에서 스레드를 읽음'],
     'console.rate_limited': ['alert', 'bad', '콘솔 요청 속도 제한'],
     'send': ['send', 'mail', '{a}{i} 메시지를 보냄'],
     'ack': ['check', 'mail', '{a}{i} 받음 확인'],
@@ -3606,6 +3764,7 @@
           q,
           m.subject ? h('p', { class: 'bt-rsub', text: m.subject }) : null,
           h('div', { class: 'bt-rtext' }, mdRender(m.text === undefined ? '' : String(m.text))),
+          attachChips(m.attachments),
           ment.length ? h('div', { class: 'bt-rments' }, ment.map(function (n) { return h('span', { class: 'bt-rmention', title: n, text: '@' + n.replace(/\.console$/, '') }); })) : null,
           compact ? null : acts
         ])
@@ -4091,7 +4250,7 @@
     var a1 = seg[1] ? dec(seg[1]) : '';
     if (!S.person && seg[0] !== 'admin') return;
     switch (seg[0]) {
-      case 'mine': openSplit(a1 === 'out' ? 'out' : 'in', seg[2] ? dec(seg[2]) : ''); break;
+      case 'mine': openSplit(a1 === 'out' ? 'out' : a1 === 'in' ? 'in' : 'all', seg[2] ? dec(seg[2]) : ''); break;
       case 'm': openSplit('team', a1); break;
       case 't': if (a1) { showThread(a1); break; } openSplit('team', ''); break;
       case 'admin': showAdmin(); break;

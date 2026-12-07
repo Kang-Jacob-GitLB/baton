@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"baton/internal/client"
 	"baton/internal/server"
@@ -34,7 +35,7 @@ func newLiveWorld(t *testing.T, people ...string) *liveWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := server.New(server.Config{DB: db})
+	srv := server.New(server.Config{DB: db, FilesDir: filepath.Join(t.TempDir(), "files")})
 	ts := httptest.NewTLSServer(srv.Handler())
 	t.Cleanup(func() { ts.Close(); db.Close() })
 	w := &liveWorld{t: t, ts: ts, db: db, tok: map[string]string{}}
@@ -94,7 +95,7 @@ func (w *liveWorld) actor(person, host string, features bool) (*Server, string) 
 	w.t.Helper()
 	body := map[string]any{"claude_session_id": "c-" + person, "host": host, "project_name": "web", "source": "startup"}
 	if features {
-		body["features"] = []string{"rooms"}
+		body["features"] = []string{"rooms", "files"}
 	}
 	b, _ := json.Marshal(body)
 	req, _ := http.NewRequest("POST", w.ts.URL+"/v1/sessions/register", bytes.NewReader(b))
@@ -229,5 +230,95 @@ func TestSendRoomWakeLimitedNote(t *testing.T) {
 	out, isErr := callText(t, s, "send", `{"session_ref":"`+sid+`","to":["#web-team"],"kind":"info","text":"t","mention":["bob"]}`)
 	if isErr || !strings.Contains(out, "방 깨우기 한도") || !strings.Contains(out, "글은 올라갔다") || strings.Contains(out, "언급 ") {
 		t.Fatalf("isError=%v %s", isErr, out)
+	}
+}
+
+// 실제 서버로 첨부 보내기·받기를 끝까지 돌린다: 올리기 → 연결 → 수신자 inbox 의 [첨부] 줄 → attachment_save.
+func TestLiveAttachmentFlow(t *testing.T) {
+	w := newLiveWorld(t, "frank", "grace", "dave")
+	fb, fref := w.actor("frank", "mbp", true)
+	gb, gref := w.actor("grace", "ws01", true)
+	db, dref := w.actor("dave", "ws04", true)
+
+	cwd := t.TempDir()
+	content := "# 보고서\n배포 결과\n"
+	if err := os.WriteFile(filepath.Join(cwd, "report.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SaveSeen(fb.cfg.DataDir, fref, client.Seen{CWD: cwd, Source: "startup", At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	out, isErr := call(t, fb, fref, "send", map[string]any{"to": []string{"grace"}, "kind": "info", "subject": "보고", "text": "첨부 봐", "attach": []string{"report.md"}})
+	if isErr || !strings.Contains(out, "첨부 1개: report.md") {
+		t.Fatalf("send: isError=%v\n%s", isErr, out)
+	}
+
+	in, isErr := call(t, gb, gref, "inbox", map[string]any{})
+	if isErr || !strings.Contains(in, `[첨부 `) || !strings.Contains(in, `name="report.md"`) || !strings.Contains(in, "attachment_save") {
+		t.Fatalf("inbox: isError=%v\n%s", isErr, in)
+	}
+	id := regexp.MustCompile(`\[첨부 [0-9a-f]+\] id=(\S+) `).FindStringSubmatch(in)
+	if id == nil {
+		t.Fatal(in)
+	}
+	saved, isErr := call(t, gb, gref, "attachment_save", map[string]any{"id": id[1]})
+	path := filepath.Join(gb.cfg.DataDir, "received", id[1], "report.md")
+	if isErr || !strings.Contains(saved, path) {
+		t.Fatalf("save: isError=%v\n%s", isErr, saved)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != content {
+		t.Fatalf("저장 내용: %v %q", err, b)
+	}
+
+	// 브리지가 다시 시작돼 캐시가 없어도 id 만으로 서버의 응답 헤더로 검증해 저장한다.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	fresh := NewServer(gb.cfg)
+	if saved, isErr := call(t, fresh, gref, "attachment_save", map[string]any{"id": id[1]}); isErr || !strings.Contains(saved, "응답 헤더") {
+		t.Fatalf("캐시 없는 저장: isError=%v\n%s", isErr, saved)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != content {
+		t.Fatalf("캐시 없는 저장 내용: %v %q", err, b)
+	}
+
+	// 당사자가 아닌 세션은 그 첨부를 받을 수 없다(서버가 거부한다).
+	if out, isErr := call(t, db, dref, "attachment_save", map[string]any{"id": id[1]}); !isErr {
+		t.Fatalf("비당사자 저장 허용: %s", out)
+	}
+	// 허용 목록 밖 형식은 서버가 거부하고, 옛 서버 문구로 오판하지 않는다.
+	if err := os.WriteFile(filepath.Join(cwd, "tool.exe"), []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, isErr := call(t, fb, fref, "send", map[string]any{"to": []string{"grace"}, "kind": "info", "subject": "s", "text": "t", "attach": []string{"tool.exe"}}); !isErr || strings.Contains(out, "모른다") {
+		t.Fatalf("실행 파일: isError=%v\n%s", isErr, out)
+	}
+}
+
+// dedup_key 가 같은 재시도: 서버는 200 + deduped:true + 원래 첨부를 주고, 재시도가 새로 올린 첨부는 지운다.
+func TestLiveAttachmentDedupRetry(t *testing.T) {
+	w := newLiveWorld(t, "frank", "grace")
+	fb, fref := w.actor("frank", "mbp", true)
+	gb, gref := w.actor("grace", "ws01", true)
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, "report.md"), []byte("# 보고서\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.SaveSeen(fb.cfg.DataDir, fref, client.Seen{CWD: cwd, Source: "startup", At: time.Now().UTC().Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"to": []string{"grace"}, "kind": "info", "subject": "보고", "text": "첨부 봐", "dedup_key": "k1", "attach": []string{"report.md"}}
+	first, isErr := call(t, fb, fref, "send", args)
+	if isErr || !strings.Contains(first, "첨부 1개: report.md") || strings.Contains(first, "이미 보낸") {
+		t.Fatalf("첫 전송: isError=%v\n%s", isErr, first)
+	}
+	second, isErr := call(t, fb, fref, "send", args)
+	if isErr || !strings.Contains(second, "이미 보낸 메시지다") || !strings.Contains(second, "원래 연결된 첨부 1개: report.md") || strings.Contains(second, "주의") {
+		t.Fatalf("재시도: isError=%v\n%s", isErr, second)
+	}
+	// 수신자는 메시지 1건, 첨부 1개만 본다.
+	in, _ := call(t, gb, gref, "inbox", map[string]any{})
+	if strings.Count(in, "<<<BATON-DATA nonce=") != 1 || strings.Count(in, "] id=") != 1 {
+		t.Fatalf("수신 inbox:\n%s", in)
 	}
 }
