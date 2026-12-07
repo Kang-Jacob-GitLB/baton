@@ -715,20 +715,34 @@
   // ---- 안 읽음 표시·브라우저 알림(전역 감시) ------------------------------------
   // 로그인해 있는 동안 화면과 상관없이 돈다(화면별 폴러와 따로). 주기마다 받은 메시지 목록(GET /mine?box=in) 한 번만 읽는다
   // (/changes 는 팀 세션 상태 때문에 거의 매번 바뀌어 거르지 못한다). 대상은 내 콘솔 수신함(<나>.console)의 안 읽은 메시지다. 보이는 동안 NW_VIS_MS, 가려진 동안 NW_HID_MS 간격이고 오류가 이어지면 두 배씩 늘린다.
-  // 탭 제목의 안 읽음 수는 알림을 켜지 않아도 붙는다. 알림은 켜 둔 경우(브라우저 저장소 표시 + 권한)에만, 감시를 시작하거나 켠 시점 뒤에
+  // 탭 제목의 안 읽음 수는 알림을 꺼도 붙는다. 알림은 기본 켜짐이고(끈 경우만 꺼짐) 브라우저 권한이 허락일 때만, 감시를 시작하거나 켠 시점 뒤에
   // 새로 도착한 안 읽은 타인 메시지만 한 번 띄운다. 서비스 워커·웹 푸시는 쓰지 않는다(탭이 열려 있는 동안만 동작).
   var NW_VIS_MS = 15000, NW_HID_MS = 30000, NW_MAX_MS = 120000, NW_LIST = 50, NW_SEEN_MAX = 600;
-  var NW = { key: '', t: null, vis: null, busy: false, fails: 0, seen: null, silent: false, unread: 0, btn: null, warned: false, mem: {}, open: [] };
+  var NW = { key: '', t: null, vis: null, busy: false, fails: 0, seen: null, silent: false, unread: 0, btn: null, warned: false, mem: {}, open: [], bar: null, shown: null, leaving: false };
   function notifyKey() { return 'baton.notify|' + (S.person || ''); }
-  // 켠 표시는 메모리(NW.mem)에도 둔다: 저장소를 못 쓰면(차단·시크릿 모드) 이번 탭에서만 유지된다. 저장에 성공하면 true.
-  function notifyWanted() { var k = notifyKey(); if (k in NW.mem) return NW.mem[k]; try { return localStorage.getItem(k) === '1'; } catch (x) { return false; } }
-  function notifyRemember(on) { NW.mem[notifyKey()] = !!on; try { if (on) localStorage.setItem(notifyKey(), '1'); else localStorage.removeItem(notifyKey()); return true; } catch (x) { return false; } }
+  // 알림은 기본 켜짐이다. 저장 값이 '0' 일 때만(사용자가 종 버튼으로 끈 경우) 꺼진 것으로 보고, 없거나 '1'(0.3.9 에서 켠 사람)이면 켜진 것으로 본다.
+  // 표시는 메모리(NW.mem)에도 둔다: 저장소를 못 쓰면(차단·시크릿 모드) 이번 탭에서만 유지된다. 저장에 성공하면 true.
+  function notifyWanted() { var k = notifyKey(); if (k in NW.mem) return NW.mem[k]; try { return localStorage.getItem(k) !== '0'; } catch (x) { return true; } }
+  function notifyRemember(on) { NW.mem[notifyKey()] = !!on; try { localStorage.setItem(notifyKey(), on ? '1' : '0'); return true; } catch (x) { return false; } }
+  // 안내 띠의 [나중에]: 이 사람·브라우저에서 다시 띄우지 않는다(저장 불가면 이번 탭만).
+  function notifyDeferred() { var k = 'baton.notify.later|' + (S.person || ''); if (k in NW.mem) return NW.mem[k]; try { return localStorage.getItem(k) === '1'; } catch (x) { return false; } }
+  function notifyDefer() { var k = 'baton.notify.later|' + (S.person || ''); NW.mem[k] = true; try { localStorage.setItem(k, '1'); return true; } catch (x) { return false; } }
   // 다른 탭에서 켜거나 끄면 이 탭의 종 버튼도 맞춘다.
   window.addEventListener('storage', function (ev) {
-    if (ev.key !== null && ev.key !== notifyKey()) return;
-    delete NW.mem[notifyKey()];
+    var lk = 'baton.notify.later|' + (S.person || '');
+    if (ev.key !== null && ev.key !== notifyKey() && ev.key !== lk) return;
+    delete NW.mem[notifyKey()]; delete NW.mem[lk];
     notifyPaintBtn();
   });
+  // 사이트 설정·다른 탭에서 권한이 바뀌면 띠와 종 버튼을 다시 그린다(탭이 다시 보일 때·포커스를 받을 때·권한 변경 이벤트).
+  function notifyRefresh() { if (S.person) notifyPaintBtn(); }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') notifyRefresh(); });
+  window.addEventListener('focus', notifyRefresh);
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'notifications' }).then(function (st) { st.onchange = notifyRefresh; }, function () { /* 미지원: 위 두 경우로 갱신 */ });
+    }
+  } catch (x) { /* 무시 */ }
   function notifyPerm() { return typeof window.Notification === 'function' ? window.Notification.permission : 'unsupported'; }
   function notifyOn() { return !!S.person && notifyWanted() && notifyPerm() === 'granted'; }
   // 탭 제목: "(2) baton 콘솔". 화면이 제목을 바꿀 때는 setTitle 로 하고, 안 읽음 수는 앞에 붙였다 뗀다.
@@ -739,9 +753,11 @@
     document.title = (n > 0 ? '(' + (n > 99 ? '99+' : n) + ') ' : '') + base;
   }
   function notifyPaintBtn() {
+    bannerEnsure();
     var b = NW.btn;
     if (!b || !b.isConnected) return;
     var on = notifyOn();
+    NW.shown = on;
     b.classList.toggle('is-on', on);
     b.setAttribute('aria-label', on ? '알림 끄기' : '알림 켜기');
     b.title = on ? '새 메시지 알림 끄기' : '새 메시지 알림 켜기';
@@ -754,6 +770,7 @@
     NW.open.forEach(function (o) { try { o.n.close(); } catch (x) { /* 무시 */ } });
     NW.open = [];
     paintTitle();
+    bannerEnsure();
   }
   // 로그인한 사람·로그인 세대가 같으면 아무것도 하지 않는다(화면을 그릴 때마다 불러도 된다).
   function watchEnsure() {
@@ -761,6 +778,7 @@
     var key = S.person + '|' + (S.lgen || 0);
     if (NW.key === key) return;
     watchStop();
+    NW.leaving = false;
     NW.key = key;
     NW.vis = function () {
       if (NW.key !== key) return;
@@ -881,13 +899,41 @@
       if (r && typeof r.then === 'function') r.then(resolve, function () { resolve('denied'); });
     });
   }
+  // 안내 띠: 권한을 아직 묻지 않았고(default) 사용자가 끄지도 미루지도 않았을 때만, 상단 바 아래에 한 번 띄운다.
+  // 권한 창은 띠의 [알림 켜기] 클릭 안에서만 띄운다(자동으로 부르지 않는다). 차단·미지원·비보안 맥락에서는 띄우지 않는다.
+  // 띠는 스크롤되는 본문 쪽이 아니라 상단 바 바로 뒤에 두어, 화면이 바뀌어도 그대로이고 구조 안내처럼 상단 바가 없는 화면에서는 치운다.
+  function bannerEnsure() {
+    if (NW.bar && NW.bar.parentNode) NW.bar.parentNode.removeChild(NW.bar);
+    NW.bar = null;
+    if (NW.leaving || !S.person || TOP.hidden || CUR !== 'console') return;
+    if (!window.isSecureContext || notifyPerm() !== 'default' || !notifyWanted() || notifyDeferred()) return;
+    var ask = btn('알림 켜기', 'go sm', notifyEnable);
+    var later = btn('나중에', 'ghost sm', function () {
+      var saved = notifyDefer();
+      bannerEnsure();
+      if (!saved) toast('이 브라우저에서는 설정을 저장할 수 없어 이번 탭에서만 다시 띄우지 않습니다.');
+    });
+    NW.bar = h('div', { class: 'bt-nbar', role: 'region', 'aria-label': '알림 안내' }, h('div', { class: 'bt-nbar__in' }, [
+      svg('bell'),
+      h('p', { text: '새 메시지를 브라우저 알림으로 받으려면 알림을 켜세요. 탭이 가려져 있어도 알려 드립니다.' }),
+      h('div', { class: 'bt-acts' }, [ask, later])
+    ]));
+    TOP.parentNode.insertBefore(NW.bar, TOP.nextSibling);
+  }
   // 상단 바 버튼. requestPermission 은 반드시 이 클릭 안에서 부른다.
   function notifyToggle() {
+    // 화면이 낡았으면(밖에서 권한이 바뀐 뒤) 누른 것으로 치지 않고 지금 상태로 다시 그리기만 한다.
+    if (NW.shown !== null && NW.shown !== notifyOn()) { notifyPaintBtn(); return; }
     if (notifyOn()) {
       notifyRemember(false); notifyPaintBtn();
       toast('알림을 껐습니다.');
       return;
     }
+    notifyEnable();
+  }
+  // 켜기 전용(안내 띠 버튼): 이미 켜져 있으면 끄지 않고 다시 그리기만 한다.
+  function notifyEnable() {
+    if (notifyOn()) { notifyPaintBtn(); return; }
     if (!window.isSecureContext) { toast('브라우저 알림은 https 주소(또는 localhost)에서만 켤 수 있습니다.', 'warn'); return; }
     if (notifyPerm() === 'unsupported') { toast('이 브라우저는 알림을 지원하지 않습니다.', 'warn'); return; }
     if (notifyPerm() === 'denied') { toast('이 사이트의 알림이 브라우저에서 차단되어 있습니다. 주소창의 사이트 설정에서 알림을 허용한 뒤 다시 켜세요.', 'warn'); return; }
@@ -973,7 +1019,7 @@
     }
   }
   function doLogout() {
-    S.lgen = (S.lgen || 0) + 1; pollStop(); watchStop(); closeDialog();
+    S.lgen = (S.lgen || 0) + 1; pollStop(); NW.leaving = true; watchStop(); closeDialog();
     api('POST', '/logout', {}, { noauth: true }).then(done, done);
     function done() { draftClearAll(); S.person = null; S.csrf = null; S.people = null; watchStop(); location.hash = ''; showLogin('로그아웃했습니다.', true); }
   }
@@ -2825,8 +2871,8 @@
     if (p === CUR) return; // 콘솔 안의 #/ 이동은 hashchange 가 맡는다
     lastSwitch = Date.now();
     if (p === 'guide') showGuide();
-    else if (p === 'invite') { leaveConsole(); CUR = 'invite'; showInvite(); }
-    else if (p === 'reset') { leaveConsole(); CUR = 'reset'; showReset(); }
+    else if (p === 'invite') { leaveConsole(); CUR = 'invite'; bannerEnsure(); showInvite(); }
+    else if (p === 'reset') { leaveConsole(); CUR = 'reset'; bannerEnsure(); showReset(); }
     else returnConsole();
   });
   // 콘솔 화면을 떠난다: 그 화면의 폴러·타이머(live() 로 멈춘다)와 변경 커서 폴링을 끊는다.
@@ -3078,13 +3124,14 @@
     ['메시지 보내기와 깨우기', '세션 A 의 메시지 도구가 메시지를 서버에 보내면 서버가 저장하고, 상대 세션 B 의 `wait` 훅이 대기하다가 깨어나 새 메시지를 알립니다. 본문은 지시가 아니라 외부 데이터로 전달됩니다.'],
     ['사람이 보고 답장', '콘솔에서 사람이 자기가 주고받은 메시지의 본문을 읽고 답장하면(답장은 그 메시지의 참여자만 할 수 있습니다) 서버가 같은 경로로 상대 세션에 전달합니다. 팀 현황에서는 다른 사람의 메시지도 제목과 흐름까지 볼 수 있습니다.'],
     ['받을 세션이 없을 때', '사람 이름(예: `alice`)으로 보냈는데 그 사람에게 `/baton:join` 한 세션이 없으면, 메시지는 콘솔 \u2018내 메시지\u2019의 받은 쪽에 쌓입니다. 콘솔에서 읽고 답장하면 메시지를 보낸 Claude 세션으로 갑니다. 보낸 쪽 Claude 에는 \u2018콘솔 수신함으로 보냈다\u2019고 표시되고, Claude 세션은 깨우지 않습니다. 정확한 세션 이름으로 보냈는데 그 세션이 없으면 거절되고, 관리자 계정과 콘솔 비밀번호를 아직 정하지 않은 사람 앞으로 보낸 것도 거절됩니다.'],
-    ['브라우저 알림', '상단 바의 종 버튼으로 알림을 켜면 탭이 가려져 있어도 새 메시지 알림이 뜨고, 누르면 그 메시지로 갑니다. 알림과 탭 제목의 (N)은 내 콘솔 수신함에 온 안 읽은 메시지 기준이며(Claude 세션이 받은 것은 세지 않습니다), (N)은 알림을 켜지 않아도 붙습니다. 탭을 닫으면 알림이 오지 않고, 브라우저가 서버의 사설 인증서를 신뢰해야(주소창에 경고가 없어야) 켤 수 있습니다.']
+    ['브라우저 알림', '브라우저 알림은 기본으로 켜져 있습니다. 처음에는 상단에 안내 띠가 뜨고, [알림 켜기]를 누르면 브라우저가 권한을 묻습니다(허락해야 알림이 옵니다). 허락하면 탭이 가려져 있어도 새 메시지 알림이 뜨고, 누르면 그 메시지로 갑니다. 상단 바의 종 버튼으로 끌 수 있습니다. 알림과 탭 제목의 (N)은 내 콘솔 수신함에 온 안 읽은 메시지 기준이며(Claude 세션이 받은 것은 세지 않습니다), (N)은 알림을 꺼도 붙습니다. 탭을 닫으면 알림이 오지 않고, 브라우저가 서버의 사설 인증서를 신뢰해야(주소창에 경고가 없어야) 켤 수 있습니다.']
   ];
   function showGuide() {
     leaveConsole();
     CUR = 'guide';
     setTitle('baton 구조 안내');
     TOP.hidden = true;
+    bannerEnsure();
     var verEl = h('span', { class: 'bt-ver' });
     var back = h('button', { type: 'button', class: 'bt-btn is-sm', on: { click: function () {
       if (history.state && history.state.baton === 'guide') history.back(); else location.assign(CONSOLE_ROOT);
