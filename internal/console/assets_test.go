@@ -24,10 +24,10 @@ func TestAppJSForbiddenPatterns(t *testing.T) {
 	if found := re.FindAllString(js, -1); len(found) > 0 {
 		t.Errorf("app.js 에 금지 패턴: %v", found)
 	}
-	okLS := regexp.MustCompile(`^\s*function notify(Wanted|Remember)\(`)
+	okLS := regexp.MustCompile(`^\s*function notify(Wanted|Remember|Deferred|Defer)\(`)
 	for _, line := range strings.Split(js, "\n") {
 		if strings.Contains(line, "localStorage") && !okLS.MatchString(line) {
-			t.Errorf("localStorage 는 알림 켬 표시 헬퍼에서만 쓴다: %q", strings.TrimSpace(line))
+			t.Errorf("localStorage 는 알림 표시 헬퍼(notifyWanted·Remember·Deferred·Defer)에서만 쓴다: %q", strings.TrimSpace(line))
 		}
 	}
 	// sessionStorage 는 답장 초안 헬퍼(draftSave/draftLoad/draftClearAll/draftPurgeOthers) 안에서만, 토큰·비밀번호는 절대 넣지 않는다.
@@ -255,10 +255,17 @@ func TestBrowserNotification(t *testing.T) {
 		"'새 메시지 ' + msgs.length + '건'",     // 여러 개는 한 알림으로
 		"watchStop()",                      // 로그아웃·401 에서 멈춤
 		"function setTitle(",               // 탭 제목 안 읽음 수
-		"consoleUnread(",                   // 대상은 내 콘솔 수신함(<나>.console) 앞으로 온 안 읽은 메시지
-		"notifyGo(",                        // 구조 안내 등 단독 화면에서도 콘솔로 이동
-		"addEventListener('storage'",       // 다른 탭의 켜기·끄기를 맞춘다
-		"n.onclick",                        // 클릭하면 탭에 포커스를 주고 상세로 이동
+		"getItem(k) !== '0'",               // 기본 켜짐: 저장 값 0 일 때만 꺼짐
+		"bannerEnsure(",                    // 권한을 묻기 전 안내 띠
+		"bt-nbar",
+		"function notifyEnable(",     // 띠 버튼은 끄는 분기가 없는 켜기 전용
+		"permissions.query",          // 밖에서 권한이 바뀌면 다시 그린다
+		"NW.leaving",                 // 로그아웃 중에는 띠를 그리지 않는다
+		"notifyDefer(",               // [나중에] 는 다시 띄우지 않는다
+		"consoleUnread(",             // 대상은 내 콘솔 수신함(<나>.console) 앞으로 온 안 읽은 메시지
+		"notifyGo(",                  // 구조 안내 등 단독 화면에서도 콘솔로 이동
+		"addEventListener('storage'", // 다른 탭의 켜기·끄기를 맞춘다
+		"n.onclick",                  // 클릭하면 탭에 포커스를 주고 상세로 이동
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js 에 %q 가 없다", want)

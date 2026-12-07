@@ -772,6 +772,13 @@ button.bt-brand, a.bt-brand { border: 0; background: none; padding: 0; font: inh
 .bt-bar :focus-visible { outline-color: var(--route); }
 .bt-bar .bt-btn.is-icon { color: var(--ink-2); }
 .bt-bar .bt-btn.is-icon.is-on { color: var(--route-d); background: var(--tint); border-color: var(--track-t); } /* 알림 켜짐 */
+/* 알림 안내 띠: 상단 바 바로 아래, 스크롤과 함께 올라간다(고정하지 않는다) */
+.bt-nbar { background: var(--baton-t); border-bottom: 1px solid var(--baton-b); color: var(--baton-d); }
+.bt-nbar__in { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 24px; }
+.bt-nbar__in > .bt-ic { flex: none; width: 20px; height: 20px; }
+.bt-nbar p { margin: 0; flex: 1 1 240px; font-size: 14px; }
+.bt-nbar .bt-acts { flex: none; margin: 0; }
+@media (max-width: 560px) { .bt-nbar__in { padding: 10px 14px; } }
 /* 인쇄·초점 등 공용 */
 a.bt-link { text-decoration: underline; }
 
