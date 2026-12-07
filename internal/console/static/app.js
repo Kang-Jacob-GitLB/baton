@@ -120,6 +120,516 @@
     return h('div', { class: 'bt-notice' + (cls ? ' is-' + cls : ''), role: cls === 'err' ? 'alert' : null }, [svg(cls ? 'alert' : 'check'), h('span', { text: msg })]);
   }
 
+  // ==== md:begin ====
+  // ---- 마크다운 표시 ------------------------------------------------------
+  // 외부 라이브러리 없이 작은 파서로 메시지 본문을 DOM 으로 만든다. createElement·textContent 만 쓰고 HTML 은 해석하지 않는다(글자로 보인다).
+  // 선형 시간: 블록은 줄마다 한 번, 인라인은 문단마다 한 번 훑는다. 역추적하는 정규식은 쓰지 않고, 탐색 길이(링크 주소·강조 중첩·인용 깊이)에 상한을 둔다.
+  var MD_MAX = 120000, MD_DEPTH = 3, MD_URL_MAX = 2048, MD_FRAMES = 32, MD_INLINE_DEPTH = 3, MD_COLS = 64, MD_CELLS = 4000;
+  function mdEl(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function mdTx(t) { return document.createTextNode(t); }
+  function mdWs(ch) { var c = ch.charCodeAt(0); return c <= 32 || c === 160 || c === 0x3000; }
+  function mdPunct(c) { return (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126); }
+  function mdAlnum(ch) { var c = ch.charCodeAt(0); return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c > 127; }
+  function mdBlank(ln) { for (var i = 0; i < ln.length; i++) if (!mdWs(ln.charAt(i))) return false; return true; }
+  // http/https 주소만 링크가 된다. 그 밖의 스킴(javascript: 등)은 빈 문자열이라 글자로 남는다.
+  function mdSafeUrl(u) {
+    if (!u || u.length > MD_URL_MAX || !/^https?:\/\/[^\s<>"\u2039\u203A]+$/i.test(u)) return '';
+    try {
+      var p = new URL(u);
+      if ((p.protocol !== 'http:' && p.protocol !== 'https:') || !p.hostname) return '';
+    } catch (x) { return ''; }
+    return u;
+  }
+  function mdLink(href) {
+    var a = mdEl('a', 'bt-md__a');
+    a.setAttribute('href', href);
+    a.setAttribute('target', '_blank');
+    a.setAttribute('rel', 'noopener noreferrer nofollow');
+    return a;
+  }
+  // 인라인: 강조는 프레임 스택(최대 MD_FRAMES), 코드·괄호 짝은 문단당 한 번 만든 표로 찾는다.
+  function mdInline(src, parent, noLink, depth) {
+    var n = src.length, i = 0, buf = '';
+    var stack = [{ type: '', el: parent, lit: '' }];
+    var runs = null, runPtr = null, br = null;
+    function top() { return stack[stack.length - 1]; }
+    function flush() { if (buf) { top().el.appendChild(mdTx(buf)); buf = ''; } }
+    function flatten() { // 닫히지 않은 맨 위 프레임을 풀어 여는 기호를 글자로 되돌린다
+      var f = stack.pop(), p = top().el;
+      p.insertBefore(mdTx(f.lit), f.el);
+      while (f.el.firstChild) p.insertBefore(f.el.firstChild, f.el);
+      p.removeChild(f.el);
+    }
+    function hasFrame(type) { for (var k = stack.length - 1; k > 0; k--) if (stack[k].type === type) return true; return false; }
+    function openFrame(type) {
+      if (stack.length > MD_FRAMES) { buf += type; return; }
+      flush();
+      var el = mdEl(type === '**' ? 'strong' : type === '*' ? 'em' : 'del');
+      top().el.appendChild(el);
+      stack.push({ type: type, el: el, lit: type });
+    }
+    function closeFrame(type) {
+      var k = stack.length - 1;
+      while (k > 0 && stack[k].type !== type) k--;
+      if (k <= 0) { buf += type; return; }
+      flush();
+      while (stack.length - 1 > k) flatten();
+      stack.pop();
+    }
+    function buildRuns() { // 백틱 연속(run)을 길이별 위치 목록으로
+      runs = {}; runPtr = {};
+      var k = 0;
+      while (k < n) {
+        if (src.charAt(k) === '`') {
+          var e = k;
+          while (e < n && src.charAt(e) === '`') e++;
+          var L = e - k;
+          (runs[L] = runs[L] || []).push(k);
+          runPtr[L] = 0;
+          k = e;
+        } else k++;
+      }
+    }
+    function buildBrackets() { // [ 의 짝 ] 위치
+      br = new Array(n);
+      var st = [];
+      for (var k = 0; k < n; k++) {
+        var c = src.charAt(k);
+        if (c === '\\') { k++; continue; }
+        if (c === '[') { if (st.length < 256) st.push(k); } else if (c === ']' && st.length) br[st.pop()] = k;
+      }
+    }
+    // [..](url) 시도. 성공하면 다음 위치, 아니면 -1. 링크로 못 만드는 주소(javascript: 등)는 원문 그대로 글자로 둔다.
+    function tryLink(at, image) {
+      if (!br) buildBrackets();
+      var lb = image ? at + 1 : at;
+      var j = br[lb];
+      if (!j || src.charAt(j + 1) !== '(') return -1;
+      var p = j + 2, k = p, depthP = 0, lim = Math.min(n, p + MD_URL_MAX + 1);
+      while (k < lim) {
+        var c = src.charAt(k);
+        if (mdWs(c)) break;
+        if (c === '(') depthP++;
+        else if (c === ')') { if (depthP === 0) break; depthP--; }
+        k++;
+      }
+      if (k >= lim) return -1;
+      var url = src.slice(p, k);
+      var end = k;
+      if (src.charAt(k) !== ')') { // 선택적 "제목": 공백 뒤 "…" 와 )
+        var q = k;
+        while (q < n && q - k < 8 && mdWs(src.charAt(q))) q++;
+        if (src.charAt(q) !== '"') return -1;
+        var e2 = q + 1, lim2 = Math.min(n, q + 202);
+        while (e2 < lim2 && src.charAt(e2) !== '"') e2++;
+        if (e2 >= lim2 || src.charAt(e2 + 1) !== ')') return -1;
+        end = e2 + 1;
+      }
+      var inner = src.slice(lb + 1, j);
+      var href = mdSafeUrl(url);
+      if (!href) { buf += src.slice(at, end + 1); return end + 1; }
+      flush();
+      var a = mdLink(href);
+      if (image) {
+        // 이미지는 띄우지 않고(외부 요청 금지) 링크로만 보인다.
+        a.appendChild(mdTx('이미지: ' + (inner || url)));
+      } else if (depth < MD_INLINE_DEPTH) mdInline(inner, a, true, depth + 1);
+      else a.appendChild(mdTx(inner));
+      top().el.appendChild(a);
+      return end + 1;
+    }
+    while (i < n) {
+      var c = src.charAt(i);
+      if (c === '\\' && i + 1 < n && mdPunct(src.charCodeAt(i + 1))) { buf += src.charAt(i + 1); i += 2; continue; }
+      if (c === '\n') { flush(); top().el.appendChild(mdEl('br')); i++; continue; }
+      if (c === '`') {
+        var e = i;
+        while (e < n && src.charAt(e) === '`') e++;
+        var L = e - i;
+        if (!runs) buildRuns();
+        var arr = runs[L], pp = runPtr[L] || 0;
+        while (arr && pp < arr.length && arr[pp] <= i) pp++;
+        runPtr[L] = pp;
+        if (arr && pp < arr.length) {
+          var cj = arr[pp];
+          var code = src.slice(e, cj).split('\n').join(' ');
+          if (code.length > 2 && code.charAt(0) === ' ' && code.charAt(code.length - 1) === ' ' && !mdBlank(code)) code = code.slice(1, -1);
+          flush();
+          top().el.appendChild(mdEl('code', 'bt-md__ic', code));
+          runPtr[L] = pp + 1;
+          i = cj + L;
+        } else { buf += src.slice(i, e); i = e; }
+        continue;
+      }
+      if (!noLink && c === '!' && src.charAt(i + 1) === '[') {
+        var r1 = tryLink(i, true);
+        if (r1 >= 0) { i = r1; continue; }
+      }
+      if (!noLink && c === '[') {
+        var r2 = tryLink(i, false);
+        if (r2 >= 0) { i = r2; continue; }
+      }
+      if (!noLink && c === 'h' && (i === 0 || !mdAlnum(src.charAt(i - 1)) || src.charAt(i - 1) === '\u2039') && (src.substr(i, 7) === 'http://' || src.substr(i, 8) === 'https://')) {
+        var ue = i, ulim = Math.min(n, i + MD_URL_MAX + 1);
+        while (ue < ulim) {
+          var uc = src.charAt(ue);
+          if (mdWs(uc) || uc === '<' || uc === '>' || uc === '"' || uc === '\u2039' || uc === '\u203A') break;
+          ue++;
+        }
+        var opens = 0, closes = 0, sc;
+        for (sc = i; sc < ue; sc++) { var cc = src.charAt(sc); if (cc === '(') opens++; else if (cc === ')') closes++; }
+        while (ue > i) {
+          var lc = src.charAt(ue - 1);
+          if (lc === ')' && closes > opens) { closes--; ue--; continue; }
+          if ('.,;:!?\'*~_]}'.indexOf(lc) >= 0) { ue--; continue; }
+          break;
+        }
+        var uhref = mdSafeUrl(src.slice(i, ue));
+        if (uhref) {
+          flush();
+          var ua = mdLink(uhref);
+          ua.appendChild(mdTx(uhref));
+          top().el.appendChild(ua);
+          i = ue;
+          continue;
+        }
+      }
+      if (c === '*' || (c === '~' && src.charAt(i + 1) === '~')) {
+        var de = i;
+        while (de < n && src.charAt(de) === c) de++;
+        var DL = de - i;
+        var prev = i > 0 ? src.charAt(i - 1) : ' ', next = de < n ? src.charAt(de) : ' ';
+        var parts;
+        if (c === '~') parts = DL === 2 ? ['~~'] : [];
+        else if (DL === 1) parts = ['*'];
+        else if (DL === 2) parts = ['**'];
+        else parts = null;
+        if (parts === null) { buf += src.slice(i, i + DL - 3); parts = ['**', '*']; }
+        if (!parts.length) { buf += src.slice(i, de); i = de; continue; }
+        var canOpen = !mdWs(next), canClose = !mdWs(prev);
+        var closer = canClose && (!canOpen || hasFrame(parts[parts.length - 1]));
+        if (closer) {
+          var cps = parts.slice().reverse();
+          for (var pi = 0; pi < cps.length; pi++) closeFrame(cps[pi]);
+        } else if (canOpen) {
+          for (var oi = 0; oi < parts.length; oi++) openFrame(parts[oi]);
+        } else buf += parts.join('');
+        i = de;
+        continue;
+      }
+      buf += c;
+      i++;
+    }
+    flush();
+    while (stack.length > 1) flatten();
+  }
+  // 줄 판별 도우미(모두 줄 길이에 비례)
+  function mdIndent(ln) { var k = 0; while (k < ln.length && ln.charAt(k) === ' ') k++; return k; }
+  function mdFenceOpen(ln) {
+    var k = mdIndent(ln);
+    if (k > 3) return null;
+    var ch = ln.charAt(k);
+    if (ch !== '`' && ch !== '~') return null;
+    var e = k;
+    while (e < ln.length && ln.charAt(e) === ch) e++;
+    if (e - k < 3) return null;
+    if (ch === '`' && ln.indexOf('`', e) >= 0) return null;
+    return { ch: ch, len: e - k };
+  }
+  function mdFenceClose(ln, f) {
+    var k = mdIndent(ln);
+    if (k > 3) return false;
+    var e = k;
+    while (e < ln.length && ln.charAt(e) === f.ch) e++;
+    return e - k >= f.len && mdBlank(ln.slice(e));
+  }
+  function mdHeading(ln) {
+    var k = mdIndent(ln);
+    if (k > 3 || ln.charAt(k) !== '#') return null;
+    var e = k;
+    while (e < ln.length && ln.charAt(e) === '#') e++;
+    if (e - k > 6) return null;
+    if (e < ln.length && ln.charAt(e) !== ' ' && ln.charAt(e) !== '\t') return null;
+    var t = ln.slice(e).trim();
+    var m = t.length;
+    while (m > 0 && t.charAt(m - 1) === '#') m--;
+    if (m < t.length && (m === 0 || t.charAt(m - 1) === ' ')) t = t.slice(0, m).trim();
+    return { level: Math.min(3, e - k), text: t };
+  }
+  function mdHr(ln) {
+    var k = mdIndent(ln);
+    if (k > 3) return false;
+    var ch = ln.charAt(k);
+    if (ch !== '-' && ch !== '*' && ch !== '_') return false;
+    var cnt = 0;
+    for (var q = k; q < ln.length; q++) {
+      var c = ln.charAt(q);
+      if (c === ch) cnt++; else if (c !== ' ' && c !== '\t') return false;
+    }
+    return cnt >= 3;
+  }
+  // 서버는 본문의 > 를 › 로 바꿔 저장하므로(sanitize) 인용 기호는 둘 다 받는다.
+  function mdQuote(ln) { var k = mdIndent(ln), c = ln.charAt(k); return k <= 3 && (c === '>' || c === '\u203A') ? ln.slice(k + 1 + (ln.charAt(k + 1) === ' ' ? 1 : 0)) : null; }
+  // 목록 항목이면 {indent, ordered, num, text}
+  function mdItem(ln) {
+    var k = mdIndent(ln);
+    var c = ln.charAt(k);
+    if (c === '-' || c === '*' || c === '+') {
+      if (ln.charAt(k + 1) !== ' ' && ln.charAt(k + 1) !== '\t') return null;
+      if (mdHr(ln)) return null;
+      return { indent: k, ordered: false, num: 0, text: ln.slice(k + 2) };
+    }
+    var e = k;
+    while (e < ln.length && e - k < 9 && ln.charCodeAt(e) >= 48 && ln.charCodeAt(e) <= 57) e++;
+    if (e === k) return null;
+    var d = ln.charAt(e);
+    if ((d !== '.' && d !== ')') || (ln.charAt(e + 1) !== ' ' && ln.charAt(e + 1) !== '\t')) return null;
+    return { indent: k, ordered: true, num: parseInt(ln.slice(k, e), 10), text: ln.slice(e + 2) };
+  }
+  // 표: 셀 나누기(이스케이프된 \| 는 한 글자)
+  function mdCells(ln) {
+    var t = ln.trim();
+    if (t.charAt(0) === '|') t = t.slice(1);
+    if (t.length && t.charAt(t.length - 1) === '|' && t.charAt(t.length - 2) !== '\\') t = t.slice(0, -1);
+    var cells = [], cur = '';
+    for (var k = 0; k < t.length; k++) {
+      var c = t.charAt(k);
+      if (c === '\\' && t.charAt(k + 1) === '|') { cur += '|'; k++; } else if (c === '|') { cells.push(cur.trim()); cur = ''; } else cur += c;
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+  function mdDelim(ln) { // 구분선 줄이면 정렬 목록, 아니면 null
+    if (ln.indexOf('-') < 0) return null;
+    var cs = mdCells(ln), al = [];
+    for (var k = 0; k < cs.length; k++) {
+      var c = cs[k], l = c.charAt(0) === ':', r = c.length > 1 && c.charAt(c.length - 1) === ':';
+      var core = c.slice(l ? 1 : 0, r ? c.length - 1 : c.length);
+      if (!core.length) return null;
+      for (var q = 0; q < core.length; q++) if (core.charAt(q) !== '-') return null;
+      al.push(l && r ? 'c' : r ? 'r' : l ? 'l' : '');
+    }
+    return al;
+  }
+  function mdTableStart(lines, i) {
+    if (i + 1 >= lines.length || lines[i].indexOf('|') < 0) return null;
+    var al = mdDelim(lines[i + 1]);
+    if (!al) return null;
+    if (al.length > MD_COLS || mdCells(lines[i]).length !== al.length) return null;
+    return al;
+  }
+  function mdStartsBlock(lines, i) {
+    var ln = lines[i];
+    var it = mdItem(ln);
+    return !!(mdFenceOpen(ln) || mdHeading(ln) || mdHr(ln) || mdQuote(ln) !== null || (it && (!it.ordered || it.num === 1)) || mdTableStart(lines, i));
+  }
+  function mdBlocks(lines, parent, depth) {
+    var i = 0, n = lines.length;
+    if (depth >= MD_DEPTH) { // 너무 깊은 중첩은 서식 없이 문단으로
+      var pl = [];
+      lines.forEach(function (l) { pl.push(l.trimEnd()); });
+      var pp0 = mdEl('p');
+      mdInline(pl.join('\n').trim(), pp0, false, 0);
+      parent.appendChild(pp0);
+      return;
+    }
+    while (i < n) {
+      var ln = lines[i];
+      if (mdBlank(ln)) { i++; continue; }
+      var f = mdFenceOpen(ln);
+      if (f) {
+        var code = [];
+        i++;
+        while (i < n && !mdFenceClose(lines[i], f)) { code.push(lines[i]); i++; }
+        i++;
+        var pre = mdEl('pre', 'bt-md__pre');
+        pre.setAttribute('tabindex', '0');
+        pre.appendChild(mdEl('code', null, code.join('\n')));
+        parent.appendChild(pre);
+        continue;
+      }
+      var hd = mdHeading(ln);
+      if (hd) {
+        var hel = mdEl(hd.level === 1 ? 'h4' : hd.level === 2 ? 'h5' : 'h6', 'bt-md__h' + hd.level);
+        mdInline(hd.text, hel, false, 0);
+        parent.appendChild(hel);
+        i++;
+        continue;
+      }
+      if (mdHr(ln)) { parent.appendChild(mdEl('hr', 'bt-md__hr')); i++; continue; }
+      if (mdQuote(ln) !== null) {
+        var ql = [];
+        while (i < n) {
+          var qs = mdQuote(lines[i]);
+          if (qs === null) break;
+          ql.push(qs); i++;
+        }
+        var bq = mdEl('blockquote', 'bt-md__q');
+        mdBlocks(ql, bq, depth + 1);
+        parent.appendChild(bq);
+        continue;
+      }
+      var it = mdItem(ln);
+      if (it) {
+        var list = mdEl(it.ordered ? 'ol' : 'ul', 'bt-md__l');
+        if (it.ordered && it.num !== 1 && it.num < 1000000) list.setAttribute('start', String(it.num));
+        var lastLi = null, lastTxt = [], sub = null, subLi = null, subTxt = [];
+        // 항목 내용은 글 줄(문자열)과 코드 블록({code})의 순서 목록이다. 글 줄은 이어서 한 번에 인라인으로 만든다.
+        var putParts = function (parts, li, before) {
+          var run = [];
+          var flushRun = function () {
+            if (!run.length) return;
+            var tmp = mdEl('span');
+            mdInline(run.join('\n'), tmp, false, 0);
+            while (tmp.firstChild) li.insertBefore(tmp.firstChild, before);
+            run = [];
+          };
+          parts.forEach(function (p) {
+            if (typeof p === 'string') { run.push(p); return; }
+            flushRun();
+            var pre2 = mdEl('pre', 'bt-md__pre');
+            pre2.setAttribute('tabindex', '0');
+            pre2.appendChild(mdEl('code', null, p.code));
+            li.insertBefore(pre2, before);
+          });
+          flushRun();
+        };
+        var closeLi = function () {
+          if (subLi) { putParts(subTxt, subLi, null); subLi = null; subTxt = []; }
+          if (lastLi) putParts(lastTxt, lastLi, sub && lastLi.contains(sub) ? sub : null);
+          lastLi = null; lastTxt = []; sub = null;
+        };
+        while (i < n) {
+          var l2 = lines[i];
+          if (mdBlank(l2)) { // 빈 줄 뒤에 항목이나 들여쓴 줄이 이어지면 같은 목록
+            var nx = i + 1;
+            while (nx < n && mdBlank(lines[nx])) nx++;
+            if (nx < n && (mdItem(lines[nx]) || mdIndent(lines[nx]) >= 2)) { i = nx; continue; }
+            break;
+          }
+          var im = mdItem(l2);
+          if (im && (im.indent < it.indent + 2 || !lastLi)) {
+            if (im.ordered !== it.ordered) break;
+            closeLi();
+            lastLi = mdEl('li');
+            list.appendChild(lastLi);
+            lastTxt = [im.text.trimEnd()];
+            i++;
+            continue;
+          }
+          if (im && lastLi) { // 중첩 1단계(더 깊은 들여쓰기도 같은 단으로 편다)
+            if (subLi) { putParts(subTxt, subLi, null); subTxt = []; }
+            if (!sub || sub.tagName.toLowerCase() !== (im.ordered ? 'ol' : 'ul')) {
+              sub = mdEl(im.ordered ? 'ol' : 'ul', 'bt-md__l');
+              lastLi.appendChild(sub);
+            }
+            subLi = mdEl('li');
+            sub.appendChild(subLi);
+            subTxt = [im.text.trimEnd()];
+            i++;
+            continue;
+          }
+          var lf = lastLi && mdIndent(l2) >= 2 ? mdFenceOpen(l2.slice(mdIndent(l2))) : null;
+          if (lf) { // 항목 안 코드 블록: 여는 줄의 들여쓰기만큼 벗긴다
+            var fi = mdIndent(l2), cl = [];
+            i++;
+            while (i < n && !mdFenceClose(lines[i].slice(Math.min(mdIndent(lines[i]), fi)), lf)) { cl.push(lines[i].slice(Math.min(mdIndent(lines[i]), fi))); i++; }
+            i++;
+            (subLi ? subTxt : lastTxt).push({ code: cl.join('\n') });
+            continue;
+          }
+          if (mdIndent(l2) >= 2 && lastLi) { // 들여쓴 이어지는 줄
+            if (subLi) subTxt.push(l2.trim()); else lastTxt.push(l2.trim());
+            i++;
+            continue;
+          }
+          break;
+        }
+        closeLi();
+        parent.appendChild(list);
+        continue;
+      }
+      var al = mdTableStart(lines, i);
+      if (al) {
+        var head = mdCells(ln);
+        var tbl = mdEl('table', 'bt-md__t');
+        var thead = mdEl('thead'), htr = mdEl('tr');
+        head.forEach(function (c, ci) {
+          var th = mdEl('th', al[ci] ? 'is-' + al[ci] : null);
+          mdInline(c, th, false, 0);
+          htr.appendChild(th);
+        });
+        thead.appendChild(htr);
+        tbl.appendChild(thead);
+        var tb = mdEl('tbody');
+        i += 2;
+        var cellN = head.length;
+        while (i < n && !mdBlank(lines[i]) && lines[i].indexOf('|') >= 0 && cellN + head.length <= MD_CELLS) {
+          cellN += head.length;
+          var cs = mdCells(lines[i]), tr = mdEl('tr');
+          for (var ci2 = 0; ci2 < head.length; ci2++) {
+            var td = mdEl('td', al[ci2] ? 'is-' + al[ci2] : null);
+            mdInline(cs[ci2] || '', td, false, 0);
+            tr.appendChild(td);
+          }
+          tb.appendChild(tr);
+          i++;
+        }
+        tbl.appendChild(tb);
+        var wrap = mdEl('div', 'bt-md__tw');
+        wrap.setAttribute('tabindex', '0');
+        wrap.appendChild(tbl);
+        parent.appendChild(wrap);
+        continue;
+      }
+      var para = [ln.trim()];
+      i++;
+      while (i < n && !mdBlank(lines[i]) && !mdStartsBlock(lines, i)) { para.push(lines[i].trim()); i++; }
+      var pe = mdEl('p');
+      mdInline(para.join('\n'), pe, false, 0);
+      parent.appendChild(pe);
+    }
+  }
+  function mdRender(text) {
+    var root = mdEl('div', 'bt-md');
+    var s = String(text === null || text === undefined ? '' : text);
+    if (s.length > MD_MAX) { root.className = 'bt-md is-plain'; root.textContent = s; return root; }
+    try {
+      mdBlocks(s.replace(/\r\n?/g, '\n').split('\n'), root, 0);
+    } catch (x) { root = mdEl('div', 'bt-md is-plain', s); }
+    return root;
+  }
+  // 한 줄 미리보기용: 마크다운 기호를 벗긴 평문(첫 비어 있지 않은 줄, max 자로 줄임). 정규식은 모두 길이가 한정되어 있다.
+  function mdPlain(text, max) {
+    var s = String(text === null || text === undefined ? '' : text);
+    if (s.length > 4000) s = s.slice(0, 4000);
+    var lines = s.replace(/\r\n?/g, '\n').split('\n'), inFence = null, out = '';
+    for (var i = 0; i < lines.length && !out; i++) {
+      var ln = lines[i];
+      var fo = inFence ? null : mdFenceOpen(ln);
+      if (inFence) { if (mdFenceClose(ln, inFence)) inFence = null; else out = ln.trim(); continue; }
+      if (fo) { inFence = fo; continue; }
+      if (mdHr(ln) || mdDelim(ln)) continue;
+      var t = ln;
+      var hd = mdHeading(t);
+      if (hd) t = hd.text;
+      var q;
+      while ((q = mdQuote(t)) !== null) t = q;
+      var it = mdItem(t);
+      if (it) t = it.text;
+      t = t.replace(/!?\[([^\]\n]{0,200})\]\([^)\s]{0,2048}\)/g, '$1').replace(/`+/g, '').replace(/\*+/g, '').replace(/~~/g, '').replace(/\|/g, ' ').trim();
+      out = t;
+    }
+    if (max && out.length > max) out = out.slice(0, max - 1) + '…';
+    return out;
+  }
+  // ==== md:end ====
+
   // ---- 시간·상태 표시 -----------------------------------------------------
   function toDate(v) {
     if (v === null || v === undefined || v === '' || v === 0) return null;
@@ -1868,11 +2378,23 @@
       ];
       var composer = null;
       if (mode === 'ok') {
+        var hasBody = typeof m.text === 'string' && m.text !== '';
+        var bodyEl = h('div', { class: 'bt-letter__body' });
+        var rawBtn = hasBody ? h('button', { type: 'button', class: 'bt-btn is-sm', 'aria-pressed': 'false', title: '서식을 벗긴 원문 보기(복사하기 쉽습니다)', on: { click: function () { S.mdRaw = S.mdRaw || {}; S.mdRaw[m.id] = !S.mdRaw[m.id]; paintBody(); } } }) : null;
+        function paintBody() {
+          clear(bodyEl);
+          if (!hasBody) { bodyEl.textContent = '(본문 없음)'; return; }
+          var raw = !!(S.mdRaw && S.mdRaw[m.id]);
+          add(bodyEl, raw ? h('pre', { class: 'bt-md__raw', text: m.text }) : mdRender(m.text));
+          rawBtn.textContent = raw ? '서식 보기' : '원문';
+          rawBtn.setAttribute('aria-pressed', raw ? 'true' : 'false');
+        }
+        paintBody();
         kids.push(h('article', { class: 'bt-letter' }, [
           h('div', { class: 'bt-strip is-baton', 'aria-hidden': 'true' }),
-          h('div', { class: 'bt-letter__h' }, [avatar(f.person), h('span', { class: 'bt-letter__from' }, [h('b', { text: fromLabel(m) }), ' · ' + fmtRel(m.created_at)]), recordChip(m)]),
+          h('div', { class: 'bt-letter__h' }, [avatar(f.person), h('span', { class: 'bt-letter__from' }, [h('b', { text: fromLabel(m) }), ' · ' + fmtRel(m.created_at)]), rawBtn, recordChip(m)]),
           h('div', { class: 'bt-zone', 'aria-hidden': 'true' }),
-          h('div', { class: 'bt-letter__body', text: typeof m.text === 'string' && m.text ? m.text : '(본문 없음)' })
+          bodyEl
         ]));
         composer = (soft && composerDirty(curForm)) ? curForm : replyBox(m); // 답장 작성 중이면 그 영역은 갱신을 보류한다
       } else if (mode === 'np') {
@@ -2030,7 +2552,7 @@
             h('span', { class: 'bt-sp' }), kindBadge(m.kind), badge(m.state)
           ]),
           h('div', { class: 'bt-tcard__s', text: m.subject || '(제목 없음)' }),
-          party ? h('div', { class: 'bt-tcard__b', text: m.text }) : h('div', { class: 'bt-tcard__b is-np', text: '(당사자가 아니어서 본문 없음)' }),
+          party ? h('div', { class: 'bt-tcard__b' }, mdRender(m.text)) : h('div', { class: 'bt-tcard__b is-np', text: '(당사자가 아니어서 본문 없음)' }),
           h('div', { class: 'bt-acts' }, btn('상세', 'ghost sm', function () { go('#/team/' + pathId(m.id)); }))
         ])));
       });
@@ -3067,7 +3589,7 @@
       var q = null;
       if (m.reply_to && R.byId[m.reply_to]) {
         var src = R.byId[m.reply_to];
-        var line = String(src.text || src.subject || '').split('\n')[0];
+        var line = mdPlain(src.text || src.subject || '', 0);
         q = h('button', { type: 'button', class: 'bt-rquote', title: '원글로 이동', on: { click: function () { var n = R.nodes[src.id]; if (n && n.li) n.li.scrollIntoView({ block: 'center' }); } } },
           [fromLabel(src) + ': ' + clip(line, 80)]);
       }
@@ -3083,7 +3605,7 @@
           ]),
           q,
           m.subject ? h('p', { class: 'bt-rsub', text: m.subject }) : null,
-          h('p', { class: 'bt-rtext', text: m.text === undefined ? '' : String(m.text) }),
+          h('div', { class: 'bt-rtext' }, mdRender(m.text === undefined ? '' : String(m.text))),
           ment.length ? h('div', { class: 'bt-rments' }, ment.map(function (n) { return h('span', { class: 'bt-rmention', title: n, text: '@' + n.replace(/\.console$/, '') }); })) : null,
           compact ? null : acts
         ])
@@ -3388,7 +3910,7 @@
       clear(replyRow);
       replyRow.hidden = !m;
       if (m) {
-        var line = String(m.text || m.subject || '').split('\n')[0];
+        var line = mdPlain(m.text || m.subject || '', 0);
         add(replyRow, [h('span', { text: '↩ ' + fromLabel(m) + ': ' + clip(line, 60) }), h('span', { class: 'bt-sp' }), h('button', { type: 'button', class: 'bt-btn is-icon', 'aria-label': '답장 취소', title: '답장 취소', on: { click: function () { setReply(null); } } }, svg('x'))]);
         ta.focus();
       }

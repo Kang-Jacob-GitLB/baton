@@ -2,6 +2,7 @@ package console
 
 import (
 	"io/fs"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -316,6 +317,69 @@ func TestGuideExplainsConsoleInboxAndNotify(t *testing.T) {
 	}
 }
 
+// 마크다운 본문: 파서가 app.js 안에 있고(외부 라이브러리·HTML 해석 없음), 링크는 http/https 만 a 가 되며,
+// 본문을 보여 주는 모든 곳이 mdRender 를, 한 줄 미리보기는 mdPlain 을 쓴다.
+func TestMarkdownBody(t *testing.T) {
+	js := readAsset(t, "app.js")
+	css := readAsset(t, "app.css")
+	i := strings.Index(js, "// ==== md:begin ====")
+	j := strings.Index(js, "// ==== md:end ====")
+	if i < 0 || j < i {
+		t.Fatal("마크다운 구역 표식(md:begin/md:end)이 없다")
+	}
+	md := js[i:j]
+	for _, want := range []string{
+		"function mdRender(", "function mdPlain(", "function mdSafeUrl(", "MD_MAX", "MD_DEPTH", "MD_URL_MAX", "MD_FRAMES",
+		"'noopener noreferrer nofollow'", "'_blank'", "'이미지: '", "\\u203A",
+		"p.protocol !== 'http:' && p.protocol !== 'https:'",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("마크다운 구역에 %q 가 없다", want)
+		}
+	}
+	// 외부 요청·HTML 해석 금지: img·iframe·script 요소를 만들지 않고 innerHTML 도 쓰지 않는다.
+	for _, bad := range []string{"createElement('img')", "createElement('script')", "createElement('iframe')", "innerHTML", "insertAdjacentHTML", "'img'", "'iframe'", "'script'", "'style'", "setAttribute('style'"} {
+		if strings.Contains(md, bad) {
+			t.Errorf("마크다운 구역에 %q 가 있다", bad)
+		}
+	}
+	// 정규식 역추적 방지: 중첩 한정자 (x+)+ , (x*)* 같은 모양을 쓰지 않는다.
+	if regexp.MustCompile(`\([^)]*[+*]\)[+*]`).MatchString(md) {
+		t.Error("마크다운 구역에 중첩 한정자 정규식이 있다(역추적 폭주 위험)")
+	}
+	for _, want := range []string{"mdRender(m.text)", "mdRender(m.text === undefined", "mdPlain(src.text", "mdPlain(m.text", "S.mdRaw", "'원문'", "'서식 보기'", "bt-md__raw"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다(본문 표시 위치)", want)
+		}
+	}
+	for _, want := range []string{".bt-md .bt-md__pre", ".bt-md .bt-md__tw", ".bt-md .bt-md__t", ".bt-md .bt-md__q", ".bt-md .bt-md__a", ".bt-md__raw"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css 에 %q 가 없다", want)
+		}
+	}
+	for _, sel := range []string{".bt-md .bt-md__pre {", ".bt-md .bt-md__tw {"} {
+		k := strings.Index(css, sel)
+		if k < 0 {
+			continue
+		}
+		line := css[k : k+strings.Index(css[k:], "}")]
+		if !strings.Contains(line, "overflow-x: auto") {
+			t.Errorf("%s 는 가로 스크롤(overflow-x: auto)이어야 한다", sel)
+		}
+	}
+	// 마크다운으로 바꾼 곳은 white-space: pre-wrap 로 줄바꿈을 따로 살리지 않는다(<br> 로 만든다).
+	for _, sel := range []string{".bt-letter__body {", ".bt-tcard__b {", ".bt-rtext {"} {
+		k := strings.Index(css, sel)
+		if k < 0 {
+			t.Errorf("app.css 에 %q 가 없다", sel)
+			continue
+		}
+		if strings.Contains(css[k:k+strings.Index(css[k:], "}")], "pre-wrap") {
+			t.Errorf("%s 가 pre-wrap 이다(마크다운 본문은 <br> 로 줄바꿈)", sel)
+		}
+	}
+}
+
 // 방(단톡방) 화면: 라우트·탭·API 경로·안내가 있고, 관리자 방 목록은 제목·본문을 쓰지 않는다.
 func TestRoomsUI(t *testing.T) {
 	js := readAsset(t, "app.js")
@@ -359,5 +423,17 @@ func TestRoomsUI(t *testing.T) {
 		if !strings.Contains(js, want) {
 			t.Errorf("구조 안내 방 흐름에 %q 가 없다", want)
 		}
+	}
+}
+
+// 파서 구간을 node 로 돌려 동작을 확인한다(node 가 없으면 건너뛴다).
+func TestMarkdownParserNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node 가 없다")
+	}
+	out, err := exec.Command(node, "testdata/mdharness.js", "static/app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("마크다운 파서 시험 실패: %v\n%s", err, out)
 	}
 }
