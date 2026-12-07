@@ -284,7 +284,7 @@ func TestRegisterSharedBody(t *testing.T) {
 	if err != nil || res.Name != "alice.mbp.api#1" || res.SessionKey != "k1" {
 		t.Fatalf("%+v %v", res, err)
 	}
-	for _, k := range []string{"claude_session_id", "host", "project_key", "project_name", "source"} {
+	for _, k := range []string{"claude_session_id", "host", "project_key", "project_name", "source", "features"} {
 		if _, ok := got[k]; !ok {
 			t.Errorf("본문에 %s 가 없다: %v", k, got)
 		}

@@ -180,6 +180,14 @@ func errText(err error) string {
 		if ae.Code == "recipient_not_found" { // recipient_admin 에는 붙이지 않는다
 			out += "\n상대가 세션에서 /baton:join 해야 받을 수 있다."
 		}
+		switch ae.Code {
+		case "cannot_reply_system":
+			out += "\n시스템 알림에는 답장할 수 없다. 필요하면 새 메시지로 보내라."
+		}
+		var he *hintErr
+		if errors.As(err, &he) {
+			out += "\n" + he.hint
+		}
 		switch ae.Status {
 		case http.StatusUnauthorized:
 			out += "\n토큰이 거부됐다. 콘솔에서 토큰을 재발급받아 /baton:token 으로 바꿔라(토큰을 대화에 붙여 넣지 않는다)."
@@ -192,6 +200,15 @@ func errText(err error) string {
 	}
 	return "baton 호출 실패: " + err.Error()
 }
+
+// hintErr 는 서버 오류에 사람이 읽을 안내를 덧붙인다.
+type hintErr struct {
+	err  error
+	hint string
+}
+
+func (e *hintErr) Error() string { return e.err.Error() }
+func (e *hintErr) Unwrap() error { return e.err }
 
 // msgNotJoined 는 join 하지 않은 세션이 join 외 도구를 부를 때의 오류다.
 const msgNotJoined = "이 세션은 baton에 등록돼 있지 않다. 사용자가 /baton:join 하면 쓸 수 있다."
@@ -371,17 +388,34 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 	case "send":
 		var to []string
 		_ = json.Unmarshal(c.args["to"], &to)
+		var mention []string
+		_ = json.Unmarshal(c.args["mention"], &mention)
 		kind, subject, text := c.str("kind"), c.str("subject"), c.str("text")
-		if len(to) == 0 || kind == "" || subject == "" || text == "" {
-			return "", errors.New("to, kind, subject, text 가 모두 필요하다")
+		toRoom := slices.ContainsFunc(to, func(t string) bool { return strings.HasPrefix(t, "#") })
+		if len(to) == 0 || kind == "" || (subject == "" && !toRoom) || text == "" {
+			return "", errors.New("to, kind, subject, text 가 모두 필요하다(방 글은 subject 생략 가능)")
 		}
 		if kind == "reply" {
 			return "", errors.New("kind=reply 는 reply 도구로 보내라")
 		}
-		return s.post(ctx, cl, key, s.withMailTurn(c.sid, map[string]any{
+		if len(mention) > 0 && !toRoom {
+			return "", errors.New("mention 은 #방 글에서만 쓸 수 있다")
+		}
+		if len(mention) > maxMention {
+			return "", fmt.Errorf("mention 은 최대 %d명이다", maxMention)
+		}
+		body := map[string]any{
 			"to": to, "kind": kind, "subject": subject, "text": text,
 			"ack_required": c.boolean("ack_required"), "dedup_key": c.str("dedup_key"),
-		}))
+		}
+		if len(mention) > 0 {
+			body["mention"] = mention
+		}
+		out, err := s.post(ctx, cl, key, s.withMailTurn(c.sid, body))
+		if err != nil && toRoom {
+			err = s.oldServerCheck(ctx, cl, key, err)
+		}
+		return out, err
 	case "reply":
 		id, text := c.str("id"), c.str("text")
 		if id == "" || text == "" {
@@ -391,21 +425,39 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 		if err != nil {
 			return "", err
 		}
+		room := strings.TrimPrefix(orig.Room, "#")
 		to := orig.From.Session
 		if to == "" {
 			to = orig.From.Person
 		}
+		if room != "" { // 방 글의 답장은 같은 방에 올린다(서버도 강제한다)
+			to = "#" + room
+		}
 		subject := orig.Subject
-		if !strings.HasPrefix(subject, "Re: ") {
-			subject = "Re: " + subject
+		if subject != "" || room == "" {
+			if !strings.HasPrefix(subject, "Re: ") {
+				subject = "Re: " + subject
+			}
+			if r := []rune(subject); len(r) > 120 {
+				subject = string(r[:120])
+			}
 		}
-		if r := []rune(subject); len(r) > 120 {
-			subject = string(r[:120])
-		}
-		return s.post(ctx, cl, key, s.withMailTurn(c.sid, map[string]any{
+		out, err := s.post(ctx, cl, key, s.withMailTurn(c.sid, map[string]any{
 			"to": []string{to}, "kind": "reply", "subject": subject, "text": text,
 			"reply_to": id, "ack_required": c.boolean("ack_required"),
 		}))
+		if err != nil && room != "" {
+			err = s.oldServerCheck(ctx, cl, key, err)
+			var ae *client.APIError
+			if errors.As(err, &ae) && ae.Code == "invalid_reply_to" {
+				err = &hintErr{err, "원글이 방 글이라 같은 방(#방이름)에 올려야 한다. 방 글을 가리킨 일반 답장은 받지 않는다."}
+			}
+		}
+		return out, err
+	case "rooms":
+		return s.rooms(ctx, cl, c)
+	case "room_history":
+		return s.roomHistory(ctx, cl, c)
 	case "ack":
 		id := c.str("id")
 		if id == "" {
@@ -502,25 +554,72 @@ func (s *Server) post(ctx context.Context, cl *client.Client, key string, body m
 		Ended    []string `json:"ended"`
 		Fallback []string `json:"console_fallback"`
 		AIHop    int      `json:"ai_hop"`
+		// 방 글 응답(생략 가능). 서버가 이름 목록 또는 개수로 줄 수 있어 느슨하게 읽는다.
+		Room           string          `json:"room"`
+		Mentioned      json.RawMessage `json:"mentioned"`
+		WakeSuppressed bool            `json:"wake_suppressed"`
+		WakeLimited    json.RawMessage `json:"wake_limited"` // 서버는 true 를 준다(이름 배열이어도 읽는다)
+		Legacy         json.RawMessage `json:"legacy"`
 	}
 	if err := cl.Do(ctx, "POST", "/v1/messages", key, body, &resp); err != nil {
 		return "", err
 	}
+	legacy, _ := flexList(resp.Legacy)
+	// 서버는 legacy 에 원래 세션 이름을 주고 queued·console_fallback 에는 바뀐 `<사람>.console` 을 준다. 둘을 같은 대상으로 본다.
+	legacyAll := slices.Clone(legacy)
+	for _, n := range legacy {
+		if p, _, ok := strings.Cut(n, "."); ok {
+			legacyAll = append(legacyAll, p+".console")
+		}
+	}
 	out := fmt.Sprintf("전송 완료 id=%s thread=%s to=%s", resp.ID, resp.ThreadID, strings.Join(resp.To, ","))
+	if resp.Room != "" {
+		out += "\n#" + field(strings.TrimPrefix(resp.Room, "#")) + " 에 올렸다."
+		names, n := flexList(resp.Mentioned)
+		who := ""
+		if len(names) > 0 {
+			who = "(" + field(strings.Join(names, ",")) + ")"
+		}
+		_, hasMention := body["mention"]
+		switch {
+		case resp.WakeSuppressed && n > 0: // AI 턴 글: 언급은 버리고 reply_to 원글 작성 세션만 깨운다
+			out += "\n메시지로 깨어난 턴이라 언급은 깨우지 않고 원글 작성자" + who + "만 깨웠다."
+		case resp.WakeSuppressed:
+			out += "\n메시지로 깨어난 턴이라 언급한 세션을 깨우지 않았다."
+		case n > 0 && !hasMention: // 언급 없는 답장
+			out += "\n원글 작성자" + who + "를 깨웠다."
+		case n > 0:
+			out += fmt.Sprintf(" 언급 %d명을 깨웠다%s.", n, who)
+		}
+		if limNames, limN := flexList(resp.WakeLimited); limN > 0 {
+			out += "\n방 깨우기 한도를 넘어 언급한 세션을 깨우지 않았다"
+			if len(limNames) > 0 {
+				out += "(" + field(strings.Join(limNames, ",")) + ")"
+			}
+			out += "(글은 올라갔다. 잠시 뒤 다시 언급하거나 상대가 room_history 로 읽는다)."
+		} else if string(resp.WakeLimited) == "true" {
+			out += "\n방 깨우기 한도(10분에 12개)를 넘어 언급한 세션을 깨우지 않았다(글은 올라갔다. 잠시 뒤 다시 언급하거나 상대가 room_history 로 읽는다)."
+		}
+	}
+	for _, n := range legacy {
+		out += "\n옛 플러그인 세션 " + field(strings.TrimSuffix(n, ".console")) + " 은 콘솔 수신함으로 보냈다(세션은 깨우지 않는다)."
+	}
 	var queued []string // 폴백으로 푼 콘솔 수신함은 오프라인 대기가 아니라 아래 안내로 알린다
 	for _, n := range resp.Queued {
-		if !slices.Contains(resp.Fallback, n) {
+		if !slices.Contains(resp.Fallback, n) && !slices.Contains(legacyAll, n) {
 			queued = append(queued, n)
 		}
 	}
 	if len(queued) > 0 {
 		out += " (오프라인 대기: " + strings.Join(queued, ",") + ")"
 	}
-	if len(resp.Fallback) > 0 { // 서버가 세션 없는 사람을 콘솔 수신함으로 푼 경우만 알린다
-		var who []string
-		for _, n := range resp.Fallback {
+	var who []string // 서버가 세션 없는 사람을 콘솔 수신함으로 푼 경우만 알린다(옛 플러그인 세션 안내와 겹치면 뺀다)
+	for _, n := range resp.Fallback {
+		if !slices.Contains(legacyAll, n) {
 			who = append(who, strings.TrimSuffix(n, ".console"))
 		}
+	}
+	if len(who) > 0 {
 		out += "\n받을 세션이 없어 " + strings.Join(who, ",") + " 의 콘솔 수신함으로 보냈다(사람이 콘솔에서 읽는다. 세션은 깨우지 않는다)."
 	}
 	if len(resp.Ended) > 0 {

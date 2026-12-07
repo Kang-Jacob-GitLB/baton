@@ -15,15 +15,16 @@ PLAN.md 5~6절의 구현 계약이다. 서버(`internal/server`)와 클라이언
 ## 엔드포인트
 
 ### POST /v1/sessions/register
-요청 `{"claude_session_id":"...","host":"mbp","project_key":"git:host/owner/repo"|"","project_name":"api","source":"startup|resume|clear|compact","prev_session_key":"<hex>"?}`
+요청 `{"claude_session_id":"...","host":"mbp","project_key":"git:host/owner/repo"|"","project_name":"api","source":"startup|resume|clear|compact","prev_session_key":"<hex>"?,"features":["rooms"]?}`
 - 이름 `person.host.project#n` 부여(PLAN 5.5). host·project는 서버가 정규화(`[a-z0-9-]`, 20자). 허용 밖 문자(비ASCII 포함)의 연속은 `-` 하나로 접고 앞뒤 `-`를 떼며, 결과가 비면 원래 이름 해시 앞 6자 `h-xxxxxx`를 쓴다(허용 문자만인 이름은 그대로). `prev_session_key`가 유효하고 같은 person이면 같은 세션 이어받기(clear/compact).
 - 같은 claude_session_id(resume)는 종료된 세션일 때만 원래 이름으로 되살린다. 살아 있는 세션의 재키는 `prev_session_key`가 맞을 때만(아니면 새 최소 n). 클라이언트는 같은 session_id의 상태 파일이 있으면 source와 무관하게 `prev_session_key`를 싣는다.
 응답 200 `{"name":"alice.mbp.api#1","session_key":"<hex32>","person":"alice"}`
+`features` 는 클라이언트가 아는 기능 목록이다(지금은 `rooms` 만 저장하고 모르는 이름은 버린다). 옛 서버는 모르는 필드로 무시한다. `rooms` 가 없는 세션은 방 언급을 받을 수 없어 서버가 그 사람의 콘솔 수신함 `<사람>.console` 로 바꾼다.
 
 person당 살아 있는 세션 16개 상한: 닿으면 가장 오래된 idle 세션을 ended로 돌리고(`session.evicted`, 그 세션 앞 미배달은 DLQ `evicted` + 발신자 system 메시지, 같은 사람의 다른 세션에 system 알림), active만으로 차 있으면 429 `too_many_sessions`. 토큰 회수 시 그 토큰으로 만든 세션도 종료. session-start·wait는 `CLAUDE_CODE_ENTRYPOINT`가 `cli`일 때만 동작(빈 값이면 transcript 판정으로 대체 — -p는 `sdk-cli`), 부적격이면 등록하지 않고, 429면 additionalContext로 알림. register person당 1분 30회. session-start는 source=compact이면 idle 표식을 만들지 않는다.
 
 ### POST /v1/sessions/heartbeat  (X-Baton-Session)
-요청 `{"human":true|false,"mail_turn":true|false}`. `human=true`면 `last_human_at=now`, `mail_turn=true`면 `last_wake_at=now`(메시지 턴은 클라이언트가 rewake 턴을 시작할 때 보고 — /wait 응답 시점이 아님). 항상 `last_seen=now`.
+요청 `{"human":true|false,"mail_turn":true|false,"features":["rooms"]?}`(`features` 가 있으면 세션의 기능 목록을 덮어쓰고, 없으면 그대로 둔다). `human=true`면 `last_human_at=now`, `mail_turn=true`면 `last_wake_at=now`(메시지 턴은 클라이언트가 rewake 턴을 시작할 때 보고 — /wait 응답 시점이 아님). 항상 `last_seen=now`.
 응답 200 `{"unread":N}`
 
 ### POST /v1/sessions/end  (X-Baton-Session)
@@ -33,7 +34,7 @@ person당 살아 있는 세션 16개 상한: 닿으면 가장 오래된 idle 세
 응답 `{"sessions":[{"name":"...","person":"...","state":"active|idle","last_seen":"..."}]}` (ended 제외)
 
 ### POST /v1/messages  (X-Baton-Session)
-요청 `{"to":["grace"|"grace.ws01.web"|"grace.ws01.web#2"],"kind":"info|handoff|question|reply","subject":"..","text":"..","reply_to":"<id>"?,"ack_required":bool,"ttl_seconds":int?,"dedup_key":"..."?,"mail_turn":bool?}` (요청 본문 상한 224KiB — JSON 이스케이프로 최대 6배 부풂. `mail_turn`은 bridge가 로컬 `mailturn/` 파일이 있을 때 넣는다)
+요청 `{"to":["grace"|"grace.ws01.web"|"grace.ws01.web#2"],"kind":"info|handoff|question|reply","subject":"..","text":"..","reply_to":"<id>"?,"ack_required":bool,"ttl_seconds":int?,"dedup_key":"..."?,"mail_turn":bool?,"mention":["grace"]?}` (요청 본문 상한 224KiB — JSON 이스케이프로 최대 6배 부풂. `mail_turn`은 bridge가 로컬 `mailturn/` 파일이 있을 때 넣는다)
 서버 처리 순서(PLAN 5.3):
 1. from = 토큰 person + session_key 세션. 요청의 from 계열 필드는 무시.
 2. to 해석(PLAN 5.6): 정식 이름 그대로 / 3부분이면 살아 있는 세션 1개→그것, 여럿→#1 / 사람만이면 살아 있는 세션 정확히 1개일 때만, 여럿이면 409 `ambiguous_recipient` + candidates, 0개면 그 사람의 콘솔 수신함 `<사람>.console` 로 푼다(응답 `to` 에 그대로 보이고, 폴백으로 푼 이름은 응답 `console_fallback` 배열에도 담긴다. 없으면 생략). 관리자 계정은 폴백 없이 404 `recipient_admin`("관리자 계정에는 메시지를 보낼 수 없다"), 콘솔 비밀번호가 없어 로그인할 수 없는 사람은 폴백 없이 404 `recipient_not_found`. 정식 이름·3부분인데 대상이 없으면 404 `recipient_not_found`(폴백 없음). 없는 사람 404. 사용자가 `<사람>.console` 을 직접 적으면 `reply_to` 가 있을 때만 허용한다(없으면 400 `invalid_recipient`). 수신자 최대 4.
@@ -46,6 +47,19 @@ person당 살아 있는 세션 16개 상한: 닿으면 가장 오래된 idle 세
 8. 저장(WAL, synchronous=FULL), 감사 로그, 수신 세션 /wait 깨움.
 - reply_to는 같은 스레드의 기존 id만. 새 스레드면 thread_id=id. kind=reply는 reply_to 필수.
 응답 201 `{"id":"<ULID>","thread_id":"..","to":["정식 이름"],"queued":[..오프라인 수신자..],"ai_hop":N,"ended":[..종료된 세션 이름..],"console_fallback":[..]}`(`console_fallback` 도 있을 때만: 사람 이름만 적어 서버가 `<사람>.console` 로 푼 수신자. dedup 200 응답에도 같은 규칙으로 들어간다. `ended` 는 있을 때만: 수신자 중 이름을 쥔 세션이 이미 종료된 것. 같은 이름을 승계하는 새 세션이 없으면 읽는 사람이 없으니 브리지가 사용자에게 알린다)
+
+**방 글**(`to:["#<slug>"]`, 설계는 [ROOMS-PLAN.md](ROOMS-PLAN.md)): `#slug` 는 단독이어야 한다(사람·세션과 섞으면 400 `room_exclusive`, `ack_required` 는 400 `room_no_ack`). 방의 현재 참여자만 쓸 수 있다(403 `not_member`, 비공개 방의 비참여자는 404 `room_not_found`, 보관 방은 409 `room_archived`). 방 글은 `messages` 한 행이고 수신 행은 만들지 않는다. 예외는 아래 둘뿐이다.
+- `mention`(최대 4, 400 `too_many_mentions`): 사람 id 또는 세션 이름. 대상은 방의 현재 참여자여야 한다(아니면 400 `not_member`, 관리자도 같다). `<사람>.console` 을 직접 적으면 400 `invalid_recipient` 다(콘솔 수신함 행은 서버 폴백으로만 생긴다). 세션 해석은 `to` 와 같다(1개→그 세션, 여럿→409 `ambiguous_recipient`, 0개→`<사람>.console`). 방 글이 아니면 400 `invalid_request`. 언급한 세션은 wake=1 수신 행으로 깨운다. 그 세션이 `rooms` 기능을 알리지 않았으면 그 사람의 `<사람>.console` 행으로 바꾸고 원래 세션 이름은 응답 `legacy` 에 적는다.
+- `reply_to` 는 같은 방의 글이어야 하고(방 밖 글이면 400 `invalid_reply_to`) 원글 작성 세션(콘솔 글이면 `<사람>.console`)에 수신 행을 만든다. 작성자가 아직 참여자이고 보낸 세션 자신이 아니며 그 세션이 살아 있고 `rooms` 를 알릴 때만 세션을 깨운다.
+- AI 턴(mail 턴) 글은 `mention` 을 버리고 응답에 `wake_suppressed:true` 를 싣는다. 사람 턴 글만 언급으로 깨운다.
+- 방 깨우기 예산: 방당 10분에 깨우기 수신 행(wake=1, 콘솔 수신함 행 제외) 12개까지이고 **발신 사람당 4개**까지다(한 사람이 방 예산을 다 쓰지 못한다). 13번째부터는 행은 저장하되 wake=0 으로 두고(`PendingWake` 에 안 잡힌다) 응답에 `wake_limited:true`.
+- 방 글은 사람 턴이면 hop 0 이고 AI 턴이면 스레드 hop(최대 4)과 세션 상한(4)에 더해 방 AI 연속 8건 상한이 걸린다(9번째는 409 `room_hop_cap`, 방에 system 글 1건, 사람 글이 풀어 준다). 방당 10분 60건 초과는 429 `rate_limited`. 방 글도 세션 20건·사람 40건 한도에 든다. hop 상한 알림은 방 타임라인에 `room_id` 를 단 system 글 **1건**이고(수신 행은 아래 세션에만) 그 스레드에서 쓴 세션 중 **현재 방 참여자**에게만 간다(일반 DM 으로 새지 않는다). system 글에는 `/v1` 로도 답할 수 없다(400 `cannot_reply_system`). 방 참여자가 아닌 세션이 방 글을 일반 `reply_to`·`ack`·`/v1/threads` 로 건드리면 방 글의 존재를 드러내지 않도록 일반 오류(400 `invalid_reply_to`·404 `not_found`)로 통일한다.
+- 종료된 세션의 정식 이름을 언급하면 수신 행을 만들지 않고 응답 `ended` 에 적는다(깨우지 않고 예산에도 세지 않는다). 자기 자신으로 풀리는 언급은 `mentioned`·`legacy`·`console_fallback` 어디에도 나오지 않는다.
+- 같은 `dedup_key` 재요청(200)은 저장된 수신 행에서 `mentioned`(깨운 세션)와 `wake_limited` 를 되살린다. `wake_suppressed`·`legacy`·`console_fallback`·`ended` 는 저장되지 않아 복원하지 못한다(재요청 응답에는 없다).
+- 응답 201 `{"id","thread_id","to":["#slug"],"queued":[..],"ai_hop":N,"room":"slug","mentioned":[깨운 세션 이름],"wake_suppressed":bool?,"wake_limited":bool?(true 일 때만 있다),"legacy":[..]?,"console_fallback":[..]?}`. `mentioned` 는 실제로 깨운(wake=1) Claude 세션만이고 콘솔 수신함으로 간 것은 뺀다. 방 글의 수신 행은 만료·축출돼도 발신자에게 반송 알림을 보내지 않는다(DLQ·감사만). 방에서 나가면 그 사람의 미배달 방 행은 반송 없이 DLQ `left_room` 으로 간다.
+
+### GET /v1/rooms, /v1/rooms/{slug}, /v1/rooms/{slug}/messages?before=&limit=  (X-Baton-Session)
+세션 인증으로 콘솔 방 조회([방(단톡방) 엔드포인트](#방단톡방-엔드포인트-세션--csrf-필요))와 같은 응답이다. 기록은 방 참여자만(공개 방 비참여자 403 `not_member`, 비공개 방 404) 받고 부작용이 없다(읽음 커서를 옮기지 않는다). 방 글은 `GET /v1/messages/{id}`·`/v1/threads/{id}` 에서도 현재 참여자에게만 보이고 응답에 `room`(슬러그)과 `seq` 가 붙는다(일반 메시지에는 `seq` 가 없다). `/v1/rooms*` 의 오류는 404 를 포함해 항상 JSON(`{"error":"room_not_found",...}`)이다.
 
 ### GET /v1/inbox?limit=20  (X-Baton-Session)
 그 세션 앞으로 온 미읽음(delivered_at null 또는 acked 전) 목록. 미배달을 먼저, 그다음 ack 대기. 응답 전체 4MiB(실제 JSON 인코딩 크기) 안에 든 건만 반환·배달 처리. 반환 시 delivered_at 기록.
@@ -150,7 +164,7 @@ stdin `prompt`가 `<task-notification>`으로 시작하거나 baton 고정 힌�
 ### hook pretool
 stdin `tool_name`, `tool_input`, `session_id`. 규칙(PLAN 6.2·6.3, off 모드만):
 - baton 도구 판정은 정확한 접두 `mcp__plugin_baton_mail__`(E2E 실측). 플러그인 이름 `baton`·MCP 서버 이름 `mail`에 결합돼 있으므로 마켓플레이스 설치 때도 플러그인 이름을 `baton`으로 유지해야 한다. 모든 baton 도구의 `session_ref` ≠ 현재 session_id → deny.
-- `mailturn/<sid>` 있으면: baton `inbox`·`get`·`thread`·`ack`·`whoami`·`directory`와 `ToolSearch`(지연 로드 도구 스키마 조회) 외 모든 도구 deny. 사유에 허용 도구와 "inbox로 읽어 요약하라"를 명시(사유가 "멈춰라"뿐이면 모델이 inbox도 열지 않음 — E2E 실측). baton `send`/`reply`는 `permission_mode`가 default·acceptEdits·plan이면 `ask`, 그 밖(bypassPermissions·auto·dontAsk·빈 값)이면 deny. 메시지 턴의 읽기 도구(inbox·get·thread·whoami·directory)는 `allow`(auto 분류기 차단 실측). 사람 턴에는 allow를 주지 않는다(인젝션 무가드 경로 — 보안 재리뷰 N1).
+- `mailturn/<sid>` 있으면: baton `inbox`·`get`·`thread`·`ack`·`whoami`·`directory`·`rooms`·`room_history`와 `ToolSearch`(지연 로드 도구 스키마 조회) 외 모든 도구 deny. 사유에 허용 도구와 "inbox로 읽어 요약하라"를 명시(사유가 "멈춰라"뿐이면 모델이 inbox도 열지 않음 — E2E 실측). baton `send`/`reply`는 `permission_mode`가 default·acceptEdits·plan이면 `ask`, 그 밖(bypassPermissions·auto·dontAsk·빈 값)이면 deny. 메시지 턴의 읽기 도구(inbox·get·thread·whoami·directory·rooms·room_history)는 `allow`(auto 분류기 차단 실측). 사람 턴에는 allow를 주지 않는다(인젝션 무가드 경로 — 보안 재리뷰 N1).
 - `session_ref`는 정확한 키만 인정하고 대소문자 변형 키가 있으면 deny. stdin 해석 실패 시 `mailturn/`에 파일이 있으면 deny.
 - 본 바이너리가 없을 때(또는 실행이 실패했을 때) 런처의 무바이너리 가드: 이 세션의 `mailturn/<sid>`만 보고 있으면 deny, session_id 파싱 실패 시 디렉터리 전체, 읽기 오류는 deny. 무바이너리 `hook prompt`는 사람 입력일 때만 이 세션의 mailturn·idle을 지워 교착을 막는다(sid는 sh가 첫 `"tool_input"` 이전의 첫 `session_id`에서 뽑고, 이 세션 mailturn이 끊긴 링크면 sh는 deny, Go는 통과).
 - 훅 내부 오류 시 mailturn이면 deny(fail-closed), 아니면 아무것도 안 함.
@@ -158,7 +172,7 @@ stdin `tool_name`, `tool_input`, `session_id`. 규칙(PLAN 6.2·6.3, off 모드�
 
 ### bridge (MCP stdio)
 JSON-RPC 2.0 줄 단위. `initialize`(protocolVersion은 클라이언트 요청 값을 그대로 회신), `tools/list`, `tools/call`, `notifications/initialized` 무시, `ping`.
-도구(모두 `session_ref` 필수): `join`, `leave`, `whoami`, `inbox`, `get`(id), `send`(to[], kind, subject, text, ack_required?, dedup_key?), `reply`(id, text, ack_required?), `ack`(id), `thread`(thread_id), `directory`.
+도구(모두 `session_ref` 필수): `join`, `leave`, `whoami`, `inbox`, `get`(id), `send`(to[], kind, subject, text, ack_required?, dedup_key?), `reply`(id, text, ack_required?), `ack`(id), `thread`(thread_id), `directory`, `rooms`(room?), `room_history`(room, before?, limit?). `send` 의 to 에 `#slug` 와 mention[] 을 쓸 수 있다.
 `join`·`leave`는 스킬 `/baton:join`·`/baton:leave`(`disable-model-invocation`)가 session_ref=`${CLAUDE_SESSION_ID}`로 부른다(수동 등록). `join`은 `seen/<sid>.json`의 cwd 로 이 대화를 서버에 등록하고(옛 상태 파일의 키를 `prev_session_key`로 싣는다) 상태 파일·`joined/<sid>`를 쓴 뒤 "baton에 등록했다. 이름 <name>, session_ref <sid>. 이제 메시지를 받는다."를 돌려주며, 다시 불러도 같은 결과다. `seen` 기록이 없으면(`-p`·SDK 세션, 플러그인 갱신 전에 뜬 세션) 오류를 낸다(문구는 아래). `leave`는 서버 등록을 끝내고(이미 401·403·410이면 서버가 끝낸 것으로 보고 건너뛰어 로컬 기록만 지운다. 네트워크 오류면 기록을 남기고 오류를 낸다) join 기록·상태 파일·mailturn·idle 을 지우며 "baton 등록을 끝냈다. 이 세션은 더 이상 메시지를 받지 않는다."를 돌려준다. 둘 다 `disable-model-invocation` 스킬로만 쓰이고, 메시지 턴에서는 pretool이 거부한다.
 session_ref → `sessions/<ref>.json`에서 session_key. join하지 않은 세션이면 `join`·`whoami` 외 도구는 오류 "이 세션은 baton에 등록돼 있지 않다. 사용자가 /baton:join 하면 쓸 수 있다."(`whoami`는 오류 없이 미등록과 바이너리 정보를 낸다). 미등록 `whoami` 는 `server_check=<값>` 한 줄을 더 낸다. 등록 없이 토큰만으로 `GET /v1/directory`(5초)를 불러 서버·토큰·CA 를 확인하며, 세션을 만들거나 드러내지 않는다. 값: `ok`, `token_invalid`(401, "콘솔에서 토큰을 재발급받아 /baton:token 으로 바꿔라"), `unreachable`(서버 응답 없음·네트워크 오류, "server_url·네트워크 확인"), `ca_mismatch`(CA 지문 불일치, "/plugin 에서 ca_sha256 설정을 확인하라"), `config_error`(클라이언트 설정 오류, 괄호에 원인), `error`(그 밖의 서버 오류 응답, 괄호에 `<status> <code>`). 등록된 세션의 `whoami` 에는 이 줄이 없다.
 `join` 의 고정 오류 문구는 네 가지다: `seen` 기록이 없고 `CLAUDE_CODE_ENTRYPOINT` 가 `sdk*` 이면 "이 세션(-p·SDK)은 등록할 수 없다.", 그 밖에 `seen` 기록이 없으면 "이 세션의 시작 기록이 없다. 세션을 재시작한 뒤 다시 /baton:join 하라.", 등록 중 CA 지문 불일치는 "baton CA 지문이 맞지 않는다. /plugin 에서 ca_sha256 설정을 확인하라.", 연결 실패(네트워크 오류·시간 초과)는 "baton 서버에 연결할 수 없다(server_url·네트워크 확인).". 서버가 돌려준 오류(APIError)는 서버 메시지를 그대로 쓰고, 그 밖의 오류는 오류 텍스트를 그대로 낸다.
@@ -417,6 +431,29 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 
 **감사 액션**: `console.login{via:password|setup|invite|reset}`, `console.login_fail`(anonymous, 존재하는 아이디면 detail `{"id"}`), `console.reauth_fail`(재확인 비밀번호 틀림), `console.logout`, `console.read{marked}`, `send{via:console}`, `ack{via:console}`, `invite.create{kind}`, `invite.revoke`, `invite.redeem{kind,ended_sessions,invite_created_by,invite_created_at}`, `invite.redeem_fail{reason,kind,code_len,code_head,has_ws,bad_chars?}`(redeem·reset 공통. 모바일 붙여넣기 변형 진단용 단서로, code_head 는 받은 문자열 앞 8자(허용 밖 문자는 `?`)·bad_chars 는 [A-Za-z0-9_-] 밖 문자 수이며 코드 전체는 남기지 않는다. 1분 묶음의 첫 행에만 남는다), `invite.dlp_revoked`, `password.set{via:setup|invite|reset|cli,link_only?}`, `password.change{ended_sessions,tokens_revoked}`, `token.issue{via:invite|console|pair,label,prefix}`, `pair.deny{label,ip}`, `pair.code_fail{reason}`(틀린 코드·한도, 사람별 1분 1행), `pair.rate_limited`, `token.reissue`, `token.revoke{via:console,scope:one,prefix,ended_sessions}`(수령되지 않은 승인 토큰 회수는 `via:pair_expired`), `person.disable{via,revoked,ended_sessions,console_sessions,invites_revoked}`, `person.enable`, `admin.login`, `admin.login_fail`, `admin.logout`. 비밀번호·해시는 어떤 감사·응답에도 남기지 않는다. 속도 제한 429 는 `console.rate_limited`·`invite.rate_limited`, 실패 `console.login_fail`·`invite.redeem_fail` 은 각각 (action)별 1분 1행 묶음.
 
+### 방(단톡방) 엔드포인트 (세션 + CSRF 필요)
+설계·결정은 [ROOMS-PLAN.md](ROOMS-PLAN.md). 방 글은 `messages` 한 행(`room_id≠0`)이고 **수신 행을 만들지 않는다**(언급·답장 대상만 수신 행). 방 글에 대한 접근은 수신 행이 아니라 **현재 참여 여부**로 판정한다: `CanRead`·`IsParticipant`·`PersonIsParty`·`PersonParticipates`·봉투(Team·My·Thread·EnvelopeByID)가 모두 같은 규칙을 쓴다. 참여자가 아니면(나간 사람·퇴사자 포함) 방 글의 봉투도 본문도 없다: 메시지·봉투·스레드 조회는 404, 방 엔드포인트는 403 `not_member`(공개 방) 또는 404 `room_not_found`(비공개 방, 존재를 숨긴다). 관리자 계정은 개인 콘솔 세션이 없어 이 엔드포인트를 쓸 수 없다(401, 안전망으로 `admin_no_mail`).
+
+| 메서드·경로 | 응답 |
+|---|---|
+| `GET /console/api/rooms` | 200 `{"rooms":[Room]}`. 내가 참여한 방(보관 포함)과 스스로 들어갈 수 있는 공개 방(보관 안 한 것). 마지막 글 순. |
+| `POST /console/api/rooms` `{slug, topic?, visibility?}` | 201 Room(내가 owner). visibility 는 `public`(기본)\|`private`. 400 `invalid_room_name`(형식 `^[a-z][a-z0-9-]{1,31}$`·끝 `-`·`--`·예약어 `all everyone here admin system console baton`·기존 사람 id 와 같은 이름), 409 `room_exists`(보관한 방 이름 포함), 409 `room_limit`(보관 안 한 방 200개), 429 `rate_limited`(사람당 하루 10개), 409 `too_many_rooms`(만들기: owner 로 가진 보관 안 한 방 20개; 참여 수가 아니라 만든 사람 기준이다. 참여 50개 상한은 join·초대에 적용된다), 422 `dlp_blocked`(주제에 토큰 패턴), 400 topic 120자 초과. 감사 `room.create`. |
+| `GET /console/api/rooms/{slug}` | 200 `{"slug","topic","visibility","owner","archived","role":"owner"\|"member"\|""(비참여),"created_at","last_post_at","unread","mentions","last_read_seq":N,"members":[{"person","role","joined"}],"mentionable_sessions":[참여자의 살아 있는 세션 이름(참여자에게만)]}`(평평한 구조 하나뿐이고 중첩 `room` 객체는 없다). 공개 방은 비참여자도 본다(글은 제외). 비공개 방의 비참여자·없는 방은 404 `room_not_found`. |
+| `GET /console/api/rooms/{slug}/messages?before=<seq>&limit=<=100` | 200 `{"messages":[RoomMessage],"next_before":N}`. **참여자만**(아니면 403 `not_member`/404). 한 쪽은 seq **오름차순**이고 `before` 는 `seq < before` 인 것 중 가장 새로운 limit 건을 준다. `next_before` 는 더 오래된 글이 남았을 때 이 쪽의 가장 작은 seq 다(없으면 0). 부작용이 없다(읽음 커서는 `/read`). 나중에 들어온 사람도 기록 전체를 본다. |
+| `POST /console/api/rooms/{slug}/messages` `{text, subject?, reply_to?, mention?}` | 201 기록 항목(`RoomMessage`)과 같은 모양에 발송 응답의 나머지 필드(`to:["#slug"]`, `room`, `queued`, `mentioned`, `wake_suppressed`, `wake_limited`, `legacy`)를 덧붙인다. 발신자는 `<내id>.console`(사람 턴, hop 0)이고 기존 발송 경로(DLP·한도·감사)를 그대로 탄다. `reply_to` 는 같은 방의 글이어야 한다. 403 `not_member`, 409 `room_archived`. |
+| `POST /console/api/rooms/{slug}/read` `{seq}` | 200 `{"unread":N,"mentions":M}`. 읽음 커서를 **앞으로만** 옮긴다(방의 마지막 seq 를 넘지 않는다). 감사 `room.read` 는 (사람,방)별 1분 1행. |
+| `POST /console/api/rooms/{slug}/join` | 200 Room. 공개 방만(비공개는 403 `room_private`, 비공개 방의 비참여자는 404). 409 `room_archived`·`already_member`·`room_full`(64명)·`too_many_rooms`. 감사 `room.member_add{via:self}`. |
+| `POST /console/api/rooms/{slug}/leave` | 200 `{"left":true}`. 참여자가 아니면 403. 그 사람의 그 방 미배달 수신 행은 **반송 없이** DLQ(`left_room`)로 간다. owner 가 나가도 방은 그대로이고 관리자가 owner 를 지정한다. 감사 `room.member_remove{via:self}`. |
+| `POST /console/api/rooms/{slug}/members` `{person}` | owner 만(403 `not_owner`). 대상은 있는 사람·비활성 아님(409 `person_disabled`)·관리자 아님(403 `target_admin`). 409 `room_archived`·`already_member`·`room_full`·`too_many_rooms`. 감사 `room.member_add{via:owner}`. |
+| `POST /console/api/rooms/{slug}/members/{p}/remove` | owner 만. 자기 자신은 400 `invalid_request`(나가려면 leave). 참여자가 아니면 404 `not_member`. 감사 `room.member_remove{via:owner}`. |
+| `POST /console/api/rooms/{slug}/archive` | owner 만. 200 `{"archived":true}`(멱등). 보관한 방은 읽기 전용(글·추가·내보내기·join 이 409 `room_archived`)이고 이름은 계속 예약된다. 감사 `room.archive`. 영구 삭제는 없다. |
+
+`Room` = `{"slug","topic","visibility","owner","member":bool,"role":"owner"|"member"|""(비참여),"members":N,"archived":bool,"created_at","last_post_at","unread":N,"mentions":N}`(`unread`·`mentions` 는 참여한 방만 0 이 아니다: 내 글 제외 안 읽은 글 수, 읽음 커서 뒤의 글 중 나에게 수신 행이 달린(언급·답장 대상) 글 수. `/read` 로 커서를 옮기면 줄고, 그 커서까지의 내 `<사람>.console` 수신 행도 읽음으로 찍혀 콘솔 수신함의 알림 수도 같이 준다. Claude 세션의 수신 행은 건드리지 않는다). `RoomMessage` = `{"id","room":"slug","seq","thread_id","reply_to","from":{"person","session"},"kind","origin":"human"|"mail"|"system","subject","text","mentions":[수신 세션 이름],"ai_hop","created_at"}`.
+
+기존 메시지 엔드포인트와의 관계: `GET /console/api/messages/{id}`·`envelopes/{id}`·`threads/{tid}` 는 방 글에 대해 현재 참여자에게만 응답하고(봉투에 `room` 슬러그가 붙는다) 비참여자는 404 다. `team`·`team/summary`·`team/kpi` 는 방 글을 세지도 보이지도 않고, `mine?box=out` 도 방 글을 싣지 않는다(`box=in` 은 내가 참여한 방에서 나를 언급한 수신 행만). `changes` 커서는 방 글 내용을 섞지 않고 **내가 참여한 방**의 마지막 seq·읽음 커서·참여 수와 보이는 방 수만 섞는다(참여하지 않은 방의 글은 커서를 바꾸지 않는다). `POST /console/api/messages/{id}/reply` 의 부모가 방 글이면 같은 방(`to:["#slug"]`)에 쓴다.
+
+**감사 액션**: `room.create`, `room.member_add{person,via:self|owner}`, `room.member_remove{person,via:self|owner|admin|disable|admin_on}`, `room.archive{via:owner|admin}`, `room.owner_set{person,from}`, `room.hop_cap`·`room.rate_limited`(거부, 1분 1행으로 묶음), `room.read`, `send` 의 detail 에 `room`.
+
 ### 관리 세션·관리 API (`/console/api/admin/*`)
 관리자 계정(`persons.admin=1`, 예: `admin`)은 **토큰·초대를 쓰지 않고** 고정 아이디·비밀번호로만 들어온다. 비밀번호는 서버 CLI 로만 정한다(`baton admin password set <id>`, 웹에서 바꾸는 API 는 없다). 관리 화면은 개인 로그인과 **독립**이다: 개인 로그인 없이도, 다른 팀원으로 로그인한 상태에서도 관리 세션을 따로 열 수 있고 서로의 세션에 영향을 주지 않는다.
 
@@ -439,6 +476,10 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 | `POST /console/api/admin/persons/{id}/tokens/revoke` | `{"confirm":"<id>"}` | 200 `{"revoked":n,"invites_revoked":m}`(m=함께 폐기한 대기 초대 수). 그 사람의 활성 토큰을 전부 회수하고, 그 토큰으로 등록한 Claude 세션을 종료하며, 콘솔 세션을 모두 지운다(그 사람의 `/v1`·콘솔은 즉시 401, 새 가입 초대를 받기 전에는 로그인도 안 된다). `confirm` 이 `{id}` 와 다르면 400 `confirm_mismatch`, 404 `not_found`. 그 사람의 대기 초대도 함께 폐기한다. **비밀번호도 지운다**(계정 침해 대응: 비밀번호가 독립 자격이라 토큰만 회수하면 로그인이 남는다. 복구는 새 가입 초대). 감사 detail 에 `password_cleared` |
 | `POST /console/api/admin/persons/{id}/disable` | `{"confirm":"<id>"}` | 200 `{"revoked":n,"ended_sessions":s,"console_sessions":c,"invites_revoked":m}`. 퇴사자 처리: `persons.disabled=1`, 활성 토큰 전부 회수·그 토큰의 Claude 세션 종료, 남은 살아 있는 세션 종료, 개인 콘솔 세션 삭제, 대기 초대 폐기, 비밀번호 삭제. 이후 로그인·가입·재설정 불가, 이 사람 앞 발송은 404 `person_disabled`, 디렉터리(`/v1/directory`)·팀 현황 사람 목록에서 빠진다(과거 메시지의 발신자 표기는 남는다). 이미 비활성이면 200 에 0 들(멱등). `confirm` 불일치 400 `confirm_mismatch`, 자기 자신 400 `cannot_target_self`, 관리자 403 `target_admin`, 404 `not_found`. 감사 `person.disable` |
 | `POST /console/api/admin/persons/{id}/enable` | `{}` | 200 `{"enabled":true}`. `disabled=0` 으로 되돌린다. 토큰·비밀번호는 복구되지 않으므로 **다시 가입 초대(`invite`)를 발급해야 한다**. 이미 활성이면 200(멱등). 404 `not_found`, 관리자 403 `target_admin`. 감사 `person.enable`. 비활성 사람에게 `invite`·`reset` 을 요청하면 409 `person_disabled` |
+| `GET /console/api/admin/rooms` | — | 200 `{"rooms":[{"slug","topic","visibility","owner","members","archived","created_at","last_post_at"}]}`. 이름·주제·참여자 수·owner·마지막 활동만 준다(제목·본문은 읽지 않는다). |
+| `POST /console/api/admin/rooms/{slug}/archive` | `{}` | 200 `{"archived":true}`. 감사 `room.archive{via:admin}`. 없는 방은 404 `room_not_found`. |
+| `POST /console/api/admin/rooms/{slug}/owner` | `{"person":"<id>"}` | 200 `{"owner":"<id>"}`. 대상은 있는 사람·비활성 아님·관리자 아님(403 `target_admin`)이고 **현재 참여자여야 한다**(아니면 400 `not_member`; 관리자가 비참여자를 참여시켜 방 기록을 읽는 경로를 만들지 않는다). 기존 owner 는 member 로 내린다. 방 타임라인에 "관리자가 X 을(를) owner 로 지정했다" system 글이 남는다(깨우지 않음). 감사 `room.owner_set`. |
+| `POST /console/api/admin/rooms/{slug}/members/{p}/remove` | `{}` | 200 `{"person":"<p>"}`. 참여자가 아니면 404 `not_member`. 감사 `room.member_remove{via:admin}`. |
 | `GET /console/api/admin/audit?before=&limit=` | — | 200 `{"entries":[{"at","actor","action","target","ip","detail"}],"next_before":N}`. 최신순 keyset(감사 행 id 기준 `id < before`), limit 1~200(기본 50). `detail` 은 JSON 문자열(없으면 `""`). `next_before` 는 다음 쪽이 있으면 이 쪽 마지막 행 id, 없으면 0 |
 
 - `invite_url` = `https://` + 요청 `Host` + `/console/invite#` + 코드. 초대 코드(`bti_`+43자, 24시간, 1회용)는 **이 응답에서만 평문**이고 서버에는 SHA-256 만 저장한다(감사에도 없다). `expires_at` 은 발급 시각+24시간, `ca_sha256` 은 redeem 응답과 같은 CA 지문(서버가 CA 를 내지 않으면 `""`). 프런트는 링크를 관리자가 DM 으로 전달하도록 보여 주고 화면을 닫으면 버린다.

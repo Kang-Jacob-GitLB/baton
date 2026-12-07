@@ -475,12 +475,21 @@ func (s *Server) handleConsoleReply(w http.ResponseWriter, r *http.Request, c *r
 			return err
 		}
 		if !part {
+			if parent.RoomID != 0 { // 방 글은 비참여자에게 존재를 숨긴다
+				aerr = errf(http.StatusNotFound, "not_found", "없는 메시지")
+				return nil
+			}
 			aerr = errf(http.StatusForbidden, "not_participant", "참여하지 않은 스레드다")
 			return nil
 		}
 		if parent.FromSID == 0 {
 			aerr = errf(http.StatusBadRequest, "cannot_reply_system", "시스템 메시지에는 답장할 수 없다")
 			return nil
+		}
+		if parent.RoomID != 0 { // 방 글의 답장은 같은 방에 쓴다(발송 경로가 방 참여·보관을 판정한다)
+			req = sendReq{To: []string{"#" + parent.RoomSlug}, Kind: "reply", Subject: replySubject(parent.Subject), Text: body.Text, ReplyTo: id}
+			sess, err = tx.EnsureConsoleSession(c.person)
+			return err
 		}
 		var to []string
 		if parent.FromPerson != c.person {

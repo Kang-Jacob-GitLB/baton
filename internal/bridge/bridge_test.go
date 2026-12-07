@@ -79,7 +79,7 @@ func TestInitializeAndList(t *testing.T) {
 		t.Fatal("capabilities.tools 없음")
 	}
 	tools := res[2]["result"].(map[string]any)["tools"].([]any)
-	if len(tools) != 10 {
+	if len(tools) != 12 {
 		t.Fatalf("도구 %d개", len(tools))
 	}
 	for _, tl := range tools {

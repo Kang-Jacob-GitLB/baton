@@ -115,6 +115,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/messages/{id}/ack", s.session(s.handleAck))
 	mux.HandleFunc("GET /v1/threads/{thread_id}", s.session(s.handleThread))
 	mux.HandleFunc("GET /v1/wait", s.session(s.handleWait))
+	// 방 조회: 세션 인증으로 콘솔 방 조회와 같은 핸들러·응답을 쓴다(브리지의 baton_rooms·baton_room_history 용).
+	mux.HandleFunc("GET /v1/rooms", s.session(s.handleConsoleRooms))
+	mux.HandleFunc("GET /v1/rooms/{slug}", s.session(s.handleConsoleRoom))
+	mux.HandleFunc("GET /v1/rooms/{slug}/messages", s.session(s.handleConsoleRoomMessages))
 	// 장치 승인은 무인증이다: start 는 IP 별 제한, poll 은 256비트 device_code 가 자격이다(docs/API.md).
 	mux.HandleFunc("POST /v1/pair/start", s.handlePairStart)
 	mux.HandleFunc("POST /v1/pair/poll", s.handlePairPoll)

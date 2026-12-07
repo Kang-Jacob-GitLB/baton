@@ -94,6 +94,7 @@ type consoleEnvelope struct {
 	Recipients   []consoleRecipient `json:"recipients"`
 	State        string             `json:"state"`
 	Party        bool               `json:"party"`
+	Room         string             `json:"room,omitempty"` // 방 글이면 슬러그
 }
 
 // consoleMessage 는 봉투에 본문 하나를 더한 것이다. 당사자 경로에서만 만든다.
@@ -108,7 +109,7 @@ func envelopeOf(e store.Envelope, now time.Time) consoleEnvelope {
 		From: fromJSON{e.FromPerson, e.FromSession}, To: e.To, Kind: e.Kind, Subject: e.Subject,
 		CreatedAt: fmtTime(e.CreatedAt), ExpiresAt: fmtTime(e.ExpiresAt), AckRequired: e.AckRequired,
 		AIHop: e.AIHop, ThreadAIHop: e.ThreadHop, ThreadFrozen: e.ThreadFrozen,
-		Recipients: []consoleRecipient{}, Party: e.Party,
+		Recipients: []consoleRecipient{}, Party: e.Party, Room: e.RoomSlug,
 	}
 	if out.To == nil {
 		out.To = []string{}

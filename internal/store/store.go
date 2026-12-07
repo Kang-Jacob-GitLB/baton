@@ -311,6 +311,33 @@ var migrations = []string{
 	DELETE FROM console_sessions WHERE person IN (SELECT id FROM persons WHERE admin=0 AND pw_hash<>'' AND NOT EXISTS(SELECT 1 FROM tokens k WHERE k.person=persons.id AND k.revoked=0 AND k.expires>CAST(strftime('%s','now') AS INTEGER)*1000000000));
 	UPDATE persons SET pw_hash='', pw_set_via=''
 		WHERE admin=0 AND pw_hash<>'' AND NOT EXISTS(SELECT 1 FROM tokens k WHERE k.person=persons.id AND k.revoked=0 AND k.expires>CAST(strftime('%s','now') AS INTEGER)*1000000000);`,
+	// v8: 이름 붙은 방(docs/ROOMS-PLAN.md). 추가만이라 옛 바이너리로 되돌릴 때는 schema_version 의 v8 행만 지우면 된다
+	// (docs/SERVER.md 의 되돌리기 절차: 방 글 제목·본문을 먼저 지운다. 옛 바이너리는 room_id 를 몰라 방 글 봉투를 팀 현황에 보인다).
+	// 방 글은 messages 한 행이고 수신 행은 만들지 않는다(언급만 recipients 행). 방 접근은 수신 행이 아니라 room_members 로 판정한다.
+	`CREATE TABLE rooms(
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		slug TEXT NOT NULL UNIQUE,
+		topic TEXT NOT NULL DEFAULT '',
+		visibility TEXT NOT NULL DEFAULT 'public' CHECK(visibility IN ('public','private')),
+		owner TEXT NOT NULL,
+		created INTEGER NOT NULL,
+		archived_at INTEGER NOT NULL DEFAULT 0,
+		ai_streak INTEGER NOT NULL DEFAULT 0,
+		last_post_at INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE TABLE room_members(
+		room_id INTEGER NOT NULL REFERENCES rooms(id),
+		person TEXT NOT NULL,
+		role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('owner','member')),
+		joined INTEGER NOT NULL,
+		last_read_seq INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY(room_id, person)
+	);
+	CREATE INDEX room_members_person ON room_members(person);
+	ALTER TABLE messages ADD COLUMN room_id INTEGER NOT NULL DEFAULT 0;
+	CREATE INDEX messages_room ON messages(room_id, seq) WHERE room_id<>0;
+	ALTER TABLE recipients ADD COLUMN wake INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE sessions ADD COLUMN features TEXT NOT NULL DEFAULT '';`,
 }
 
 // SchemaVersion 은 현재 코드가 기대하는 스키마 버전이다.

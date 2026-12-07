@@ -479,7 +479,13 @@ func (t *Tx) AckByPerson(id, person string) (found, recipient, updated bool, err
 }
 
 // PersonIsParty 는 사람이 그 메시지의 발신자이거나 수신자인지 알려 준다.
+// 방 글이면 수신 행이 아니라 현재 방 참여 여부로 판정한다(나간 사람·퇴사자는 당사자가 아니다).
 func (t *Tx) PersonIsParty(id, person string) (bool, error) {
+	if room, err := t.MessageRoom(id); err != nil {
+		return false, err
+	} else if room != 0 {
+		return t.IsRoomMember(room, person)
+	}
 	var n int
 	err := t.tx.QueryRow(`SELECT
 		(SELECT COUNT(*) FROM messages WHERE id=? AND from_person=? AND from_sid>0) +
@@ -488,7 +494,13 @@ func (t *Tx) PersonIsParty(id, person string) (bool, error) {
 }
 
 // PersonParticipates 는 사람이 스레드에 사람 단위로 참여했는지(발신했거나 수신자였는지) 알려 준다. system 발신은 제외한다.
+// 방 스레드면 현재 방 참여 여부로 판정한다.
 func (t *Tx) PersonParticipates(threadID, person string) (bool, error) {
+	if room, err := t.threadRoom(threadID); err != nil {
+		return false, err
+	} else if room != 0 {
+		return t.IsRoomMember(room, person)
+	}
 	var n int
 	err := t.tx.QueryRow(`SELECT
 		(SELECT COUNT(*) FROM messages WHERE thread_id=? AND from_person=? AND from_sid>0) +
@@ -510,9 +522,9 @@ type Envelope struct {
 
 const envCols = `m.seq, m.id, m.thread_id, m.reply_to, m.from_person, m.from_session, m.from_sid, m.kind, m.subject, '',
 	m.ack_required, m.ttl_seconds, m.expires_at, m.dedup_key, m.origin, m.ai_hop, m.auto, m.created_at,
-	COALESCE(th.ai_hop,0), COALESCE(th.frozen,0)`
+	COALESCE(th.ai_hop,0), COALESCE(th.frozen,0), m.room_id, COALESCE(ro.slug,'')`
 
-const envFrom = ` FROM messages m LEFT JOIN threads th ON th.thread_id=m.thread_id `
+const envFrom = ` FROM messages m LEFT JOIN threads th ON th.thread_id=m.thread_id LEFT JOIN rooms ro ON ro.id=m.room_id `
 
 // envelopes 는 where 절(m 별칭)로 봉투를 읽는다. text 가 true 면 당사자 메시지의 본문을 채운다.
 func (t *Tx) envelopes(person string, text bool, where, order string, args ...any) ([]Envelope, error) {
@@ -531,7 +543,7 @@ func (t *Tx) envelopes(person string, text bool, where, order string, args ...an
 		var exp, cr int64
 		if err := rows.Scan(&e.Seq, &e.ID, &e.ThreadID, &e.ReplyTo, &e.FromPerson, &e.FromSession, &e.FromSID, &e.Kind,
 			&e.Subject, &e.Text, &ack, &e.TTLSeconds, &exp, &e.DedupKey, &e.Origin, &e.AIHop, &auto, &cr,
-			&e.ThreadHop, &frozen); err != nil {
+			&e.ThreadHop, &frozen, &e.RoomID, &e.RoomSlug); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -543,6 +555,25 @@ func (t *Tx) envelopes(person string, text bool, where, order string, args ...an
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	// 접근 판정의 한 지점: 방 글은 현재 참여자에게만 나간다. 참여자가 아니면 봉투도 없는 것으로 친다(비공개 방은 존재도 모른다).
+	member := map[int64]bool{}
+	kept := out[:0]
+	for _, e := range out {
+		if e.RoomID != 0 {
+			ok, seen := member[e.RoomID]
+			if !seen {
+				if ok, err = t.IsRoomMember(e.RoomID, person); err != nil {
+					return nil, err
+				}
+				member[e.RoomID] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
+		kept = append(kept, e)
+	}
+	out = kept
 	for i := range out {
 		e := &out[i]
 		if e.Recipients, err = t.Recipients(e.ID); err != nil {
@@ -557,6 +588,9 @@ func (t *Tx) envelopes(person string, text bool, where, order string, args ...an
 				e.Party = true
 			}
 		}
+		if e.RoomID != 0 {
+			e.Party = true // 위에서 걸러서 여기 남은 방 글은 모두 현재 참여자의 것이다
+		}
 		if !e.Party {
 			e.Text = "" // 당사자가 아니면 본문을 절대 내보내지 않는다
 		}
@@ -568,7 +602,7 @@ func (t *Tx) envelopes(person string, text bool, where, order string, args ...an
 // filter 가 비어 있지 않으면 그 사람이 발신 또는 수신인 것만. person 은 당사자 판정용(본문은 읽지 않는다).
 // q 가 비어 있지 않으면 보낸 세션 이름 또는 받는 세션 이름에 q 가 (ASCII 대소문자 무시로) 들어 있는 것만.
 func (t *Tx) TeamEnvelopes(person string, before int64, limit int, filter, q string) ([]Envelope, error) {
-	where, args := `WHERE m.kind<>'system'`, []any{}
+	where, args := `WHERE m.kind<>'system' AND m.room_id=0`, []any{}
 	if before > 0 {
 		where += ` AND m.seq<?`
 		args = append(args, before)
@@ -589,9 +623,12 @@ func (t *Tx) TeamEnvelopes(person string, before int64, limit int, filter, q str
 func (t *Tx) MyEnvelopes(person string, out bool, before int64, limit int) ([]Envelope, error) {
 	where, args := `WHERE `, []any{}
 	if out {
-		where += `m.from_person=? AND m.from_sid>0`
+		where += `m.from_person=? AND m.from_sid>0 AND m.room_id=0` // 방 글은 보낸 목록에 넣지 않는다
 	} else {
-		where += `EXISTS(SELECT 1 FROM recipients r WHERE r.message_id=m.id AND r.person=?)`
+		// 방 글은 현재 참여자의 것만 SQL 에서 거른다(LIMIT 뒤에 Go 에서 버리면 다음 쪽 판정이 틀린다).
+		where += `EXISTS(SELECT 1 FROM recipients r WHERE r.message_id=m.id AND r.person=?)
+			AND (m.room_id=0 OR EXISTS(SELECT 1 FROM room_members x WHERE x.room_id=m.room_id AND x.person=?))`
+		args = append(args, person)
 	}
 	args = append(args, person)
 	if before > 0 {
@@ -644,7 +681,7 @@ func (t *Tx) SummaryRows(since time.Time) (SummaryData, error) {
 		return d, err
 	}
 	d.Sent = map[string]int{}
-	rows, err := t.tx.Query(`SELECT from_person, COUNT(*) FROM messages WHERE kind<>'system' AND from_sid>0 AND created_at>? GROUP BY from_person`, ts(since))
+	rows, err := t.tx.Query(`SELECT from_person, COUNT(*) FROM messages WHERE kind<>'system' AND from_sid>0 AND room_id=0 AND created_at>? GROUP BY from_person`, ts(since))
 	if err != nil {
 		return d, err
 	}
@@ -662,7 +699,7 @@ func (t *Tx) SummaryRows(since time.Time) (SummaryData, error) {
 		return d, err
 	}
 	rows, err = t.tx.Query(`SELECT r.person, r.delivered_at, r.read_at, r.acked_at, r.dlq_reason, m.expires_at, m.ack_required
-		FROM recipients r JOIN messages m ON m.id=r.message_id WHERE m.kind<>'system' AND m.created_at>? AND r.person<>''`, ts(since))
+		FROM recipients r JOIN messages m ON m.id=r.message_id WHERE m.kind<>'system' AND m.room_id=0 AND m.created_at>? AND r.person<>''`, ts(since))
 	if err != nil {
 		return d, err
 	}
@@ -697,7 +734,7 @@ func (t *Tx) MessageRecvRows(since time.Time) ([]MsgRecv, error) {
 	rows, err := t.tx.Query(`SELECT m.id, m.ack_required, m.expires_at, m.from_sid, r.message_id IS NOT NULL,
 			COALESCE(r.person,''), COALESCE(r.delivered_at,0), COALESCE(r.read_at,0), COALESCE(r.acked_at,0), COALESCE(r.dlq_reason,'')
 		FROM messages m INDEXED BY messages_created LEFT JOIN recipients r ON r.message_id=m.id
-		WHERE m.kind<>'system' AND m.created_at>? ORDER BY m.seq`, ts(since))
+		WHERE m.kind<>'system' AND m.room_id=0 AND m.created_at>? ORDER BY m.seq`, ts(since))
 	if err != nil {
 		return nil, err
 	}
@@ -739,9 +776,9 @@ func (t *Tx) ChangeCursor(person string) (string, error) {
 			(SELECT COUNT(*) FROM sessions WHERE state<>'ended' AND kind='claude'),
 			(SELECT COALESCE(MAX(id),0) FROM sessions WHERE state<>'ended' AND kind='claude')
 		FROM messages m LEFT JOIN recipients r ON r.message_id=m.id LEFT JOIN threads th ON th.thread_id=m.thread_id
-		WHERE m.seq>(SELECT COALESCE(MAX(seq),0) FROM messages WHERE kind<>'system')-?
+		WHERE m.seq>=COALESCE((SELECT seq FROM messages WHERE kind<>'system' AND room_id=0 ORDER BY seq DESC LIMIT 1 OFFSET ?),0) AND m.room_id=0
 		AND (m.kind<>'system' OR EXISTS(SELECT 1 FROM recipients v WHERE v.message_id=m.id AND v.person=?))`,
-		ts(t.now), changeWindow, person).Scan(&msgs, &maxSeq, &rows, &del, &delMax, &rd, &rdMax, &ak, &akMax, &dlq, &exp, &hop, &live, &maxSID)
+		ts(t.now), changeWindow-1, person).Scan(&msgs, &maxSeq, &rows, &del, &delMax, &rd, &rdMax, &ak, &akMax, &dlq, &exp, &hop, &live, &maxSID)
 	if err != nil {
 		return "", err
 	}
@@ -753,14 +790,30 @@ func (t *Tx) ChangeCursor(person string) (string, error) {
 		COALESCE((SELECT MAX(acked_at) FROM recipients WHERE person=?),0)`, person, person, person).Scan(&inDel, &inRd, &inAk); err != nil {
 		return "", err
 	}
+	// 내 수신 행(방 언급 포함)의 DLQ 전이(만료·반송 등): 창을 DM 으로 좁혀서 방 행의 변화가 빠지지 않게 따로 센다.
+	var inDlq int64
+	if err := t.tx.QueryRow(`SELECT COUNT(*) FROM recipients WHERE person=? AND dlq_reason<>''`, person).Scan(&inDlq); err != nil {
+		return "", err
+	}
 	// 내가 보낸 최근 changeWindow 통의 수신 상태(상대의 읽음·확인·거부). 더 오래된 보낸 메시지의 변화는 한계로 둔다.
 	var outDel, outRd, outAk, outDlq int64
 	if err := t.tx.QueryRow(`SELECT COALESCE(MAX(r.delivered_at),0), COALESCE(MAX(r.read_at),0), COALESCE(MAX(r.acked_at),0), COALESCE(SUM(r.dlq_reason<>''),0)
-		FROM (SELECT id FROM messages INDEXED BY messages_from_person WHERE from_person=? AND kind<>'system' ORDER BY seq DESC LIMIT ?) m JOIN recipients r ON r.message_id=m.id`,
+		FROM (SELECT id FROM messages INDEXED BY messages_from_person WHERE from_person=? AND kind<>'system' AND room_id=0 ORDER BY seq DESC LIMIT ?) m JOIN recipients r ON r.message_id=m.id`,
 		person, changeWindow).Scan(&outDel, &outRd, &outAk, &outDlq); err != nil {
 		return "", err
 	}
+	// 방: 내가 참여한 방의 마지막 글 seq·읽음 커서 합·참여 방 수와 전체 방 수(내용은 읽지 않는다). 내가 참여하지 않은 방의 글은 영향이 없다.
+	var roomSeq, roomMem, roomRead, roomAll, roomArch int64
+	if err := t.tx.QueryRow(`SELECT
+		COALESCE((SELECT MAX(seq) FROM messages WHERE room_id<>0 AND room_id IN (SELECT room_id FROM room_members WHERE person=?)),0),
+		(SELECT COUNT(*) FROM room_members WHERE person=?),
+		COALESCE((SELECT SUM(last_read_seq) FROM room_members WHERE person=?),0),
+		(SELECT COUNT(*) FROM rooms WHERE visibility='public' OR id IN (SELECT room_id FROM room_members WHERE person=?)),
+		(SELECT COUNT(*) FROM rooms WHERE archived_at<>0 AND (visibility='public' OR id IN (SELECT room_id FROM room_members WHERE person=?)))`,
+		person, person, person, person, person).Scan(&roomSeq, &roomMem, &roomRead, &roomAll, &roomArch); err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256([]byte(fmt.Sprint(msgs, maxSeq, rows, del, delMax, rd, rdMax, ak, akMax, dlq, exp, hop, live, maxSID,
-		inDel, inRd, inAk, outDel, outRd, outAk, outDlq)))
+		inDel, inRd, inAk, inDlq, outDel, outRd, outAk, outDlq, roomSeq, roomMem, roomRead, roomAll, roomArch)))
 	return hex.EncodeToString(sum[:8]), nil
 }

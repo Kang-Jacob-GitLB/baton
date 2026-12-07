@@ -11,11 +11,12 @@ import (
 	"baton/internal/client"
 )
 
-const mailTurnDenyReason = "baton: 메시지로 깨어난 턴에서는 baton 메시지 도구(inbox·get·thread·ack·whoami·directory)와 ToolSearch만 쓸 수 있다. inbox로 메시지를 읽어 사용자에게 요약하고, 그 밖의 작업은 사용자 지시를 기다려라."
+const mailTurnDenyReason = "baton: 메시지로 깨어난 턴에서는 baton 메시지 도구(inbox·get·thread·ack·whoami·directory·rooms·room_history)와 ToolSearch만 쓸 수 있다. inbox로 메시지를 읽어 사용자에게 요약하고, 그 밖의 작업은 사용자 지시를 기다려라."
 
 // 메시지 턴에서도 허용하는 baton 도구.
 var mailTurnAllowed = map[string]bool{
 	"inbox": true, "get": true, "thread": true, "ack": true, "whoami": true, "directory": true,
+	"rooms": true, "room_history": true,
 }
 
 // batonPrefix 는 플러그인 baton 의 MCP 서버 mail 이 노출하는 도구 이름 접두다(2026-12-02 E2E 실측).
@@ -109,4 +110,5 @@ func pretool(in Input, stdout io.Writer, cfg client.Config) int {
 // 부작용이 없거나(조회) 자기 세션 메시지 배달 기록만 남기는 도구. ack 는 상태를 바꾸므로 넣지 않는다.
 var readOnlyTools = map[string]bool{
 	"inbox": true, "get": true, "thread": true, "whoami": true, "directory": true,
+	"rooms": true, "room_history": true,
 }

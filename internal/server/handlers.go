@@ -16,12 +16,13 @@ import (
 // ---- 세션 ----
 
 type registerReq struct {
-	ClaudeSessionID string `json:"claude_session_id"`
-	Host            string `json:"host"`
-	ProjectKey      string `json:"project_key"`
-	ProjectName     string `json:"project_name"`
-	Source          string `json:"source"`
-	PrevSessionKey  string `json:"prev_session_key"`
+	ClaudeSessionID string   `json:"claude_session_id"`
+	Host            string   `json:"host"`
+	ProjectKey      string   `json:"project_key"`
+	ProjectName     string   `json:"project_name"`
+	Source          string   `json:"source"`
+	PrevSessionKey  string   `json:"prev_session_key"`
+	Features        []string `json:"features"` // 클라이언트 기능(예: "rooms"). 옛 서버는 모르는 필드로 무시한다
 }
 
 func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, c *reqCtx) {
@@ -64,6 +65,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, c *reqCt
 		if err != nil {
 			return err
 		}
+		if err := tx.SetSessionFeatures(sess.ID, store.NormalizeFeatures(req.Features)); err != nil {
+			return err
+		}
 		return tx.Audit(c.person, "session.register", sess.Name, c.ip, map[string]string{"source": clip(req.Source, 20)})
 	})
 	if err != nil {
@@ -86,8 +90,9 @@ func clip(s string, n int) string {
 
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	var req struct {
-		Human    bool `json:"human"`
-		MailTurn bool `json:"mail_turn"` // 메시지로 깨어난 턴이 시작됐다(클라이언트 보고)
+		Human    bool     `json:"human"`
+		MailTurn bool     `json:"mail_turn"` // 메시지로 깨어난 턴이 시작됐다(클라이언트 보고)
+		Features []string `json:"features"`  // 있으면 세션의 기능 목록을 덮어쓴다(nil 이면 그대로)
 	}
 	if !decode(w, r, &req) {
 		return
@@ -96,6 +101,11 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, c *reqC
 	err := s.db.Update(func(tx *store.Tx) error {
 		if err := tx.TouchSession(c.sess.ID, req.Human, req.MailTurn); err != nil {
 			return err
+		}
+		if req.Features != nil {
+			if err := tx.SetSessionFeatures(c.sess.ID, store.NormalizeFeatures(req.Features)); err != nil {
+				return err
+			}
 		}
 		var err error
 		unread, err = tx.UnreadCount(c.sess.Name)
@@ -159,6 +169,7 @@ type sendReq struct {
 	TTLSeconds  *int     `json:"ttl_seconds"`
 	DedupKey    string   `json:"dedup_key"`
 	MailTurn    bool     `json:"mail_turn"` // 메시지 턴 발송이라고 클라이언트가 보고(서버 판정과 OR)
+	Mention     []string `json:"mention"`   // 방 글의 언급 대상(최대 4, 참여자만). 사람 id 또는 세션 이름
 
 	skipped []string // 콘솔 답장이 비활성 수신자를 뺀 이름들(응답 skipped 로 나간다). JSON 으로는 받지 않는다
 }
@@ -175,6 +186,16 @@ type sendResp struct {
 	Skipped []string `json:"skipped,omitempty"`
 	// ConsoleFallback 는 사람 이름만 적었는데 살아 있는 세션이 없어 서버가 `<사람>.console` 로 푼 수신자다.
 	ConsoleFallback []string `json:"console_fallback,omitempty"`
+	// Room 은 방 글이면 슬러그다(이때 To 는 ["#slug"]). 방 글은 수신 행을 만들지 않는다.
+	Room string `json:"room,omitempty"`
+	// Mentioned 는 방 글이 깨운(wake=1) 정식 세션 이름이다. 콘솔 수신함으로 돌린 것은 Legacy·ConsoleFallback, 예산 초과는 WakeLimited 로 알린다.
+	Mentioned []string `json:"mentioned,omitempty"`
+	// WakeSuppressed 는 AI 턴의 글이라 언급을 버렸다는 표시다(원글 작성 세션 하나만 깨운다).
+	WakeSuppressed bool `json:"wake_suppressed,omitempty"`
+	// WakeLimited 는 방 깨우기 예산(방당 10분 12개)이 차서 수신 행만 저장하고 깨우지 않았다는 표시다.
+	WakeLimited bool `json:"wake_limited,omitempty"`
+	// Legacy 는 rooms 기능을 모르는 옛 세션이라 `<사람>.console` 로 바꾼 대상의 원래 이름이다.
+	Legacy []string `json:"legacy,omitempty"`
 }
 
 const (
@@ -295,11 +316,10 @@ func (s *Server) dedupHit(c *reqCtx, key string) (sendResp, bool, error) {
 		if err != nil || !ok {
 			return err
 		}
-		q, err := s.queuedOf(tx, m.To)
-		if err != nil {
+		if resp, err = s.existingResp(tx, m); err != nil {
 			return err
 		}
-		resp, hit = sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To), ConsoleFallback: consoleFallbackOf(m)}, true
+		hit = true
 		return nil
 	})
 	return resp, hit, err
@@ -483,24 +503,66 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 		}
 		ttl = time.Duration(*req.TTLSeconds) * time.Second
 	}
+	// 방 글: to 가 "#slug" 한 칸이면 방에 쓴다(수신 행 없음, 아무도 깨우지 않는다).
+	var room store.Room
+	roomPost := false
+	for _, x := range req.To {
+		if strings.HasPrefix(strings.TrimSpace(x), "#") {
+			roomPost = true
+		}
+	}
+	if roomPost {
+		if len(req.To) != 1 {
+			return bad("room_exclusive", "방(#slug)은 다른 수신자와 섞어 보낼 수 없다")
+		}
+		if req.AckRequired {
+			return bad("room_no_ack", "방 글은 ack_required 를 쓸 수 없다")
+		}
+		var rerr *apiError
+		if room, rerr = roomForPost(tx, c.person, req.To[0]); rerr != nil {
+			return fail(rerr)
+		}
+	}
 	threadID := ""
+	var roomParent store.Message
 	if req.ReplyTo != "" {
 		parent, found, err := tx.MessageByID(req.ReplyTo)
 		if err != nil {
 			return dberr(err)
 		}
-		if found {
-			var part bool
-			if c.console { // 콘솔 발신자는 사람 단위로 스레드 참여를 본다
-				part, err = tx.PersonParticipates(parent.ThreadID, c.person)
-			} else {
-				part, err = tx.IsParticipant(parent.ThreadID, sess.Name)
-			}
+		if found && parent.Kind == store.KindSystem {
+			return bad("cannot_reply_system", "시스템 메시지에는 답장할 수 없다")
+		}
+		if found && parent.RoomID != 0 && !roomPost {
+			// 방 참여자가 아니면 방 글의 존재를 드러내지 않는다(일반 "참여하지 않은 스레드" 오류와 같게 처리한다).
+			member, err := tx.IsRoomMember(parent.RoomID, c.person)
 			if err != nil {
 				return dberr(err)
 			}
-			if part {
-				threadID = parent.ThreadID
+			found = member
+		}
+		if found {
+			switch {
+			case roomPost: // 방 글의 답장은 같은 방이어야 한다(참여는 roomForPost 가 확인했다)
+				if parent.RoomID == room.ID {
+					threadID = parent.ThreadID
+					roomParent = parent
+				}
+			case parent.RoomID != 0:
+				return bad("invalid_reply_to", "방 글에는 to:[\"#slug\"] 로 같은 방에 답장해야 한다")
+			default:
+				var part bool
+				if c.console { // 콘솔 발신자는 사람 단위로 스레드 참여를 본다
+					part, err = tx.PersonParticipates(parent.ThreadID, c.person)
+				} else {
+					part, err = tx.IsParticipant(parent.ThreadID, sess.Name)
+				}
+				if err != nil {
+					return dberr(err)
+				}
+				if part {
+					threadID = parent.ThreadID
+				}
 			}
 		}
 		if threadID == "" {
@@ -509,14 +571,28 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 	}
 
 	// 2. 수신자 해석
-	names, fallback, e := resolveRecipients(tx, req.To)
-	if e != nil {
-		return fail(e)
+	var names, fallback []string
+	var mention roomMention
+	if !roomPost && len(req.Mention) > 0 {
+		return bad("invalid_request", "mention 은 방 글에만 쓸 수 있다")
 	}
-	if threadID == "" { // 콘솔 수신함은 기존 스레드의 답장만 받는다
-		for _, n := range req.To { // 사용자가 직접 적은 경우만 막는다(세션 없는 사람 폴백은 resolve 가 붙인다)
-			if consoleRe.MatchString(strings.ToLower(strings.TrimSpace(n))) {
-				return bad("invalid_recipient", "<사람>.console 은 reply_to 가 있는 답장의 수신자로만 쓸 수 있다")
+	if roomPost {
+		names = []string{}
+		var merr *apiError
+		if mention, merr = s.resolveMentions(tx, room, sess.Name, req.Mention); merr != nil {
+			return fail(merr)
+		}
+	} else {
+		var e *apiError
+		names, fallback, e = resolveRecipients(tx, req.To)
+		if e != nil {
+			return fail(e)
+		}
+		if threadID == "" { // 콘솔 수신함은 기존 스레드의 답장만 받는다
+			for _, n := range req.To { // 사용자가 직접 적은 경우만 막는다(세션 없는 사람 폴백은 resolve 가 붙인다)
+				if consoleRe.MatchString(strings.ToLower(strings.TrimSpace(n))) {
+					return bad("invalid_recipient", "<사람>.console 은 reply_to 가 있는 답장의 수신자로만 쓸 수 있다")
+				}
 			}
 		}
 	}
@@ -531,11 +607,11 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 				return dberr(err)
 			}
 			if ok {
-				q, err := s.queuedOf(tx, m.To)
+				existing, err := s.existingResp(tx, m)
 				if err != nil {
 					return dberr(err)
 				}
-				return sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To), ConsoleFallback: consoleFallbackOf(m)}, http.StatusOK, false, nil
+				return existing, http.StatusOK, false, nil
 			}
 		}
 	}
@@ -639,16 +715,38 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 			if err := tx.SetThread(threadID, prevHop, true); err != nil {
 				return dberr(err)
 			}
-			parts, err := tx.ThreadParticipants(threadID)
+			var parts []string
+			if room.ID != 0 { // 방 스레드의 알림은 글을 쓴 세션에게만 간다(방 참여자 전원에게 퍼뜨리지 않는다)
+				parts, err = tx.ThreadWriters(threadID)
+			} else {
+				parts, err = tx.ThreadParticipants(threadID)
+			}
 			if err != nil {
 				return dberr(err)
 			}
-			for _, p := range parts {
-				if _, err := tx.InsertSystem(threadID, p, "자동 왕복 상한",
-					fmt.Sprintf("스레드 %s 자동 왕복 상한 도달, 사람 확인 필요", threadID), prevHop); err != nil {
+			text := fmt.Sprintf("스레드 %s 자동 왕복 상한 도달, 사람 확인 필요", threadID)
+			if room.ID != 0 {
+				// 방 스레드의 알림은 방 타임라인에 system 글 1건(room_id 를 단다)으로 남기고, 수신 행은 현재 방 참여자인 작성 세션에만 건다.
+				var notify []string
+				for _, p := range parts {
+					person, _, _ := strings.Cut(p, ".")
+					if member, err := tx.IsRoomMember(room.ID, person); err != nil {
+						return dberr(err)
+					} else if member {
+						notify = append(notify, p)
+					}
+				}
+				if _, err := tx.InsertRoomSystemTo(room.ID, threadID, notify, "자동 왕복 상한", text, prevHop); err != nil {
 					return dberr(err)
 				}
-				sysInserted = true
+				sysInserted = len(notify) > 0
+			} else {
+				for _, p := range parts {
+					if _, err := tx.InsertSystem(threadID, p, "자동 왕복 상한", text, prevHop); err != nil {
+						return dberr(err)
+					}
+					sysInserted = true
+				}
 			}
 		}
 		return sendResp{}, 0, sysInserted, errf(http.StatusConflict, "hop_cap", "스레드 자동 왕복 상한(4건)에 도달했다. 사람이 확인한 뒤 다음 입력 후 재발송하면 리셋된다")
@@ -668,6 +766,15 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 				return dberr(err)
 			}
 			return fail(errf(http.StatusConflict, "hop_cap", "메시지로 깨어난 뒤 사람 입력 없이 보낼 수 있는 메시지(4건)를 넘었다. 사람이 확인한 뒤 다음 입력 후 재발송하면 리셋된다"))
+		}
+	}
+
+	// 방 한도: AI 연속 글 상한(사람 글이면 0 으로 돌아간다)과 방 속도.
+	if room.ID != 0 {
+		if aerr, serr := s.roomPostGates(tx, c, sess.Name, room, origin == "mail", now); serr != nil {
+			return dberr(serr)
+		} else if aerr != nil {
+			return fail(aerr)
 		}
 	}
 
@@ -693,6 +800,16 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 		return fail(errf(http.StatusTooManyRequests, "rate_limited", "사람당 10분 40건 한도를 넘었다"))
 	}
 
+	// 방 글의 수신 행: 언급(사람 턴 글만)과 원글 작성 세션. AI 턴 글은 언급을 버리고 원글 작성 세션 하나만 깨운다.
+	var plan roomWake
+	if room.ID != 0 {
+		var perr error
+		if plan, perr = s.planRoomWake(tx, room, sess, mention, roomParent, mail, now); perr != nil {
+			return dberr(perr)
+		}
+		names = plan.names
+	}
+
 	// 7~8. 무해화·저장
 	id := store.NewULID(now)
 	if threadID == "" {
@@ -703,7 +820,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 		FromPerson: c.person, FromSession: sess.Name, FromSID: sess.ID, To: names,
 		Kind: req.Kind, Subject: prep.storedSubject, Text: prep.storedText,
 		AckRequired: req.AckRequired, TTLSeconds: int(ttl / time.Second), ExpiresAt: now.Add(ttl),
-		DedupKey: req.DedupKey, Origin: origin, AIHop: newHop, CreatedAt: now,
+		DedupKey: req.DedupKey, Origin: origin, AIHop: newHop, CreatedAt: now, RoomID: room.ID, WakeOff: plan.wakeOff,
 	})
 	if err != nil {
 		return dberr(err)
@@ -727,14 +844,72 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 	if c.console {
 		detail["via"] = "console"
 	}
+	if room.ID != 0 {
+		detail["room"] = room.Slug
+		detail["mentions"] = plan.names
+		detail["woke"] = plan.woke()
+		if plan.suppressed {
+			detail["wake_suppressed"] = true
+		}
+		streak := 0
+		if origin == "mail" {
+			streak = room.AIStreak + 1
+		}
+		if err := tx.SetRoomStreak(room.ID, streak); err != nil {
+			return dberr(err)
+		}
+		if err := tx.TouchRoomPost(room.ID); err != nil {
+			return dberr(err)
+		}
+	}
 	if err := tx.Audit(c.person, "send", id, c.ip, detail); err != nil {
 		return dberr(err)
+	}
+	if room.ID != 0 { // 방 글은 기본으로 아무도 깨우지 않는다. 깨우는 것은 수신 행(언급·원글 작성 세션)뿐이다.
+		q, err := s.queuedOf(tx, plan.woke())
+		if err != nil {
+			return dberr(err)
+		}
+		return sendResp{ID: id, ThreadID: threadID, To: []string{"#" + room.Slug}, Queued: q, AIHop: newHop, Room: room.Slug,
+				Mentioned: plan.mentioned(), WakeSuppressed: plan.suppressed, WakeLimited: plan.limited, Legacy: plan.legacy, ConsoleFallback: plan.fallback, Ended: mention.ended},
+			http.StatusCreated, plan.wakesSession(), nil
 	}
 	q, err := s.queuedOf(tx, m.To)
 	if err != nil {
 		return dberr(err)
 	}
 	return sendResp{ID: id, ThreadID: threadID, To: names, Queued: q, AIHop: newHop, Ended: endedOf(tx, names), ConsoleFallback: fallback}, http.StatusCreated, true, nil
+}
+
+// existingResp 는 이미 저장된 메시지(dedup 재요청)의 발송 응답을 되살린다.
+func (s *Server) existingResp(tx *store.Tx, m store.Message) (sendResp, error) {
+	if m.RoomID != 0 {
+		// 저장된 수신 행에서 되살린다: mentioned 는 깨운(wake=1) 세션만, wake_limited 는 깨우지 않은 세션 행이 있는지.
+		// wake_suppressed·legacy·console_fallback 은 저장되지 않아 복원하지 못한다(docs/API.md).
+		wakes, err := tx.RecipientWakes(m.ID)
+		if err != nil {
+			return sendResp{}, err
+		}
+		var woke []string
+		limited := false
+		for _, n := range sessionNames(m.To) {
+			if wakes[n] {
+				woke = append(woke, n)
+			} else {
+				limited = true
+			}
+		}
+		q, err := s.queuedOf(tx, woke)
+		if err != nil {
+			return sendResp{}, err
+		}
+		return sendResp{ID: m.ID, ThreadID: m.ThreadID, To: []string{"#" + m.RoomSlug}, Queued: q, AIHop: m.AIHop, Room: m.RoomSlug, Mentioned: woke, WakeLimited: limited}, nil
+	}
+	q, err := s.queuedOf(tx, m.To)
+	if err != nil {
+		return sendResp{}, err
+	}
+	return sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To), ConsoleFallback: consoleFallbackOf(m)}, nil
 }
 
 // endedOf 는 이름을 쥔 세션이 이미 종료된 수신자 이름들이다(없으면 nil). 조회 오류는 안내 필드일 뿐이라 무시한다.
@@ -776,6 +951,8 @@ type msgJSON struct {
 	CreatedAt   string   `json:"created_at"`
 	AIHop       int      `json:"ai_hop"`
 	ReadVia     string   `json:"read_via,omitempty"` // 사람이 콘솔에서 읽었으면 "console"
+	Room        string   `json:"room,omitempty"`     // 방 글이면 슬러그(to 는 ["#slug", ...언급 수신자])
+	Seq         int64    `json:"seq,omitempty"`      // 방 글이면 항상 있다(방 기록의 before 페이지네이션 키)
 }
 
 type fromJSON struct {
@@ -783,9 +960,21 @@ type fromJSON struct {
 	Session string `json:"session"`
 }
 
+// roomSeq 는 방 글의 seq 다(방 글이 아니면 0 이라 JSON 에서 빠진다).
+func roomSeq(m store.Message) int64 {
+	if m.RoomID != 0 {
+		return m.Seq
+	}
+	return 0
+}
+
 func toMsgJSON(m store.Message) msgJSON {
-	return msgJSON{m.ID, m.ThreadID, m.ReplyTo, fromJSON{m.FromPerson, m.FromSession}, m.To, m.Kind, m.Subject, m.Text,
-		m.AckRequired, fmtTime(m.CreatedAt), m.AIHop, m.ReadVia}
+	to := m.To
+	if m.RoomID != 0 {
+		to = append([]string{"#" + m.RoomSlug}, m.To...)
+	}
+	return msgJSON{m.ID, m.ThreadID, m.ReplyTo, fromJSON{m.FromPerson, m.FromSession}, to, m.Kind, m.Subject, m.Text,
+		m.AckRequired, fmtTime(m.CreatedAt), m.AIHop, m.ReadVia, m.RoomSlug, roomSeq(m)}
 }
 
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, c *reqCtx) {
@@ -818,10 +1007,17 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, c *reqCtx) 
 
 func (s *Server) handleAck(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	id := r.PathValue("id")
-	var found, recip, updated bool
+	var found, recip, updated, hidden bool
 	err := s.db.Update(func(tx *store.Tx) error {
 		var err error
 		found, recip, updated, err = tx.Ack(id, c.sess.Name)
+		if err == nil && found && !recip { // 방 글은 참여자가 아니면 존재를 숨긴다
+			var room int64
+			if room, err = tx.MessageRoom(id); err == nil && room != 0 {
+				member, merr := tx.IsRoomMember(room, c.person)
+				hidden, err = !member, merr
+			}
+		}
 		if err == nil && updated {
 			err = tx.Audit(c.person, "ack", id, c.ip, nil)
 		}
@@ -831,6 +1027,8 @@ func (s *Server) handleAck(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	case err != nil:
 		internalErr(w, s.cfg.Logger, err)
 	case !found:
+		writeErr(w, errf(http.StatusNotFound, "not_found", "없는 메시지"))
+	case !recip && hidden:
 		writeErr(w, errf(http.StatusNotFound, "not_found", "없는 메시지"))
 	case !recip:
 		writeErr(w, errf(http.StatusForbidden, "forbidden", "수신자만 ack 할 수 있다"))
@@ -902,6 +1100,10 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request, c *reqCtx)
 			return err
 		}
 		if !part {
+			if ms[0].RoomID != 0 { // 방 스레드는 비참여자에게 존재를 숨긴다
+				aerr = errf(http.StatusNotFound, "not_found", "없는 스레드")
+				return nil
+			}
 			aerr = errf(http.StatusForbidden, "forbidden", "스레드 참여자만 볼 수 있다")
 			return nil
 		}
