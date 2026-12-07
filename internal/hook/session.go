@@ -24,7 +24,7 @@ const msgTokenInvalid = "baton 토큰이 서버에서 거부됐다(재가입·�
 // tokenCheckTimeout 은 미등록 세션의 토큰 확인(GET /v1/directory) 한도다. 세션 시작을 이보다 오래 붙잡지 않는다.
 const tokenCheckTimeout = 2 * time.Second
 
-const msgLegacyState = "baton: 이 세션은 예전 자동 등록 상태라 메일이 꺼져 있다. 쓰려면 /baton:join 으로 등록하라."
+const msgLegacyState = "baton: 이 세션은 예전 자동 등록 상태라 메시지가 꺼져 있다. 쓰려면 /baton:join 으로 등록하라."
 
 // sessionStart 는 CA 확인·설치 안내(systemMessage)와 join 한 세션의 재등록을 합쳐 JSON 한 개로 낸다(DIST 7.4).
 // join 하지 않은 세션은 seen 기록만 남기고 서버에 등록하지 않는다.
@@ -303,9 +303,9 @@ func register(in Input, cfg client.Config, begin time.Time, prev, oldSID string)
 	if err != nil {
 		var ae *client.APIError
 		if errors.As(err, &ae) && ae.Status == 429 {
-			msg := "baton: 서버가 요청 빈도를 제한했다(rate_limited). 이 세션은 메일이 꺼져 있다. 잠시 뒤 /baton:join 으로 다시 등록하라."
+			msg := "baton: 서버가 요청 빈도를 제한했다(rate_limited). 이 세션은 메시지가 꺼져 있다. 잠시 뒤 /baton:join 으로 다시 등록하라."
 			if ae.Code == "too_many_sessions" {
-				msg = "baton: 세션 상한(16)에 걸려 이 세션은 메일이 꺼져 있다. 관리자에게 알리거나 다른 세션을 종료한 뒤 /baton:join 으로 다시 등록하라."
+				msg = "baton: 세션 상한(16)에 걸려 이 세션은 메시지가 꺼져 있다. 관리자에게 알리거나 다른 세션을 종료한 뒤 /baton:join 으로 다시 등록하라."
 			}
 			return map[string]any{"hookEventName": "SessionStart", "additionalContext": msg}, false, false
 		}

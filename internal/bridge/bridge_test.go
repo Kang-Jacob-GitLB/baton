@@ -238,7 +238,7 @@ func TestRejectUnknownAndDuplicateArgs(t *testing.T) {
 
 func TestGetDescriptionIncludesRead(t *testing.T) {
 	for _, tl := range toolList() {
-		if tl.Name == "get" && !strings.Contains(tl.Description, "읽은 메일 포함") {
+		if tl.Name == "get" && !strings.Contains(tl.Description, "읽은 메시지 포함") {
 			t.Fatal(tl.Description)
 		}
 	}
@@ -266,7 +266,7 @@ func TestSendReportsMailTurn(t *testing.T) {
 		t.Fatal("send 실패")
 	}
 	if posted["mail_turn"] != true {
-		t.Fatalf("메일 턴 send 에 mail_turn 없음: %v", posted)
+		t.Fatalf("메시지 턴 send 에 mail_turn 없음: %v", posted)
 	}
 }
 

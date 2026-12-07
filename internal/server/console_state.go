@@ -17,7 +17,7 @@ const (
 )
 
 // consoleState 는 수신 행 하나의 상태를 정한다. 위에서부터 첫 번째로 맞는 것을 택한다.
-// 콘솔에서 읽은 ack 불요 메일은 세션이 정리돼 DLQ 로 옮겨져도 읽음으로 남는다(사람이 실제로 읽었고 반송 알림도 없다).
+// 콘솔에서 읽은 ack 불요 메시지는 세션이 정리돼 DLQ 로 옮겨져도 읽음으로 남는다(사람이 실제로 읽었고 반송 알림도 없다).
 func consoleState(delivered, read, acked time.Time, dlq string, msgExpires, now time.Time, ackRequired bool) string {
 	switch {
 	case !acked.IsZero():

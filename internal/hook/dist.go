@@ -51,7 +51,7 @@ func consumeJustInstalled(dataDir string) bool {
 const claimStale = time.Minute
 
 const (
-	msgJustInstalled = "baton 설치 완료. 메일을 받으려면 이 세션에서 /baton:join 으로 등록하라. (메일 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)"
+	msgJustInstalled = "baton 설치 완료. 메시지를 받으려면 이 세션에서 /baton:join 으로 등록하라. (메시지 도구가 안 보이면 /mcp 에서 plugin:baton:mail 재연결)"
 	msgCABadFormat   = "baton: ca_sha256 형식 오류 — /plugin 에서 다시 입력"
 	msgCAMismatch    = "baton: CA 지문 불일치 → 서버가 준 ca.pem 이 설정한 ca_sha256 과 다르다. 중간자 가능성이 있어 등록하지 않는다. 관리자에게 확인하라."
 )

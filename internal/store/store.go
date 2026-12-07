@@ -236,7 +236,7 @@ var migrations = []string{
 	`ALTER TABLE sessions ADD COLUMN token_hash TEXT NOT NULL DEFAULT '';
 	CREATE INDEX sessions_token ON sessions(token_hash) WHERE token_hash <> '';
 	CREATE INDEX audit_actor_action ON audit(actor, action, at);`,
-	// v3: wake 합치기 기준(last_notified_at)을 메일 턴 판정(last_wake_at, 클라이언트 보고)과 분리
+	// v3: wake 합치기 기준(last_notified_at)을 메시지 턴 판정(last_wake_at, 클라이언트 보고)과 분리
 	`ALTER TABLE sessions ADD COLUMN last_notified_at INTEGER NOT NULL DEFAULT 0;`,
 	// v4: 팀 콘솔(수신자 사람·읽음 기록, 세션 종류, 콘솔 세션, 초대). 적용 뒤에는 옛 바이너리가 기동을 거부한다.
 	`ALTER TABLE recipients ADD COLUMN person TEXT NOT NULL DEFAULT '';

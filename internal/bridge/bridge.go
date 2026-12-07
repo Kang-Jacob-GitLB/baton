@@ -457,8 +457,8 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 	return "", errors.New("알 수 없는 도구: " + name)
 }
 
-// withMailTurn 은 mailturn/<session_ref> 파일이 있으면(메일로 깨어난 턴) 요청에 mail_turn:true 를 넣는다.
-// 서버의 메일 턴 판정(ai_hop·발송 상한)과 클라이언트 가드를 맞추기 위한 보고다.
+// withMailTurn 은 mailturn/<session_ref> 파일이 있으면(메시지로 깨어난 턴) 요청에 mail_turn:true 를 넣는다.
+// 서버의 메시지 턴 판정(ai_hop·발송 상한)과 클라이언트 가드를 맞추기 위한 보고다.
 func (s *Server) withMailTurn(sid string, body map[string]any) map[string]any {
 	if _, err := os.Stat(filepath.Join(s.cfg.DataDir, "mailturn", sid)); err == nil {
 		body["mail_turn"] = true
@@ -596,7 +596,7 @@ func (s *Server) join(c callCtx) map[string]any {
 	if err := client.SetJoined(s.cfg.DataDir, c.sid); err != nil {
 		return textResult(err.Error(), true)
 	}
-	return textResult(fmt.Sprintf("baton에 등록했다. 이름 %s, session_ref %s. 이제 메일을 받는다.", res.Name, c.sid), false)
+	return textResult(fmt.Sprintf("baton에 등록했다. 이름 %s, session_ref %s. 이제 메시지를 받는다.", res.Name, c.sid), false)
 }
 
 // leave 는 서버 등록을 끝내고 join 기록·상태 파일을 지운다. 이미 서버가 끝낸 세션(401·403·410)은 기록만 지운다.
@@ -627,5 +627,5 @@ func (s *Server) leave(c callCtx) map[string]any {
 	if !wasJoined && err != nil {
 		return textResult("이 세션은 baton에 등록돼 있지 않았다.", false)
 	}
-	return textResult("baton 등록을 끝냈다. 이 세션은 더 이상 메일을 받지 않는다.", false)
+	return textResult("baton 등록을 끝냈다. 이 세션은 더 이상 메시지를 받지 않는다.", false)
 }

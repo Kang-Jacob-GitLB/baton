@@ -324,7 +324,7 @@ func wait(in Input, stderr io.Writer, cfg client.Config) int {
 			continue
 		}
 		backoff = backoffBase
-		// 모든 wake 는 메일 턴이어야 한다. 사람 턴 도중(유휴 표식 없음)이면 Stop 이 표식을 만들 때까지
+		// 모든 wake 는 메시지 턴이어야 한다. 사람 턴 도중(유휴 표식 없음)이면 Stop 이 표식을 만들 때까지
 		// 부모 생존을 확인하며 기다린다(알림이 늦어질 뿐 가드 없는 wake 는 없다).
 		// Stop 없이 중단(Esc)된 턴을 위해, transcript 가 idleTranscriptAge 동안 조용하면 유휴로 본다.
 		// 쓰기가 없는 긴 사람 턴(긴 Bash 실행 등)도 유휴로 오판될 수 있지만, 그 경우 사람 턴의 도구가
@@ -351,7 +351,7 @@ func wait(in Input, stderr io.Writer, cfg client.Config) int {
 				return 0
 			}
 		}
-		// 기다리는 사이 인계·leave 로 join 이 사라졌으면 깨우지 않는다(새 대화의 메일을 가로채지 않는다).
+		// 기다리는 사이 인계·leave 로 join 이 사라졌으면 깨우지 않는다(새 대화의 메시지를 가로채지 않는다).
 		if t, ok := wakeTarget(cfg, in); !ok || t != target {
 			return 0
 		}

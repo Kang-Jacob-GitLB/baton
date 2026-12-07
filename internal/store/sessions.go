@@ -35,7 +35,7 @@ type Session struct {
 	Created         time.Time
 	LastSeen        time.Time
 	WakeCursor      int64
-	LastWakeAt      time.Time // 클라이언트가 보고한 메일 턴 시작 시각(턴 판정용)
+	LastWakeAt      time.Time // 클라이언트가 보고한 메시지 턴 시작 시각(턴 판정용)
 	LastNotifiedAt  time.Time // 서버가 /wait 로 마지막 wake 를 통지한 시각(합치기용)
 	LastHumanAt     time.Time
 	Kind            string // claude | console(사람별 가짜 발신 세션 `<사람>.console`)
@@ -79,7 +79,7 @@ func (t *Tx) checkRoom(person string) error {
 	if err := t.Audit(person, "session.evicted", name, "", nil); err != nil {
 		return err
 	}
-	// 그 이름을 새로 받은 세션이 옛 세션의 미배달 메일을 이어받지 않게 DLQ(evicted)로 보낸다.
+	// 그 이름을 새로 받은 세션이 옛 세션의 미배달 메시지를 이어받지 않게 DLQ(evicted)로 보낸다.
 	if _, err := t.DeadLetterFor(name, "evicted", "세션이 상한 때문에 정리돼", "세션 상한 축출"); err != nil {
 		return err
 	}
@@ -363,7 +363,7 @@ func (t *Tx) LiveSessions(person, host, project string) ([]Session, error) {
 }
 
 // TouchSession 은 last_seen 을 갱신하고 idle 이면 active 로 되돌린다.
-// human 이면 last_human_at 을, mailTurn 이면 last_wake_at(메일 턴 시작)을 now 로 기록한다.
+// human 이면 last_human_at 을, mailTurn 이면 last_wake_at(메시지 턴 시작)을 now 로 기록한다.
 // 둘 다 오면 사람 입력이 우선이다(mailTurn 무시).
 func (t *Tx) TouchSession(id int64, human, mailTurn bool) error {
 	q := `UPDATE sessions SET last_seen=?, state='active'`

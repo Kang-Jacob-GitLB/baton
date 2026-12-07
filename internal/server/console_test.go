@@ -580,7 +580,7 @@ func TestConsoleReissue(t *testing.T) {
 	}
 }
 
-// 세 사람 환경: frank(a) -> grace(b) 메일, carol 은 비당사자.
+// 세 사람 환경: frank(a) -> grace(b) 메시지, carol 은 비당사자.
 func consoleTrio(t *testing.T) (e *env, a, b sess, jc, mc, cc csess) {
 	e = newEnv(t, 300*time.Millisecond, time.Millisecond)
 	jt, mt, ct := e.person("frank"), e.person("grace"), e.person("carol")
@@ -676,14 +676,14 @@ func TestConsoleReplyHumanTurnResetsHop(t *testing.T) {
 	r := e.send(a, map[string]any{"to": []string{b.name}, "kind": "question"})
 	root := r.body["id"].(string)
 	tid := r.body["thread_id"].(string)
-	// 메일 턴으로 hop 3 까지: b->a(1), a->b(2), b->a(3)
+	// 메시지 턴으로 hop 3 까지: b->a(1), a->b(2), b->a(3)
 	r1 := e.send(b, map[string]any{"to": []string{a.name}, "kind": "reply", "reply_to": root, "mail_turn": true})
 	r2 := e.send(a, map[string]any{"to": []string{b.name}, "kind": "reply", "reply_to": r1.body["id"], "mail_turn": true})
 	r3 := e.send(b, map[string]any{"to": []string{a.name}, "kind": "reply", "reply_to": r2.body["id"], "mail_turn": true})
 	if r3.status != 201 || r3.body["ai_hop"].(float64) != 3 {
 		t.Fatalf("hop 3 준비 실패: %v", r3.body)
 	}
-	// grace 가 콘솔에서 frank 의 메일(r2)에 답장
+	// grace 가 콘솔에서 frank 의 메시지(r2)에 답장
 	x := e.post(mc, "/console/api/messages/"+r2.body["id"].(string)+"/reply", map[string]any{"text": "사람 답장", "ack_required": true})
 	if x.status != 201 || x.body["ai_hop"].(float64) != 0 {
 		t.Fatalf("콘솔 답장 = %d %s", x.status, x.raw)
@@ -751,7 +751,7 @@ func TestConsoleReplyGuards(t *testing.T) {
 	if x := e.post(mc, "/console/api/messages/nope/reply", map[string]any{"text": "x"}); x.status != 404 {
 		t.Fatalf("없는 부모 = %d", x.status)
 	}
-	// system 메일에는 답장 불가: 만료 반송을 만든다.
+	// system 메시지에는 답장 불가: 만료 반송을 만든다.
 	e.send(a, map[string]any{"to": []string{b.name}, "ttl_seconds": 60})
 	e.clock.Advance(2 * time.Minute)
 	e.srv.Sweep()
@@ -763,7 +763,7 @@ func TestConsoleReplyGuards(t *testing.T) {
 		}
 	}
 	if sysID == "" {
-		t.Fatal("system 메일 없음")
+		t.Fatal("system 메시지 없음")
 	}
 	jt := e.mustToken("frank")
 	jc := e.consoleLogin(jt, "frank")
@@ -837,7 +837,7 @@ func TestConsoleWakeSuppressionByRead(t *testing.T) {
 	if w := e.wait(b); w.body["wake"] != true || w.body["count"].(float64) != 1 {
 		t.Fatalf("부분 읽음 wake = %v", w.body)
 	}
-	// 전부 읽으면 새 메일이 없다. 새 메일 M3 를 보내고 읽은 뒤 wait.
+	// 전부 읽으면 새 메시지가 없다. 새 메시지 M3 를 보내고 읽은 뒤 wait.
 	m3 := e.send(a, map[string]any{"to": []string{b.name}, "subject": "셋"}).body["id"].(string)
 	e.get(mc, "/console/api/messages/"+m3)
 	e.get(mc, "/console/api/messages/"+m1)
@@ -857,14 +857,14 @@ func TestConsoleWakeSuppressionByRead(t *testing.T) {
 			t.Fatalf("read_via = %v", m)
 		}
 	}
-	// 만료 스윕이 읽은 메일을 반송하지 않는다.
+	// 만료 스윕이 읽은 메시지를 반송하지 않는다.
 	m4 := e.send(a, map[string]any{"to": []string{b.name}, "ttl_seconds": 60}).body["id"].(string)
 	e.get(mc, "/console/api/messages/"+m4)
 	e.clock.Advance(2 * time.Minute)
 	e.srv.Sweep()
 	for _, m := range e.inbox(a) {
 		if m.(map[string]any)["kind"] == "system" {
-			t.Fatalf("읽은 메일이 만료 반송됨: %v", m)
+			t.Fatalf("읽은 메시지가 만료 반송됨: %v", m)
 		}
 	}
 }

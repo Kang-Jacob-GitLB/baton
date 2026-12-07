@@ -1,9 +1,9 @@
 ---
 name: inbox
-description: baton 메일함(다른 세션이 보낸 메일)을 확인하고 사용자에게 요약해 보여준다
+description: baton 메시지함(다른 세션이 보낸 메시지)을 확인하고 사용자에게 요약해 보여준다
 ---
 
-baton 메일함을 확인한다.
+baton 메시지함을 확인한다.
 
 1. baton `inbox` 도구를 `session_ref` = `${CLAUDE_SESSION_ID}` 로 호출한다.
 2. "baton 에 등록돼 있지 않다"는 오류가 나면 사용자에게 `/baton:join` 을 안내하고 멈춘다.

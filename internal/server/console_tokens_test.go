@@ -219,7 +219,7 @@ func TestPasswordChangeRevokeTokensAndIssueNotice(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("토큰 추가 발급 알림 메일이 세션에 없다")
+		t.Fatal("토큰 추가 발급 알림 메시지가 세션에 없다")
 	}
 	e.do("GET", "/v1/directory", tok, "", nil) // last_ip 기록
 	if l := e.get(cs, "/console/api/tokens"); !strings.Contains(string(l.raw), `"last_ip":"127.0.0.1"`) {

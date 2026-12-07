@@ -14,11 +14,13 @@ import (
 // 본 바이너리 없이 훅을 판단하는 가드(DIST.md 9.3). internal/hook 의 pretool·prompt 와 같은 규칙을 최소한으로 복제한다.
 
 const (
-	pretoolDenyReason = "baton: 본 바이너리가 없어 메일 턴 가드를 확인할 수 없다. 사람이 메시지를 입력하면 풀린다. 사용자에게 알려라."
+	pretoolDenyReason = "baton: 본 바이너리가 없어 메시지 턴 가드를 확인할 수 없다. 사람이 메시지를 입력하면 풀린다. 사용자에게 알려라."
 	// mailturnGrace 는 사람 prompt 가 방금 만들어진 mailturn 을 지우지 않는 유예 시간이다(internal/hook/prompt.go).
 	mailturnGrace = 3 * time.Second
-	wakeHintStart = "baton: 새 메일이 도착했다"
-	maxHookInput  = 4 << 20
+	wakeHintStart = "baton: 새 메시지가 도착했다"
+	// legacyWakeHintStart 는 하위 호환용이다: 0.3.7 이하가 낸 문구.
+	legacyWakeHintStart = "baton: 새 메일이 도착했다"
+	maxHookInput        = 4 << 20
 )
 
 // sidRe 는 internal/client.ValidSID 와 같다.
@@ -96,7 +98,7 @@ func (a *app) promptNoBinary(cfg config, input []byte) int {
 	if !ok || cfg.data == "" || !sidRe.MatchString(in.SessionID) {
 		return 0
 	}
-	human := !strings.HasPrefix(strings.TrimSpace(in.Prompt), "<task-notification>") && !strings.Contains(in.Prompt, wakeHintStart)
+	human := !strings.HasPrefix(strings.TrimSpace(in.Prompt), "<task-notification>") && !strings.Contains(in.Prompt, wakeHintStart) && !strings.Contains(in.Prompt, legacyWakeHintStart)
 	if !human {
 		return 0
 	}

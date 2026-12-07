@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// system 메일 봉투는 수신자만 볼 수 있다(team 목록이 system 을 빼는 정책과 일치).
+// system 메시지 봉투는 수신자만 볼 수 있다(team 목록이 system 을 빼는 정책과 일치).
 func TestConsoleEnvelopeSystemPartyOnly(t *testing.T) {
 	e, a, b, jc, mc, _ := consoleTrio(t)
 	e.send(a, map[string]any{"to": []string{b.name}, "ttl_seconds": 60})
@@ -18,7 +18,7 @@ func TestConsoleEnvelopeSystemPartyOnly(t *testing.T) {
 		}
 	}
 	if sysID == "" {
-		t.Fatal("system 메일 없음")
+		t.Fatal("system 메시지 없음")
 	}
 	if r := e.get(jc, "/console/api/envelopes/"+sysID); r.status != 200 || r.body["party"] != true {
 		t.Fatalf("수신자 = %d %s", r.status, r.raw)
@@ -28,7 +28,7 @@ func TestConsoleEnvelopeSystemPartyOnly(t *testing.T) {
 	}
 }
 
-// 관리자는 콘솔에서 메일 답장·ack 가 불가하다(403 admin_no_mail). 관리자를 회수하면 다시 된다.
+// 관리자는 콘솔에서 메시지 답장·ack 가 불가하다(403 admin_no_mail). 관리자를 회수하면 다시 된다.
 func TestConsoleAdminNoMail(t *testing.T) {
 	e := newEnv(t, 300*time.Millisecond, time.Millisecond)
 	jt, mt := e.person("frank"), e.person("grace")

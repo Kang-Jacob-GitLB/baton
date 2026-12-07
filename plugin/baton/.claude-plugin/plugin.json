@@ -1,7 +1,7 @@
 {
   "name": "baton",
-  "version": "0.3.7",
-  "description": "팀원 간 Claude Code 세션 메일함 (baton)",
+  "version": "0.3.8",
+  "description": "팀원 간 Claude Code 세션 메시지함 (baton)",
   "author": {
     "name": "baton"
   },

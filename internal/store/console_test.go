@@ -250,7 +250,7 @@ func TestAckByPersonDeliveredOnlyOnConsoleRow(t *testing.T) {
 				}
 			}
 		}
-		// 세션은 ack 된 메일의 본문을 inbox 로 받는다.
+		// 세션은 ack 된 메시지의 본문을 inbox 로 받는다.
 		if ms, _ := tx.Inbox("grace.ws01.web#1", 10); len(ms) != 1 || ms[0].Text != "본문" {
 			t.Errorf("inbox = %+v", ms)
 		}
@@ -261,7 +261,7 @@ func TestAckByPersonDeliveredOnlyOnConsoleRow(t *testing.T) {
 	}
 }
 
-// C3: 콘솔에서 이미 읽은 ack 불요 메일은 DLQ 로 옮기되 반송 알림은 없다. 안 읽었거나 ack 가 필요한 메일은 알린다.
+// C3: 콘솔에서 이미 읽은 ack 불요 메시지는 DLQ 로 옮기되 반송 알림은 없다. 안 읽었거나 ack 가 필요한 메시지는 알린다.
 func TestDeadLetterNoNoticeForConsoleReadNoAck(t *testing.T) {
 	d, _ := openTemp(t)
 	var sender Session
@@ -296,12 +296,12 @@ func TestDeadLetterNoNoticeForConsoleReadNoAck(t *testing.T) {
 			text += m.Text + "\n"
 		}
 		if strings.Contains(text, "제목: 읽음)") {
-			t.Errorf("읽은 ack 불요 메일에 반송 알림: %s", text)
+			t.Errorf("읽은 ack 불요 메시지에 반송 알림: %s", text)
 		}
 		if !strings.Contains(text, "제목: 안읽음)") || !strings.Contains(text, "제목: ack읽음)") {
 			t.Errorf("알림 누락: %s", text)
 		}
-		// 읽은 메일 행도 DLQ 로 옮겨져 같은 이름의 새 세션이 이어받지 않고, 읽음 기록은 남는다.
+		// 읽은 메시지 행도 DLQ 로 옮겨져 같은 이름의 새 세션이 이어받지 않고, 읽음 기록은 남는다.
 		rs, _ := tx.Recipients(read.ID)
 		if rs[0].DLQReason != "evicted" || rs[0].ReadAt.IsZero() {
 			t.Errorf("행 = %+v", rs[0])
@@ -316,8 +316,8 @@ func TestDeadLetterNoNoticeForConsoleReadNoAck(t *testing.T) {
 	}
 }
 
-// 메일 여러 통에 전달·읽음·확인이 찍혀도(나노초 타임스탬프) 커서 계산이 int64 오버플로로 실패하지 않는다.
-// 창(200) 밖의 오래된 내 메일의 확인도 커서를 바꾼다.
+// 메시지 여러 통에 전달·읽음·확인이 찍혀도(나노초 타임스탬프) 커서 계산이 int64 오버플로로 실패하지 않는다.
+// 창(200) 밖의 오래된 내 메시지의 확인도 커서를 바꾼다.
 func TestChangeCursorNoOverflowAndOldMine(t *testing.T) {
 	d, _ := openTemp(t)
 	cursor := func() string {
@@ -347,7 +347,7 @@ func TestChangeCursorNoOverflowAndOldMine(t *testing.T) {
 		t.Fatal(err)
 	}
 	c0 := cursor()
-	// 창 밖으로 밀어낸 뒤(다른 사람 메일 210통) 가장 오래된 내 메일의 확인 시각이 바뀐다.
+	// 창 밖으로 밀어낸 뒤(다른 사람 메시지 210통) 가장 오래된 내 메시지의 확인 시각이 바뀐다.
 	err = d.Update(func(tx *Tx) error {
 		for i := 0; i < 210; i++ {
 			id := "Z" + string(rune('a'+i%26)) + string(rune('a'+i/26))
@@ -364,7 +364,7 @@ func TestChangeCursorNoOverflowAndOldMine(t *testing.T) {
 	}
 	c1 := cursor()
 	if c1 == c0 {
-		t.Fatal("새 메일에도 커서가 그대로")
+		t.Fatal("새 메시지에도 커서가 그대로")
 	}
 	if err := d.Update(func(tx *Tx) error {
 		_, err := tx.tx.Exec(`UPDATE recipients SET acked_at=acked_at+1 WHERE message_id='A1'`)
@@ -373,7 +373,7 @@ func TestChangeCursorNoOverflowAndOldMine(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cursor() == c1 {
-		t.Fatal("창 밖 내 메일의 확인이 커서에 반영되지 않음")
+		t.Fatal("창 밖 내 메시지의 확인이 커서에 반영되지 않음")
 	}
 }
 
@@ -430,7 +430,7 @@ func insertM0(t *testing.T, d *DB) {
 	}
 }
 
-// system 메일은 창 경계(최신 seq)를 밀어내지 않는다: 남의 system 메일이 200통 넘게 쌓여도 최근 일반 메일의 상태 변화가 창 안에서 보인다.
+// system 메시지는 창 경계(최신 seq)를 밀어내지 않는다: 남의 system 메시지가 200통 넘게 쌓여도 최근 일반 메시지의 상태 변화가 창 안에서 보인다.
 func TestChangeCursorWindowIgnoresSystemMail(t *testing.T) {
 	d, _ := openTemp(t)
 	insertM0(t, d)
@@ -438,11 +438,11 @@ func TestChangeCursorWindowIgnoresSystemMail(t *testing.T) {
 	c0 := cursorOf(t, d, "heidi") // M0 의 당사자가 아닌 사람
 	ackM0(t, d)
 	if cursorOf(t, d, "heidi") == c0 {
-		t.Fatal("system 메일이 창을 밀어내 일반 메일의 확인이 보이지 않음")
+		t.Fatal("system 메시지가 창을 밀어내 일반 메시지의 확인이 보이지 않음")
 	}
 }
 
-// 창 밖으로 밀려난 내가 받은 메일의 확인도 내 커서를 바꾼다(수신 요약 경로). 당사자가 아닌 사람은 창 밖이라 못 본다.
+// 창 밖으로 밀려난 내가 받은 메시지의 확인도 내 커서를 바꾼다(수신 요약 경로). 당사자가 아닌 사람은 창 밖이라 못 본다.
 func TestChangeCursorOldReceivedMail(t *testing.T) {
 	d, _ := openTemp(t)
 	insertM0(t, d)
@@ -450,7 +450,7 @@ func TestChangeCursorOldReceivedMail(t *testing.T) {
 	g0, h0 := cursorOf(t, d, "grace"), cursorOf(t, d, "judy")
 	ackM0(t, d)
 	if cursorOf(t, d, "grace") == g0 {
-		t.Fatal("창 밖 받은 메일의 확인이 수신자 커서에 반영되지 않음")
+		t.Fatal("창 밖 받은 메시지의 확인이 수신자 커서에 반영되지 않음")
 	}
 	if cursorOf(t, d, "judy") != h0 {
 		t.Fatal("당사자가 아닌 사람의 커서가 창 밖 변화로 바뀜")

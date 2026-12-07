@@ -171,7 +171,7 @@ func (e *env) inbox(s sess) []any {
 	return r.body["messages"].([]any)
 }
 
-// mailTurn 은 클라이언트가 "메일 턴이 시작됐다"고 보고하는 heartbeat 다.
+// mailTurn 은 클라이언트가 "메시지 턴이 시작됐다"고 보고하는 heartbeat 다.
 func (e *env) mailTurn(s sess) {
 	e.t.Helper()
 	if r := e.do("POST", "/v1/sessions/heartbeat", s.tok, s.key, map[string]any{"mail_turn": true}); r.status != 200 {
@@ -399,7 +399,7 @@ func TestDLP(t *testing.T) {
 	}
 }
 
-// ping-pong 으로 wake 를 거쳐 메일 턴 상태를 만든 뒤 hop 경계를 확인한다.
+// ping-pong 으로 wake 를 거쳐 메시지 턴 상태를 만든 뒤 hop 경계를 확인한다.
 func TestHopCap(t *testing.T) {
 	e := newEnv(t, 3*time.Second, time.Millisecond)
 	jt, mt := e.person("frank"), e.person("grace")
@@ -485,22 +485,22 @@ func TestWait(t *testing.T) {
 			t.Fatalf("cursor = %v", r.body["cursor"])
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("wait 가 메일 도착에 반응하지 않음")
+		t.Fatal("wait 가 메시지 도착에 반응하지 않음")
 	}
 
-	// 합치기: 간격(여기선 400ms) 안에 온 새 메일은 간격이 지난 뒤에 wake 하고, 이미 통지한 첫 메일은 세지 않는다.
+	// 합치기: 간격(여기선 400ms) 안에 온 새 메시지는 간격이 지난 뒤에 wake 하고, 이미 통지한 첫 메시지는 세지 않는다.
 	t0 := time.Now()
 	e.send(a, map[string]any{"to": []string{b.name}})
 	r := e.wait(b)
 	if r.body["wake"] != true || r.body["count"].(float64) != 1 {
-		t.Fatalf("두 번째 메일 wake: %v", r.body)
+		t.Fatalf("두 번째 메시지 wake: %v", r.body)
 	}
 	if time.Since(t0) < 150*time.Millisecond {
 		t.Fatalf("합치기 간격을 무시함: %v", time.Since(t0))
 	}
-	// 더 새 메일이 없으면 읽지 않았어도 다시 깨우지 않는다.
+	// 더 새 메시지가 없으면 읽지 않았어도 다시 깨우지 않는다.
 	if r := e.wait(b); r.body["wake"] != false {
-		t.Fatalf("같은 메일로 두 번 wake: %v", r.body)
+		t.Fatalf("같은 메시지로 두 번 wake: %v", r.body)
 	}
 }
 
@@ -508,13 +508,13 @@ func TestWaitIgnoresSystemAndRevoked(t *testing.T) {
 	e := newEnv(t, 800*time.Millisecond, time.Millisecond)
 	jt := e.person("frank")
 	a := e.register(jt, "j1", "mbp", "api")
-	// 자기 앞 메일(self-send) 후 inbox 로 읽으면 wake 대상이 아니다.
+	// 자기 앞 메시지(self-send) 후 inbox 로 읽으면 wake 대상이 아니다.
 	e.send(a, map[string]any{"to": []string{a.name}})
 	if n := len(e.inbox(a)); n != 1 {
 		t.Fatalf("inbox %d", n)
 	}
 	if r := e.wait(a); r.body["wake"] != false {
-		t.Fatalf("읽은 메일로 wake: %v", r.body)
+		t.Fatalf("읽은 메시지로 wake: %v", r.body)
 	}
 	// 토큰 회수 → 대기 중 /wait 가 끊긴다(재검증 주기 5초 이내라 별도 짧은 경로: 시작 시점 확인).
 	if err := e.db.Update(func(tx *store.Tx) error { _, err := tx.RevokePrefix(jt[:16]); return err }); err != nil {
@@ -603,7 +603,7 @@ func TestAckThreadInbox(t *testing.T) {
 	}
 	e.inbox(b)
 	if len(e.inbox(b)) != 1 { // ack 전이라 계속 노출
-		t.Fatal("ack_required 메일은 ack 전까지 inbox 에 남아야 한다")
+		t.Fatal("ack_required 메시지는 ack 전까지 inbox 에 남아야 한다")
 	}
 	if r := e.do("POST", "/v1/messages/"+id+"/ack", b.tok, b.key, nil); r.status != 204 {
 		t.Fatalf("ack = %d", r.status)
@@ -657,13 +657,13 @@ func TestSweepTTLAndSessions(t *testing.T) {
 	a := e.register(jt, "j1", "mbp", "api")
 	b := e.register(mt, "m1", "ws01", "web")
 
-	e.send(a, map[string]any{"to": []string{b.name}, "ttl_seconds": 60, "subject": "만료될 메일"})
+	e.send(a, map[string]any{"to": []string{b.name}, "ttl_seconds": 60, "subject": "만료될 메시지"})
 	e.clock.Advance(2 * time.Minute)
 	if err := e.srv.Sweep(); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(e.inbox(b)); n != 0 {
-		t.Fatalf("만료 메일이 배달됨: %d", n)
+		t.Fatalf("만료 메시지가 배달됨: %d", n)
 	}
 	msgs := e.inbox(a)
 	if len(msgs) != 1 || msgs[0].(map[string]any)["kind"] != "system" ||
@@ -705,7 +705,7 @@ func TestHeartbeatUnreadAndEnd(t *testing.T) {
 	if r := e.do("POST", "/v1/sessions/heartbeat", mt, b.key, map[string]any{}); r.body["unread"].(float64) != 0 {
 		t.Fatalf("읽은 뒤 unread = %v", r.body)
 	}
-	// 종료된 이름 앞 메일은 큐에 쌓이고(queued), 그 이름의 새 보유자가 받는다.
+	// 종료된 이름 앞 메시지는 큐에 쌓이고(queued), 그 이름의 새 보유자가 받는다.
 	e.do("POST", "/v1/sessions/end", mt, b.key, nil)
 	r = e.send(a, map[string]any{"to": []string{b.name}})
 	if r.status != 201 || len(r.body["queued"].([]any)) != 1 {
@@ -922,7 +922,7 @@ func TestMailTurnCapCountsOnlyMailOrigin(t *testing.T) {
 	jt, mt := e.person("frank"), e.person("grace")
 	a := e.register(jt, "j1", "mbp", "api")
 	b := e.register(mt, "m1", "ws01", "web")
-	// 사람 턴(last_wake 없음)에서 보낸 10건은 메일 턴 상한에 세지 않는다.
+	// 사람 턴(last_wake 없음)에서 보낸 10건은 메시지 턴 상한에 세지 않는다.
 	for i := 0; i < 10; i++ {
 		if r := e.send(b, map[string]any{"to": []string{a.name}}); r.status != 201 {
 			t.Fatalf("human %d = %d", i, r.status)
@@ -1093,7 +1093,7 @@ func TestAngleBracketsReplacedInBodyAndSubject(t *testing.T) {
 	}
 }
 
-// 메일 턴은 서버의 wake 통지가 아니라 클라이언트의 mail_turn 보고로 정해진다.
+// 메시지 턴은 서버의 wake 통지가 아니라 클라이언트의 mail_turn 보고로 정해진다.
 func TestMailTurnFromClientReport(t *testing.T) {
 	e := newEnv(t, 2*time.Second, time.Millisecond)
 	jt, mt := e.person("frank"), e.person("grace")
@@ -1103,7 +1103,7 @@ func TestMailTurnFromClientReport(t *testing.T) {
 	if w := e.wait(b); w.body["wake"] != true {
 		t.Fatal("wake 안 됨")
 	}
-	// wake 통지만 있고 보고가 없으면(클라이언트가 보류 중) 사람이 보낸 메일은 human 이다.
+	// wake 통지만 있고 보고가 없으면(클라이언트가 보류 중) 사람이 보낸 메시지는 human 이다.
 	r := e.send(b, map[string]any{"to": []string{a.name}})
 	if r.status != 201 || r.body["ai_hop"].(float64) != 0 {
 		t.Fatalf("보류 중 발송: %d %v", r.status, r.body)
@@ -1510,7 +1510,7 @@ func TestReadTimeoutDoesNotCutLongPoll(t *testing.T) {
 	}
 }
 
-// ReadTimeout 보다 늦게 도착한 메일도 long-poll 이 끊기지 않고 wake 로 받는다.
+// ReadTimeout 보다 늦게 도착한 메시지도 long-poll 이 끊기지 않고 wake 로 받는다.
 func TestLongPollWakesAfterReadTimeout(t *testing.T) {
 	e := newEnvRT(t, 5*time.Second, time.Millisecond, 300*time.Millisecond)
 	a := e.register(e.person("frank"), "j1", "mbp", "api")

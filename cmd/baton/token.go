@@ -112,7 +112,7 @@ func tokenMain(args []string, d tokenDeps) int {
 		return rc
 	}
 	_ = client.SaveOwner(cfg.DataDir, client.OwnerOf(tok))
-	fmt.Fprintln(d.stdout, "토큰을 바꿨다. Claude Code 를 다시 시작하고(/restart, Windows 는 /exit 후 claude --continue) 메일 받을 세션에서 /baton:join 하라.")
+	fmt.Fprintln(d.stdout, "토큰을 바꿨다. Claude Code 를 다시 시작하고(/restart, Windows 는 /exit 후 claude --continue) 메시지 받을 세션에서 /baton:join 하라.")
 	return 0
 }
 

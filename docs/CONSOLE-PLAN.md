@@ -42,7 +42,7 @@ PLAN 5.13절 500줄의 "wake_cursor 전진"은 버그다. 그대로 구현하지
   - admin CLI는 다른 프로세스에서 DB를 직접 연다(`cmd/baton/admin.go:36`).
 - **수신자 해석**:
   - `nameRe`(`resolve.go:14`)는 `alice.console`을 받지 않는다.
-  - bridge `reply`는 원 메일의 `from.session`으로 보낸다(`internal/bridge/bridge.go:345`). 지금 그대로면 콘솔 답장에 세션이 답할 때 400이 난다.
+  - bridge `reply`는 원 메시지의 `from.session`으로 보낸다(`internal/bridge/bridge.go:345`). 지금 그대로면 콘솔 답장에 세션이 답할 때 400이 난다.
 - **무해화**: `neutralize`(`sanitize.go:76`)가 `<`를 `‹`로 바꾼다. 그래서 API로 보낸 `<script>`는 저장 단계에서 이미 바뀐다. XSS 시험은 store에 직접 넣은 값으로 해야 한다.
 - **응답 구조**: `msgJSON.Text`는 omitempty가 아니다(`handlers.go:682`). 팀 현황에 재사용하면 `text` 키가 생긴다.
 - **클라이언트 호환**: 클라이언트 응답 디코드는 비엄격(`internal/client/client.go:134`)이라 응답에 필드를 더해도 옛 bridge가 깨지지 않는다.
@@ -142,7 +142,7 @@ PLAN 5.13절 500줄의 "wake_cursor 전진"은 버그다. 그대로 구현하지
 - 당사자 = `from_person==me` 또는 내가 어느 `recipients.person`에 있음. 신규 `tx.PersonIsParty(id, person)`.
 
 **reply**:
-1. 부모 메일 P를 찾고, 사람 단위로 스레드 참여자인지 확인한다(신규 `tx.PersonParticipates(tid, person)`). 아니면 403이다.
+1. 부모 메시지 P를 찾고, 사람 단위로 스레드 참여자인지 확인한다(신규 `tx.PersonParticipates(tid, person)`). 아니면 403이다.
 2. P가 system(`FromSID==0`)이면 400 `cannot_reply_system`이다.
 3. 수신자: P의 발신자가 내가 아니면 `to=[P.FromSession]`. 내가 보낸 P라면 `P.To`에서 내 이름을 뺀다. 결과가 비면 400이다.
 4. 제목은 "Re: " + P 제목을 120자로 자른다(bridge와 같은 규칙).
@@ -168,8 +168,8 @@ PLAN 5.13절 500줄의 "wake_cursor 전진"은 버그다. 그대로 구현하지
 
 **수신자 해석**:
 - `resolve.go`에 `consoleRe=^([a-z][a-z0-9]{1,15})\.console$` 분기를 추가한다. 사람이 있는지만 확인하고 그 이름을 그대로 쓴다.
-- `x.console`로 보내는 메일은 `reply_to`가 있을 때만 허용한다. `doSend :441` 근처에서 `names`에 `.console`이 있는데 `threadID==""`이면 400이다. 콘솔이 새 스레드 수신함이 되지 않게 하려는 것이다.
-- `x.console` 앞으로 온 메일은 wake 대상이 아니다. 대기자가 없기 때문이다. 콘솔 "내 메일"에서 보이고, 열면 `delivered_at`과 `read_at`이 찍힌다. 열지 않으면 TTL 7일 뒤 기존 규칙대로 만료되고 발신자에게 반송 알림이 간다.
+- `x.console`로 보내는 메시지는 `reply_to`가 있을 때만 허용한다. `doSend :441` 근처에서 `names`에 `.console`이 있는데 `threadID==""`이면 400이다. 콘솔이 새 스레드 수신함이 되지 않게 하려는 것이다.
+- `x.console` 앞으로 온 메시지는 wake 대상이 아니다. 대기자가 없기 때문이다. 콘솔 "내 메시지"에서 보이고, 열면 `delivered_at`과 `read_at`이 찍힌다. 열지 않으면 TTL 7일 뒤 기존 규칙대로 만료되고 발신자에게 반송 알림이 간다.
 
 ### 2.5 상태 정의
 
@@ -189,15 +189,15 @@ PLAN 5.13절 500줄의 "wake_cursor 전진"은 버그다. 그대로 구현하지
 
 ### 2.6 읽음 기록과 wake: 정확한 변경점
 
-**PLAN 문구 "wake_cursor 전진"을 쓰지 않는 이유**: 커서는 최대 seq 표시다. 콘솔에서 읽은 메일의 seq S로 커서를 올리면 S보다 작은 seq의 다른 미통지 메일까지 wake가 사라진다. `delivered_at`을 찍는 방식도 탈락이다. 그러면 세션 inbox에서 빠져서 "inbox에 콘솔에서 읽음으로 남긴다"를 지킬 수 없다.
+**PLAN 문구 "wake_cursor 전진"을 쓰지 않는 이유**: 커서는 최대 seq 표시다. 콘솔에서 읽은 메시지의 seq S로 커서를 올리면 S보다 작은 seq의 다른 미통지 메시지까지 wake가 사라진다. `delivered_at`을 찍는 방식도 탈락이다. 그러면 세션 inbox에서 빠져서 "inbox에 콘솔에서 읽음으로 남긴다"를 지킬 수 없다.
 
 **권고**: `delivered_at=0`은 유지하고 수신자 행의 `read_at`으로 판정한다. `wake_cursor`와 `SetWake`는 바꾸지 않는다.
 
 | 위치 | 변경 |
 |---|---|
-| `store/messages.go:375-380` `PendingWake` | `AND r.read_at=0` 추가. 통지 전에 콘솔에서 읽은 메일로는 깨우지 않는다 |
+| `store/messages.go:375-380` `PendingWake` | `AND r.read_at=0` 추가. 통지 전에 콘솔에서 읽은 메시지로는 깨우지 않는다 |
 | `:276-282` `UnreadCount` | `AND r.read_at=0` 추가. 다이제스트는 사람이 아직 안 본 것만 센다 |
-| `:403-405`, `:437` `ExpireSweep` | SELECT와 UPDATE 모두에 `AND r.read_at=0` 추가. 사람이 읽은 메일이 "미배달 만료"로 반송되지 않게 한다 |
+| `:403-405`, `:437` `ExpireSweep` | SELECT와 UPDATE 모두에 `AND r.read_at=0` 추가. 사람이 읽은 메시지가 "미배달 만료"로 반송되지 않게 한다 |
 | `:494-503` `DeadLetterFor` | 문구 판정에서 `read_at≠0`도 delivered로 본다 |
 | `:296-327` `InboxSized` | 변경 없음. 계속 반환하고 `delivered_at`을 찍는다. 단 SELECT에 `r.read_via`를 더해 `Message.ReadVia`를 채운다 |
 | `:76-92` `InsertMessage` | recipients INSERT에 `person`(이름에서 첫 `.` 앞부분) 추가 |
@@ -428,3 +428,14 @@ E 갈래의 `go test ./...`로 검증한다.
 - 알려진 한계: 같은 IP(/64)에서 남의 id 로 10번 실패하면 그 IP 에서만 15분간 그 id 가 막힌다. 여러 IP 가 합쳐 100번 실패하면 모든 IP 에서 막힌다(무차별 대입 방어의 대가로 받아들인다). 관리자 id 는 관리 로그인 전용 카운터를 쓰고, 개인 로그인 계열의 관리자 id 시도는 세지 않는다.
 - **관리자 토큰 잔존 차단**: v6 마이그레이션이 관리자의 활성 토큰·대기 초대를 회수하고, `/v1` 인증은 관리자 토큰이면 401, CLI `token issue` 는 관리자를 거부한다.
 - **setup 직후 재발급 지연**: `persons.pw_set_via='setup'`(v6) 이고 `pw_set_at` 이 24시간 안이면 `token/reissue` 는 403 `reissue_cooldown`. 가입·재설정·CLI 경로는 표시를 지운다. 비밀번호 변경은 진행 중인 지연을 그대로 둔다.
+
+## 13. 화면 디자인: 계주 테마
+
+콘솔의 모양은 "계주(이어달리기)" 디자인 시스템을 따른다. 세션은 레인의 주자, 메시지는 바통, 전달·읽음·확인은 구간 기록, 확인 대기는 인계 구역이다.
+
+- **CSS 는 한 파일**(`app.css`): 내장 글꼴 → 토큰(`:root`) → 구성 요소(`bt-` 접두사) → 콘솔 전용 배치·보강 순서다. 범위 클래스 `bt` 는 `<body>` 에 있고 토스트·확인 대화상자도 body 에 붙는다. 이전의 검은 상단 바·전광판식 KPI·천공선 우편 티켓은 없다(상단 바는 흰 판 + 아래 트랙 띠).
+- **색 규칙**: 검정(`--ink`)은 글자와 아이콘 선에만 쓴다. 트랙색(`--route`)은 선택·주 버튼·진행선, 바통 노랑은 강조·대기·인계, 인필드 초록은 완료·확인, 진홍은 거부·삭제에만 쓴다. 점선은 쓰지 않는다(`assets_test.go` 가 막는다).
+- **말**: 계주 말은 로그인(출발선·출발), KPI(넘긴 바통·출발 대기·인계 대기·시간 초과·실격), 상태 배지·칩(대기→출발 대기, 만료→시간 초과, 거부→실격), 세션 상태(바통 대기·달리는 중), 내 메시지 전환(받은 바통·넘긴 바통), 타임라인(N구간)에만 쓴다. 원래 말은 `title`·설명 줄·`aria-label` 에 남긴다. 오류·확인·DM·설치 안내 문구는 바꾸지 않는다.
+- **확인 창**: 브라우저 기본 확인창 대신 `confirmDialog({title, body, ok, danger})`(`<dialog class="bt-dialog">` + `showModal()`)를 쓴다. 첫 포커스는 취소, Esc 는 취소이고, 화면 이동·`S.cleanup`·로그아웃·세션 만료(401)에서는 열린 창을 취소로 닫는다. 확정 뒤에는 대상 요소가 아직 화면에 있는지 다시 확인한 다음 동작한다.
+- **레인 위치**: 세션 레인의 주자 위치는 `pos-0`~`pos-10` 클래스와 CSS 변수 `--p` 로 정한다(인라인 스타일 없음).
+- **CSP 규칙은 그대로**: `innerHTML`·인라인 스타일·`style` 속성을 쓰지 않고, 모양은 클래스로만 바꾼다. 1100/860/560 px 중단점, 좁은 화면의 세션 표(`data-l`), 구조 안내 인쇄 규칙, `prefers-reduced-motion` 은 유지한다.

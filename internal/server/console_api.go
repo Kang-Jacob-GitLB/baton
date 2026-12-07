@@ -146,7 +146,7 @@ func (s *Server) handleConsoleTeam(w http.ResponseWriter, r *http.Request, c *re
 	writeJSON(w, http.StatusOK, page)
 }
 
-// handleConsoleChanges 는 GET /console/api/changes 다. 이 사람에게 보이는 최근 메일·수신 상태·세션 수를 요약한 cursor 한 값만 준다.
+// handleConsoleChanges 는 GET /console/api/changes 다. 이 사람에게 보이는 최근 메시지·수신 상태·세션 수를 요약한 cursor 한 값만 준다.
 // 콘솔이 값이 바뀔 때만 실제 데이터를 다시 받게 하는 폴링용이다. 읽기 전용이라 읽음 표시도 감사도 남기지 않는다.
 func (s *Server) handleConsoleChanges(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	var cur string
@@ -177,7 +177,7 @@ func (s *Server) handleConsoleChanges(w http.ResponseWriter, r *http.Request, c 
 }
 
 // sessionStatus 는 서버가 아는 값만으로 세션 상태를 정한다.
-// waiting=/wait 로 메일을 기다리는 중, working=최근(onlineWindow) 신호가 있는데 대기 중이 아님(작업 중), quiet=최근 신호 없음.
+// waiting=/wait 로 메시지를 기다리는 중, working=최근(onlineWindow) 신호가 있는데 대기 중이 아님(작업 중), quiet=최근 신호 없음.
 func (s *Server) sessionStatus(l store.Session, now time.Time) string {
 	s.mu.Lock()
 	_, waiting := s.waiters[l.ID]
@@ -381,7 +381,7 @@ func (s *Server) handleConsoleMessage(w http.ResponseWriter, r *http.Request, c 
 			aerr = errf(http.StatusForbidden, "not_party", "발신자나 수신자만 볼 수 있다")
 			return nil
 		}
-		n := 0 // 내가 보낸 메일은 수신자이기도 해도 읽음으로 표시하지 않는다(보낸 사람 본인의 열람은 수신 확인이 아니다)
+		n := 0 // 내가 보낸 메시지는 수신자이기도 해도 읽음으로 표시하지 않는다(보낸 사람 본인의 열람은 수신 확인이 아니다)
 		if e.FromPerson != c.person {
 			if n, err = tx.MarkReadByPerson(id, c.person, "console"); err != nil {
 				return err
@@ -479,7 +479,7 @@ func (s *Server) handleConsoleReply(w http.ResponseWriter, r *http.Request, c *r
 			return nil
 		}
 		if parent.FromSID == 0 {
-			aerr = errf(http.StatusBadRequest, "cannot_reply_system", "시스템 메일에는 답장할 수 없다")
+			aerr = errf(http.StatusBadRequest, "cannot_reply_system", "시스템 메시지에는 답장할 수 없다")
 			return nil
 		}
 		var to []string
@@ -535,7 +535,7 @@ func (s *Server) handleConsoleReply(w http.ResponseWriter, r *http.Request, c *r
 	s.runSend(w, sc, req)
 }
 
-// adminNoMail 은 관리자 계정의 콘솔 메일 답장·ack 를 막는다(관리자는 운영 전용이다). 관리자가 아니면 nil 이다.
+// adminNoMail 은 관리자 계정의 콘솔 메시지 답장·ack 를 막는다(관리자는 운영 전용이다). 관리자가 아니면 nil 이다.
 // 조회 오류는 error 로 올리지 못하므로 안전 쪽(거부)으로 500 을 돌려준다.
 func adminNoMail(tx *store.Tx, person string) *apiError {
 	admin, err := tx.PersonAdmin(person)
@@ -543,7 +543,7 @@ func adminNoMail(tx *store.Tx, person string) *apiError {
 	case err != nil:
 		return errf(http.StatusInternalServerError, "internal", "관리자 확인 실패")
 	case admin:
-		return errf(http.StatusForbidden, "admin_no_mail", "관리자 계정은 콘솔에서 메일에 답장·ack 할 수 없다")
+		return errf(http.StatusForbidden, "admin_no_mail", "관리자 계정은 콘솔에서 메시지에 답장·ack 할 수 없다")
 	}
 	return nil
 }

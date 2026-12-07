@@ -29,10 +29,10 @@ func TestConsoleStateTable(t *testing.T) {
 		{"만료 보정", z, z, z, "", past, stExpired, true},
 		{"읽었으면 만료 아님", z, ts(10), z, "", past, stRead, true},
 		{"전달됐으면 만료 아님", ts(10), z, z, "", past, stDelivered, true},
-		{"읽은 ack 불요 메일은 DLQ 여도 읽음", z, ts(10), z, "evicted", future, stRead, false},
-		{"읽은 ack 불요 메일은 만료 DLQ 여도 읽음", z, ts(10), z, "expired", future, stRead, false},
-		{"읽은 ack 필요 메일은 DLQ 면 거부", ts(9), ts(10), z, "evicted", future, stRejected, true},
-		{"안 읽은 ack 불요 메일은 DLQ 면 거부", z, z, z, "evicted", future, stRejected, false},
+		{"읽은 ack 불요 메시지는 DLQ 여도 읽음", z, ts(10), z, "evicted", future, stRead, false},
+		{"읽은 ack 불요 메시지는 만료 DLQ 여도 읽음", z, ts(10), z, "expired", future, stRead, false},
+		{"읽은 ack 필요 메시지는 DLQ 면 거부", ts(9), ts(10), z, "evicted", future, stRejected, true},
+		{"안 읽은 ack 불요 메시지는 DLQ 면 거부", z, z, z, "evicted", future, stRejected, false},
 	}
 	for _, c := range cases {
 		if got := consoleState(c.delivered, c.read, c.acked, c.dlq, c.exp, now, c.ackReq); got != c.want {

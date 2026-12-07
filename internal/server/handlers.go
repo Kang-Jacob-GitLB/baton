@@ -45,7 +45,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request, c *reqCt
 	var key string
 	var aerr *apiError
 	err := s.db.Update(func(tx *store.Tx) error {
-		// 관리자 id 는 Claude 플러그인으로 쓰지 않는다(관리 권한 계정에 세션·메일을 붙이지 않는다).
+		// 관리자 id 는 Claude 플러그인으로 쓰지 않는다(관리 권한 계정에 세션·메시지를 붙이지 않는다).
 		if adm, err := tx.PersonAdmin(c.person); err != nil {
 			return err
 		} else if adm {
@@ -87,7 +87,7 @@ func clip(s string, n int) string {
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	var req struct {
 		Human    bool `json:"human"`
-		MailTurn bool `json:"mail_turn"` // 메일로 깨어난 턴이 시작됐다(클라이언트 보고)
+		MailTurn bool `json:"mail_turn"` // 메시지로 깨어난 턴이 시작됐다(클라이언트 보고)
 	}
 	if !decode(w, r, &req) {
 		return
@@ -158,7 +158,7 @@ type sendReq struct {
 	AckRequired bool     `json:"ack_required"`
 	TTLSeconds  *int     `json:"ttl_seconds"`
 	DedupKey    string   `json:"dedup_key"`
-	MailTurn    bool     `json:"mail_turn"` // 메일 턴 발송이라고 클라이언트가 보고(서버 판정과 OR)
+	MailTurn    bool     `json:"mail_turn"` // 메시지 턴 발송이라고 클라이언트가 보고(서버 판정과 OR)
 
 	skipped []string // 콘솔 답장이 비활성 수신자를 뺀 이름들(응답 skipped 로 나간다). JSON 으로는 받지 않는다
 }
@@ -574,7 +574,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 			}
 			for _, l := range live {
 				if _, err := tx.InsertSystem(store.NewULID(now), l.Name, "토큰 회수",
-					fmt.Sprintf("토큰 %s… 이 메일 본문에서 발견돼 회수됐다. 새 토큰을 발급받아라.", rv.Prefix), 0); err != nil {
+					fmt.Sprintf("토큰 %s… 이 메시지 본문에서 발견돼 회수됐다. 새 토큰을 발급받아라.", rv.Prefix), 0); err != nil {
 					return dberr(err)
 				}
 			}
@@ -636,7 +636,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 		}
 		return sendResp{}, 0, sysInserted, errf(http.StatusConflict, "hop_cap", "스레드 자동 왕복 상한(4건)에 도달했다. 사람이 확인한 뒤 다음 입력 후 재발송하면 리셋된다")
 	}
-	// 메일 턴 세션 상한: 새 스레드(reply_to 없음)로 스레드 hop 상한을 피하는 경로를 막는다.
+	// 메시지 턴 세션 상한: 새 스레드(reply_to 없음)로 스레드 hop 상한을 피하는 경로를 막는다.
 	if mail {
 		since := sess.LastHumanAt
 		if since.IsZero() {
@@ -650,7 +650,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 			if err := s.auditReject(tx, c.person, "send.hop_cap", sess.Name, c.ip, map[string]any{"scope": "session", "sent_since_human": sent}); err != nil {
 				return dberr(err)
 			}
-			return fail(errf(http.StatusConflict, "hop_cap", "메일로 깨어난 뒤 사람 입력 없이 보낼 수 있는 메일(4건)을 넘었다. 사람이 확인한 뒤 다음 입력 후 재발송하면 리셋된다"))
+			return fail(errf(http.StatusConflict, "hop_cap", "메시지로 깨어난 뒤 사람 입력 없이 보낼 수 있는 메시지(4건)를 넘었다. 사람이 확인한 뒤 다음 입력 후 재발송하면 리셋된다"))
 		}
 	}
 
@@ -924,8 +924,8 @@ type waitState struct {
 	gone    bool
 }
 
-// handleWait 는 최대 WaitMax 동안 새 메일을 기다린다. 세션당 wake 는 WakeMerge 에 한 번으로 합치고,
-// 서버가 가진 wake_cursor 보다 새 미통지 메일만 깨운다(같은 메일로 두 번 깨우지 않는다).
+// handleWait 는 최대 WaitMax 동안 새 메시지를 기다린다. 세션당 wake 는 WakeMerge 에 한 번으로 합치고,
+// 서버가 가진 wake_cursor 보다 새 미통지 메시지만 깨운다(같은 메시지로 두 번 깨우지 않는다).
 // 쿼리의 cursor 는 서버 값이 정본이라 참고하지 않는다.
 func (s *Server) handleWait(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	sid := c.sess.ID

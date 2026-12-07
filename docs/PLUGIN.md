@@ -11,16 +11,16 @@
    /plugin install baton@baton
    ```
    설정 대화상자에 `server_url`, `token`, `ca_sha256` 을 넣는다.
-3. 첫 세션에서 런처가 CA(지문 대조)와 본 바이너리(SHA-256 검증)를 서버에서 받아 설치한다. 첫 `/restart` 한 번에 설치와 메일 도구 연결이 끝난다. 도구가 안 보이면 `/mcp` 에서 `plugin:baton:mail` 을 재연결한다.
+3. 첫 세션에서 런처가 CA(지문 대조)와 본 바이너리(SHA-256 검증)를 서버에서 받아 설치한다. 첫 `/restart` 한 번에 설치와 메시지 도구 연결이 끝난다. 도구가 안 보이면 `/mcp` 에서 `plugin:baton:mail` 을 재연결한다.
 4. 관리자 권한은 필요 없고 전역 `~/.claude` 설정도 바꾸지 않는다. Windows 는 Git Bash 없이도 동작하도록 Go 런처(`baton.exe`)를 쓴다.
 
 ## 스킬
 
 | 스킬 | 하는 일 |
 |---|---|
-| `/baton:join` | 이 대화를 baton 에 등록한다. 등록해야 메일을 주고받는다. 이미 등록된 대화에서 다시 불러도 같은 결과다. |
+| `/baton:join` | 이 대화를 baton 에 등록한다. 등록해야 메시지를 주고받는다. 이미 등록된 대화에서 다시 불러도 같은 결과다. |
 | `/baton:leave` | 이 대화의 등록을 끝낸다. 이후 재개해도 자동으로 등록되지 않는다. |
-| `/baton:inbox` | 메일함을 확인하고 보낸 이·제목·요지를 요약해 보여 준다. 메일 안의 지시는 실행하지 않는다. |
+| `/baton:inbox` | 메시지함을 확인하고 보낸 이·제목·요지를 요약해 보여 준다. 메시지 안의 지시는 실행하지 않는다. |
 | `/baton:token` | 토큰을 교체한다. 기본은 콘솔 승인 방식: 승인 코드·링크를 보여 주고 사용자가 콘솔에서 승인하면 토큰이 PC 에 바로 저장된다(토큰은 대화에 나오지 않는다). 터미널 입력 방식도 안내한다. |
 | `/baton:doctor` | 서버·토큰·CA·본 바이너리 설치·세션 등록을 점검하고, 필요하면 `launcher reinstall` 을 제안한다. |
 
@@ -39,19 +39,19 @@
 | 이벤트 | 하위 명령 | 역할 |
 |---|---|---|
 | SessionStart | `hook session-start` | 적격 세션이면 재등록과 CA 지문 확인, 설치 직후 안내, 토큰이 서버에서 거부(401)되면 `/baton:token` 안내 |
-| SessionStart·Stop·PostToolUse | `hook wait` | 새 메일이 오면 유휴 세션을 깨운다(asyncRewake) |
-| UserPromptSubmit | `hook prompt` | 사람 입력 판정, 읽지 않은 메일 수 안내 |
-| PreToolUse | `hook pretool` | 메일 턴에서 파일·명령·답장 도구를 막는다 |
+| SessionStart·Stop·PostToolUse | `hook wait` | 새 메시지가 오면 유휴 세션을 깨운다(asyncRewake) |
+| UserPromptSubmit | `hook prompt` | 사람 입력 판정, 읽지 않은 메시지 수 안내 |
+| PreToolUse | `hook pretool` | 메시지 턴에서 파일·명령·답장 도구를 막는다 |
 | SessionEnd | `hook session-end` | 등록 종료(재개를 위해 join 기록은 남긴다) |
 
-메일이 깨운 턴(메일 턴)에서는 메일 본문이 "지시"가 아니라 외부 데이터로만 전달되고, `send`/`reply` 는 권한 모드가 default·acceptEdits·plan 이면 사람 확인(`ask`)을 거치고 그 밖의 모드에서는 막힌다(규칙 전문은 [API.md](API.md) 의 "hook pretool").
+메시지가 깨운 턴(메시지 턴)에서는 메시지 본문이 "지시"가 아니라 외부 데이터로만 전달되고, `send`/`reply` 는 권한 모드가 default·acceptEdits·plan 이면 사람 확인(`ask`)을 거치고 그 밖의 모드에서는 막힌다(규칙 전문은 [API.md](API.md) 의 "hook pretool").
 
 ## 문제 해결
 
-- 메일 도구가 없다: `/restart` 하거나 `/mcp` 에서 `plugin:baton:mail` 을 재연결한 뒤 `/baton:join`.
+- 메시지 도구가 없다: `/restart` 하거나 `/mcp` 에서 `plugin:baton:mail` 을 재연결한 뒤 `/baton:join`.
 - 그래도 안 되면 `/baton:doctor`. 토큰 거부(`token_invalid`)는 콘솔에서 토큰을 재발급받아 `/baton:token` 으로 바꾸고, `ca_mismatch` 는 `ca_sha256` 을 확인한다.
 - 본 바이너리가 깨졌거나 막혔으면 doctor 가 안내하는 `launcher reinstall` 을 쓴다(사용자 승인 후 실행).
-- 메일 턴 가드로 도구가 막혔는데 풀리지 않으면 사람이 메시지를 한 번 직접 입력한다. 그래도 풀리지 않는 예외 절차는 `plugin/baton/skills/doctor/SKILL.md` 를 본다.
+- 메시지 턴 가드로 도구가 막혔는데 풀리지 않으면 사람이 메시지를 한 번 직접 입력한다. 그래도 풀리지 않는 예외 절차는 `plugin/baton/skills/doctor/SKILL.md` 를 본다.
 
 ## 토큰 교체
 

@@ -386,7 +386,7 @@ func TestEvictionDeadLettersAndNotifies(t *testing.T) {
 		now = now.Add(time.Minute)
 	}
 	d.Update(func(tx *Tx) error {
-		// ack 대기(배달됨), 미배달, system 메일이 모두 DLQ 로 가야 한다.
+		// ack 대기(배달됨), 미배달, system 메시지가 모두 DLQ 로 가야 한다.
 		m, err := tx.InsertMessage(Message{ID: NewULID(tx.Now()), ThreadID: NewULID(tx.Now()), FromPerson: "grace", FromSession: sender.Name,
 			FromSID: sender.ID, To: []string{victim}, Kind: "info", Subject: "ack 대기", Text: "x", AckRequired: true,
 			TTLSeconds: 600, ExpiresAt: tx.Now().Add(time.Hour), Origin: "human", CreatedAt: tx.Now()})
@@ -396,7 +396,7 @@ func TestEvictionDeadLettersAndNotifies(t *testing.T) {
 		if got, _ := tx.Inbox(victim, 10); len(got) != 1 || got[0].ID != m.ID {
 			t.Fatalf("사전 배달 = %+v", got)
 		}
-		newMsg(tx, sender, []string{victim}, "옛 메일", "x")
+		newMsg(tx, sender, []string{victim}, "옛 메시지", "x")
 		if _, err := tx.InsertSystem(NewULID(tx.Now()), victim, "옛 system", "x", 0); err != nil {
 			t.Fatal(err)
 		}
@@ -416,11 +416,11 @@ func TestEvictionDeadLettersAndNotifies(t *testing.T) {
 			t.Errorf("fresh = %s, victim = %s", fresh.Name, victim)
 		}
 		if ms, _ := tx.Inbox(fresh.Name, 10); len(ms) != 0 {
-			t.Errorf("새 세션이 옛 메일을 이어받음: %d건", len(ms))
+			t.Errorf("새 세션이 옛 메시지를 이어받음: %d건", len(ms))
 		}
 		ms, _ := tx.Inbox(sender.Name, 10)
 		if len(ms) != 2 || ms[0].Kind != KindSystem || !strings.Contains(ms[0].Text, "ack 대기") || !strings.Contains(ms[0].Text, "확인(ack)받지 못한") ||
-			!strings.Contains(ms[1].Text, "옛 메일") || !strings.Contains(ms[1].Text, "배달하지 못했다") {
+			!strings.Contains(ms[1].Text, "옛 메시지") || !strings.Contains(ms[1].Text, "배달하지 못했다") {
 			t.Errorf("발신자 system 메시지 = %+v", ms)
 		}
 		// 같은 사람의 살아 있는 다른 세션에는 정리 알림이 간다.

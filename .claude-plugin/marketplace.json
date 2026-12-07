@@ -1,12 +1,12 @@
 {
   "name": "baton",
   "owner": { "name": "Kang-Jacob-GitLB" },
-  "metadata": { "description": "baton: 사내 LAN 전용 Claude Code 세션 간 메일 플러그인 마켓플레이스" },
+  "metadata": { "description": "baton: 사내 LAN 전용 Claude Code 세션 간 메시지 플러그인 마켓플레이스" },
   "plugins": [
     {
       "name": "baton",
       "source": "./plugin/baton",
-      "description": "팀원 간 Claude Code 세션 메일함 (baton)"
+      "description": "팀원 간 Claude Code 세션 메시지함 (baton)"
     }
   ]
 }
