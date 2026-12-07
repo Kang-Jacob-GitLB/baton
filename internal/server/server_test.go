@@ -49,6 +49,19 @@ type env struct {
 	path  string // DB 파일 경로
 }
 
+// envFilesRetention 은 첨부 보존 기간 시험이 임시로 바꾸는 값이다(0 이면 서버 기본 30일).
+var envFilesRetention time.Duration
+
+// envFilesOff 가 true 이면 시험 서버는 파일 전송을 끈 채(FilesDir 없음) 뜬다.
+var envFilesOff bool
+
+func filesDirOf(dir string) string {
+	if envFilesOff {
+		return ""
+	}
+	return filepath.Join(dir, "files")
+}
+
 func newEnv(t *testing.T, waitMax, wakeMerge time.Duration) *env {
 	return newEnvRT(t, waitMax, wakeMerge, 0)
 }
@@ -77,7 +90,7 @@ func newEnvRT(t *testing.T, waitMax, wakeMerge, readTimeout time.Duration) *env 
 	}
 	clock := &skewClock{}
 	db.Clock = clock.Now
-	srv := server.New(server.Config{DB: db, WaitMax: waitMax, WakeMerge: wakeMerge, ReadTimeout: readTimeout, HashConcurrency: 16})
+	srv := server.New(server.Config{DB: db, WaitMax: waitMax, WakeMerge: wakeMerge, ReadTimeout: readTimeout, HashConcurrency: 16, FilesDir: filesDirOf(dir), FilesRetention: envFilesRetention})
 	ts := httptest.NewUnstartedServer(srv.Handler())
 	ts.Config.ReadTimeout = srv.HTTPServer("").ReadTimeout
 	ts.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}

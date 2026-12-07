@@ -28,7 +28,7 @@ import (
 // Main 은 `baton bridge` 진입점이다.
 func Main(args []string) int {
 	cfg := client.LoadConfig()
-	s := &Server{cfg: cfg, cache: map[string]Message{}}
+	s := &Server{cfg: cfg, cache: map[string]Message{}, attach: map[string]Attachment{}}
 	if err := s.Serve(os.Stdin, os.Stdout); err != nil && !errors.Is(err, io.EOF) {
 		fmt.Fprintln(os.Stderr, "baton bridge:", err)
 		return 1
@@ -43,15 +43,18 @@ type Server struct {
 	cl *client.Client
 
 	mu      sync.Mutex
-	caTried bool               // CA 재수령을 이미 시도했다(프로세스당 1회)
-	cache   map[string]Message // 이 프로세스에서 본 메시지(reply 대상 조회용)
+	caTried bool                  // CA 재수령을 이미 시도했다(프로세스당 1회)
+	cache   map[string]Message    // 이 프로세스에서 본 메시지(reply 대상 조회용)
+	attach  map[string]Attachment // 이 프로세스에서 본 첨부 메타(attachment_save 가 서버가 준 이름·크기·sha256 으로 검증한다)
 }
 
 // Config 는 client.Config 의 별칭이다.
 type Config = client.Config
 
 // NewServer 는 주어진 설정으로 브리지를 만든다(테스트용).
-func NewServer(cfg Config) *Server { return &Server{cfg: cfg, cache: map[string]Message{}} }
+func NewServer(cfg Config) *Server {
+	return &Server{cfg: cfg, cache: map[string]Message{}, attach: map[string]Attachment{}}
+}
 
 type rpcReq struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -181,6 +184,12 @@ func errText(err error) string {
 			out += "\n상대가 세션에서 /baton:join 해야 받을 수 있다."
 		}
 		switch ae.Code {
+		case "mail_turn_attach":
+			out += "\n메시지로 깨어난 턴에서는 첨부를 보낼 수 없다. 사람이 직접 지시하라."
+		case "upload_too_slow":
+			out += "\n업로드가 너무 느려 서버가 끊었다(초당 64KiB 미만). 네트워크를 확인하고 다시 시도하라."
+		case "attachment_expired":
+			out += "\n보존 기간이 지나 첨부 내용이 지워졌다. 보낸 쪽에 다시 보내 달라고 하라."
 		case "cannot_reply_system":
 			out += "\n시스템 알림에는 답장할 수 없다. 필요하면 새 메시지로 보내라."
 		}
@@ -289,7 +298,7 @@ func (s *Server) callTool(name string, raw json.RawMessage) map[string]any {
 	if err != nil {
 		return textResult(err.Error(), true)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), s.callTimeout(name, c))
 	defer cancel()
 	out, err := s.dispatch(ctx, cl, name, c)
 	if err != nil {
@@ -335,7 +344,17 @@ func (s *Server) remember(msgs []Message) {
 	defer s.mu.Unlock()
 	for _, m := range msgs {
 		s.cache[m.ID] = m
+		for _, a := range m.Attachments {
+			s.attach[a.ID] = a
+		}
 	}
+}
+
+func (s *Server) lookupAttachment(id string) (Attachment, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.attach[id]
+	return a, ok
 }
 
 func (s *Server) lookup(ctx context.Context, cl *client.Client, c callCtx, id string) (Message, error) {
@@ -411,6 +430,17 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 		if len(mention) > 0 {
 			body["mention"] = mention
 		}
+		// 본문 검사(32KiB·DLP)를 업로드보다 앞에 둔다. 본문이 거절돼도 이미 올린 파일이 용량을 차지하지 않게 한다.
+		if err := checkPostBody(body); err != nil {
+			return "", err
+		}
+		attIDs, err := s.attachFrom(ctx, cl, c)
+		if err != nil {
+			return "", err
+		}
+		if len(attIDs) > 0 {
+			body["attachments"] = attIDs
+		}
 		out, err := s.post(ctx, cl, key, s.withMailTurn(c.sid, body))
 		if err != nil && toRoom {
 			err = s.oldServerCheck(ctx, cl, key, err)
@@ -442,10 +472,21 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 				subject = string(r[:120])
 			}
 		}
-		out, err := s.post(ctx, cl, key, s.withMailTurn(c.sid, map[string]any{
+		rbody := map[string]any{
 			"to": []string{to}, "kind": "reply", "subject": subject, "text": text,
 			"reply_to": id, "ack_required": c.boolean("ack_required"),
-		}))
+		}
+		if err := checkPostBody(rbody); err != nil {
+			return "", err
+		}
+		attIDs, aerr := s.attachFrom(ctx, cl, c)
+		if aerr != nil {
+			return "", aerr
+		}
+		if len(attIDs) > 0 {
+			rbody["attachments"] = attIDs
+		}
+		out, err := s.post(ctx, cl, key, s.withMailTurn(c.sid, rbody))
 		if err != nil && room != "" {
 			err = s.oldServerCheck(ctx, cl, key, err)
 			var ae *client.APIError
@@ -454,6 +495,10 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 			}
 		}
 		return out, err
+	case "attachment_save":
+		return s.attachmentSave(ctx, cl, c)
+	case "attachment_view":
+		return s.attachmentView(ctx, cl, c)
 	case "rooms":
 		return s.rooms(ctx, cl, c)
 	case "room_history":
@@ -533,13 +578,21 @@ func dlpNormalize(s string) string {
 	}, s)
 }
 
-func (s *Server) post(ctx context.Context, cl *client.Client, key string, body map[string]any) (string, error) {
+// checkPostBody 는 보내기 전에 클라이언트에서 하는 본문 검사다(길이 상한, 토큰 DLP).
+func checkPostBody(body map[string]any) error {
 	if t, ok := body["text"].(string); ok && len(t) > maxTextBytes {
-		return "", fmt.Errorf("본문이 %d바이트로 상한(32KiB=%d바이트)을 넘는다. 줄여서 다시 보내라", len(t), maxTextBytes)
+		return fmt.Errorf("본문이 %d바이트로 상한(32KiB=%d바이트)을 넘는다. 줄여서 다시 보내라", len(t), maxTextBytes)
 	}
 	// DLP: 토큰 패턴이 본문에 있으면 보내지 않는다(PLAN 6.3). 서버 저장 형태와 같은 정규화 뒤에 검사한다.
 	if tokenRe.MatchString(dlpNormalize(fmt.Sprint(body["subject"]))) || tokenRe.MatchString(dlpNormalize(fmt.Sprint(body["text"]))) {
-		return "", errors.New("본문에 baton 토큰 패턴이 있어 보내지 않았다. 비밀값을 제거하라")
+		return errors.New("본문에 baton 토큰 패턴이 있어 보내지 않았다. 비밀값을 제거하라")
+	}
+	return nil
+}
+
+func (s *Server) post(ctx context.Context, cl *client.Client, key string, body map[string]any) (string, error) {
+	if err := checkPostBody(body); err != nil {
+		return "", err
 	}
 	for k, v := range body {
 		if v == "" || v == nil {
@@ -553,7 +606,11 @@ func (s *Server) post(ctx context.Context, cl *client.Client, key string, body m
 		Queued   []string `json:"queued"`
 		Ended    []string `json:"ended"`
 		Fallback []string `json:"console_fallback"`
-		AIHop    int      `json:"ai_hop"`
+		// 서버가 메시지에 실제로 연결한 첨부(보낸 개수와 같을 때만 "첨부 N개"라고 알린다).
+		Attachments []Attachment `json:"attachments"`
+		// 서버가 dedup_key 일치로 새로 보내지 않고 기존 메시지를 돌려준 경우(응답 모양은 서버 확정 전 가정: deduped:true).
+		Deduped bool `json:"deduped"`
+		AIHop   int  `json:"ai_hop"`
 		// 방 글 응답(생략 가능). 서버가 이름 목록 또는 개수로 줄 수 있어 느슨하게 읽는다.
 		Room           string          `json:"room"`
 		Mentioned      json.RawMessage `json:"mentioned"`
@@ -565,6 +622,30 @@ func (s *Server) post(ctx context.Context, cl *client.Client, key string, body m
 		return "", err
 	}
 	legacy, _ := flexList(resp.Legacy)
+	attached := ""
+	if resp.Deduped {
+		attached = "\n이미 보낸 메시지다(dedup_key 일치): 새로 보내지 않았다."
+		if len(resp.Attachments) > 0 {
+			var names []string
+			for _, a := range resp.Attachments {
+				names = append(names, field(a.Name))
+			}
+			attached += fmt.Sprintf(" 원래 연결된 첨부 %d개: %s", len(resp.Attachments), strings.Join(names, ", "))
+		}
+		if want, _ := body["attachments"].([]string); len(want) > 0 {
+			attached += "\n이번에 새로 올린 첨부는 연결되지 않고 서버가 지웠다."
+		}
+	} else if want, _ := body["attachments"].([]string); len(want) > 0 {
+		if len(resp.Attachments) == len(want) {
+			var names []string
+			for _, a := range resp.Attachments {
+				names = append(names, field(a.Name))
+			}
+			attached = fmt.Sprintf("\n첨부 %d개: %s", len(want), strings.Join(names, ", "))
+		} else {
+			attached = fmt.Sprintf("\n주의: 첨부 %d개를 올렸지만 메시지에 연결되지 않았다(서버 응답의 첨부 %d개). 같은 메시지로 처리돼 첨부가 빠졌을 수 있다. 첨부가 필요하면 다시 보내라.", len(want), len(resp.Attachments))
+		}
+	}
 	// 서버는 legacy 에 원래 세션 이름을 주고 queued·console_fallback 에는 바뀐 `<사람>.console` 을 준다. 둘을 같은 대상으로 본다.
 	legacyAll := slices.Clone(legacy)
 	for _, n := range legacy {
@@ -572,7 +653,7 @@ func (s *Server) post(ctx context.Context, cl *client.Client, key string, body m
 			legacyAll = append(legacyAll, p+".console")
 		}
 	}
-	out := fmt.Sprintf("전송 완료 id=%s thread=%s to=%s", resp.ID, resp.ThreadID, strings.Join(resp.To, ","))
+	out := fmt.Sprintf("전송 완료 id=%s thread=%s to=%s", resp.ID, resp.ThreadID, strings.Join(resp.To, ",")) + attached
 	if resp.Room != "" {
 		out += "\n#" + field(strings.TrimPrefix(resp.Room, "#")) + " 에 올렸다."
 		names, n := flexList(resp.Mentioned)
@@ -742,4 +823,21 @@ func (s *Server) leave(c callCtx) map[string]any {
 		return textResult("이 세션은 baton에 등록돼 있지 않았다.", false)
 	}
 	return textResult("baton 등록을 끝냈다. 이 세션은 더 이상 메시지를 받지 않는다.", false)
+}
+
+// attachFrom 은 send·reply 의 attach 경로를 올리고 첨부 id 를 돌려준다. attach 가 없으면 아무것도 하지 않는다.
+func (s *Server) attachFrom(ctx context.Context, cl *client.Client, c callCtx) ([]string, error) {
+	var paths []string
+	if raw, ok := c.args["attach"]; ok {
+		if err := json.Unmarshal(raw, &paths); err != nil {
+			return nil, errors.New("attach 는 경로 문자열 배열이어야 한다")
+		}
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	if s.inMailTurn(c.sid) { // 훅(fail-open)에만 기대지 않고 브리지에서도 막는다
+		return nil, errNoAttachInMailTurn
+	}
+	return s.uploadAttachments(ctx, cl, c, paths)
 }

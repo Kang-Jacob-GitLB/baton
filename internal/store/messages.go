@@ -42,6 +42,7 @@ type Message struct {
 	RoomID      int64           // 0 이 아니면 방 글이다(수신 행은 언급·답장 대상에만 있다)
 	RoomSlug    string          // 방 글이면 슬러그(조회가 채운다)
 	WakeOff     map[string]bool // InsertMessage 입력 전용: 이 수신자 행은 wake=0 으로 저장한다(깨우기 예산 초과 등)
+	Attachments []Attachment    // 첨부 메타(읽을 수 있는 경로에서만 채운다. FillAttachments)
 	ReadVia     string          // 수신 세션 기준 읽음 경로(Inbox 가 채운다). 빈 값이면 읽힌 적 없음
 }
 

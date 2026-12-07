@@ -45,7 +45,7 @@ func TestMigrateV7ToV8Rooms(t *testing.T) {
 	defer d.Close()
 	var v int
 	d.sql.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v)
-	if v != 8 || SchemaVersion() != 8 {
+	if v != 9 || SchemaVersion() != 9 {
 		t.Fatalf("버전 = %d / %d", v, SchemaVersion())
 	}
 	var room, wake int
@@ -101,7 +101,7 @@ func TestMigrateV7ToV8Rooms(t *testing.T) {
 	if leaked != 0 {
 		t.Fatalf("본문이 남았다: %d", leaked)
 	}
-	if _, err := d.sql.Exec(`DELETE FROM schema_version WHERE version=8`); err != nil {
+	if _, err := d.sql.Exec(`DELETE FROM schema_version WHERE version IN (8,9)`); err != nil {
 		t.Fatal(err)
 	}
 	d.sql.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v)

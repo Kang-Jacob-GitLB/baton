@@ -139,13 +139,13 @@ func TestAutoRefreshPolling(t *testing.T) {
 func TestAutoRefreshRobustness(t *testing.T) {
 	js := readAsset(t, "app.js")
 	for _, want := range []string{
-		"if (rows[m.id]) return;",          // load: 중복은 행 기준
-		"if (!rows[m.id]) added.push",      // mergeFresh: 새 행 기준
-		"if (id !== sel) delete items[id]", // 선택한 메시지의 items 는 지우지 않는다
-		"loadKpi(true)",                    // 폴링 촉발 KPI 는 제한된다
-		"30000 - (Date.now() - kpiAt)",     // 30초에 한 번
-		"ok !== false",                     // 성공일 때만 커서 확정
-		"S.lgen",                           // 로그아웃 세대
+		"if (!tid || rows[tid] || !matchThread(t)) return;", // load: 중복은 행 기준
+		"if (!rows[t.thread_id]) added.push",                // mergeFresh: 새 행 기준
+		"delete rows[id]; delete th[id];",                   // 사라진 대화 행만 지운다
+		"loadKpi(true)",                                     // 폴링 촉발 KPI 는 제한된다
+		"30000 - (Date.now() - kpiAt)",                      // 30초에 한 번
+		"ok !== false",                                      // 성공일 때만 커서 확정
+		"S.lgen",                                            // 로그아웃 세대
 		"function () { return loadKpi(true); }",
 		"armKpi(",              // 타이머 KPI 도 목록 로드·갱신이 끝난 뒤
 		"afterLoad = function", // 첫 로드 뒤에 선택·KPI
@@ -426,6 +426,31 @@ func TestRoomsUI(t *testing.T) {
 	}
 }
 
+func TestThreadGroupedLists(t *testing.T) {
+	js := readAsset(t, "app.js")
+	css := readAsset(t, "app.css")
+	for _, want := range []string{
+		"function matchThread(", "function fetchPage(", "function rowSig(", "'/team/threads'", "'/mine/threads'", "'&box=' + key",
+		"'#/t/' + pathId(t.thread_id)", "'#/mine/all'", "['all', '전체'", "mdPlain(l.preview", "'메시지 ' + t.count",
+		"'/threads/' + pathId(tid) + '/read'", "markReads(msgs)", "function lisKeep(", "'bt-rto'", "'이 글에 답장'", "'console.read_thread'", "msgIdInView(m.id, m.thread_id)", "l.ack_required", "'#/team/' + pathId(l.id)", "'/reply'", "S.back",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다(대화 단위 목록)", want)
+		}
+	}
+	// 줄마다 스레드를 따로 받는 보강 호출이나 클라이언트 묶기는 쓰지 않는다.
+	for _, bad := range []string{"pumpEnrich", "applyFold", "mergeBoxes"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("app.js 에 %q 가 남아 있다", bad)
+		}
+	}
+	for _, want := range []string{".bt-mail__pv", ".bt-cntb", ".bt-tcomp"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css 에 %q 가 없다", want)
+		}
+	}
+}
+
 // 파서 구간을 node 로 돌려 동작을 확인한다(node 가 없으면 건너뛴다).
 func TestMarkdownParserNode(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -435,5 +460,33 @@ func TestMarkdownParserNode(t *testing.T) {
 	out, err := exec.Command(node, "testdata/mdharness.js", "static/app.js").CombinedOutput()
 	if err != nil {
 		t.Fatalf("마크다운 파서 시험 실패: %v\n%s", err, out)
+	}
+}
+
+func TestAttachmentChips(t *testing.T) {
+	js := readAsset(t, "app.js")
+	css := readAsset(t, "app.css")
+	for _, want := range []string{
+		"function attachChips(", "function fmtBytes(", "'/console/api/attachments/' + pathId(a.id)", "download: name", "'bt-att is-expired'",
+		"attachChips(m.attachments)", "party ? attachChips(m.attachments)", "m.room ? '#/r/' + pathId(m.room)",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다(첨부 칩)", want)
+		}
+	}
+	// 이름은 글자로만 넣는다(HTML 해석 금지는 파일 전체 규칙이 시험한다).
+	if i := strings.Index(js, "function attachChips("); i >= 0 {
+		end := i + 1400
+		if end > len(js) {
+			end = len(js)
+		}
+		if strings.Contains(js[i:end], "innerHTML") {
+			t.Error("attachChips 가 innerHTML 을 쓴다")
+		}
+	}
+	for _, want := range []string{".bt-att ", ".bt-att.is-expired", ".bt-atts "} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css 에 %q 가 없다", want)
+		}
 	}
 }

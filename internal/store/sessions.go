@@ -477,7 +477,7 @@ func (t *Tx) endForRevokedToken(hash, person string) (int, error) {
 }
 
 // KnownFeatures 는 서버가 저장하는 클라이언트 기능 이름이다(모르는 이름은 버린다).
-var KnownFeatures = map[string]bool{"rooms": true}
+var KnownFeatures = map[string]bool{"rooms": true, "files": true}
 
 // NormalizeFeatures 는 요청의 features 를 알려진 이름만, 중복 없이, 정렬해 쉼표로 합친다.
 func NormalizeFeatures(in []string) string {

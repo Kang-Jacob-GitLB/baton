@@ -101,7 +101,7 @@ func TestPromptHeartbeat(t *testing.T) {
 			Features []string `json:"features"`
 		}
 		json.NewDecoder(r.Body).Decode(&b)
-		if len(b.Features) != 1 || b.Features[0] != "rooms" {
+		if len(b.Features) != 2 || b.Features[0] != "rooms" || b.Features[1] != "files" {
 			t.Errorf("heartbeat features: %v", b.Features)
 		}
 		gotHuman = append(gotHuman, b.Human)
@@ -155,6 +155,9 @@ func TestPretool(t *testing.T) {
 	const p = "mcp__plugin_baton_mail__"
 	ok := json.RawMessage(`{"session_ref":"` + sid + `"}`)
 	other := json.RawMessage(`{"session_ref":"other"}`)
+	withAttach := func(v string) json.RawMessage {
+		return json.RawMessage(`{"session_ref":"` + sid + `","attach":` + v + `}`)
+	}
 	cases := []struct {
 		name string
 		mail bool
@@ -186,6 +189,20 @@ func TestPretool(t *testing.T) {
 		{"메시지 턴 room_history ref 불일치", true, p + "room_history", other, "deny"},
 		{"메시지 턴 status 불허", true, p + "status", ok, "deny"},
 		{"메시지 턴 send 는 ask", true, p + "send", ok, "ask"},
+		{"메시지 턴 send attach 는 deny", true, p + "send", withAttach(`["a.txt"]`), "deny"},
+		{"메시지 턴 reply attach 는 deny", true, p + "reply", withAttach(`["a.txt"]`), "deny"},
+		{"메시지 턴 send attach 문자열 형식 오류도 deny", true, p + "send", withAttach(`"a.txt"`), "deny"},
+		{"메시지 턴 send 빈 attach 는 ask", true, p + "send", withAttach(`[]`), "ask"},
+		{"메시지 턴 send attach null 은 ask", true, p + "send", withAttach(`null`), "ask"},
+		{"사람 턴 send attach 는 ask", false, p + "send", withAttach(`["a.txt"]`), "ask"},
+		{"사람 턴 reply attach 는 ask", false, p + "reply", withAttach(`["a.txt"]`), "ask"},
+		{"사람 턴 send 빈 attach 는 권한 흐름", false, p + "send", withAttach(`[]`), ""},
+		{"사람 턴 send attach 형식 오류도 ask", false, p + "send", withAttach(`"a.txt"`), "ask"},
+		{"메시지 턴 attachment_save 는 deny", true, p + "attachment_save", ok, "deny"},
+		{"사람 턴 attachment_save 는 ask", false, p + "attachment_save", ok, "ask"},
+		{"메시지 턴 attachment_view 는 allow", true, p + "attachment_view", ok, "allow"},
+		{"사람 턴 attachment_view 는 allow 금지", false, p + "attachment_view", ok, ""},
+		{"메시지 턴 attachment_view ref 불일치", true, p + "attachment_view", other, "deny"},
 		{"메시지 턴 reply 는 ask", true, p + "reply", ok, "ask"},
 		{"메시지 턴 reply 불일치", true, p + "reply", other, "deny"},
 		{"메시지 턴 다른 MCP", true, "mcp__other__inbox", ok, "deny"},

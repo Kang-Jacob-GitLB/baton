@@ -100,7 +100,8 @@ type consoleEnvelope struct {
 // consoleMessage 는 봉투에 본문 하나를 더한 것이다. 당사자 경로에서만 만든다.
 type consoleMessage struct {
 	consoleEnvelope
-	Text string `json:"text"`
+	Text        string       `json:"text"`
+	Attachments []attachJSON `json:"attachments,omitempty"` // 당사자에게만(비당사자 봉투에는 키가 없다)
 }
 
 func envelopeOf(e store.Envelope, now time.Time) consoleEnvelope {
@@ -129,7 +130,7 @@ func envelopeOf(e store.Envelope, now time.Time) consoleEnvelope {
 func consoleItem(e store.Envelope, now time.Time) any {
 	env := envelopeOf(e, now)
 	if e.Party {
-		return consoleMessage{env, e.Text}
+		return consoleMessage{env, e.Text, attachJSONs(e.Attachments, now)}
 	}
 	return env
 }

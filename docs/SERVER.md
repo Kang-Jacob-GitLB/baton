@@ -37,16 +37,19 @@ baton admin password set admin --db ~/baton/data/mail.db                        
 - **PC 연결(장치 승인) 요청은 메모리에만 있다**: `/baton:token` 의 대기 요청(`/v1/pair/*`)은 DB 에 저장하지 않으므로 서버를 재시작하면 사라지고 사용자는 다시 `pair-start` 한다. 승인된 뒤 PC 가 가져가지 않은 토큰은 요청 만료(최소 승인 후 2분)에 서버가 회수한다(`token.revoke{via:pair_expired}`). 재시작·응답 유실로 PC 가 못 받은 토큰이 남을 수 있으니, 사용자가 "토큰이 안 들어왔다"고 하면 콘솔 토큰 목록에서 그 라벨의 토큰을 회수하게 한다. 계약은 API.md 의 "장치 승인".
 - **마지막 토큰이 회수돼도 비밀번호는 남는다(0.3.5 설계)**: `token revoke <prefix>`·DLP 자동 회수로 마지막 토큰이 사라져도 비밀번호와 비밀번호 로그인 콘솔 세션은 유지된다(비밀번호 로그인과 토큰을 분리한 설계. 본인이 로그인해 새 토큰을 발급받을 수 있다). 계정이 침해됐다면 이 경로가 아니라 `token revoke --all`(또는 콘솔 "전부 회수")로 비밀번호까지 지운다.
 - **스키마 되돌림(v7 → 이전 바이너리)**: v7(0.3.5)은 컬럼 추가뿐이다(`tokens.label`, `persons.disabled`·`disabled_at`). 옛 바이너리는 `DB 스키마(v7)가 이 바이너리(v6)보다 새롭다` 로 기동을 거부하므로, 되돌릴 때는 서버를 멈추고 DB 를 백업한 뒤 `sqlite3 mail.db "DELETE FROM schema_version WHERE version=7"` 로 v7 행만 지운다. 옛 코드는 새 컬럼을 읽지 않고 기본값으로 INSERT 하므로 그대로 돈다. 잃는 것: 토큰 라벨 표시, 비활성화 표시(비활성화된 사람은 토큰·비밀번호·초대가 이미 회수돼 있어 접근이 열리지는 않지만, 옛 바이너리는 발송 대상·팀 목록에서 빼지 않는다). 다시 올리면 v7 이 재적용되며 `ALTER TABLE ADD COLUMN` 이 이미 있는 컬럼에서 실패하므로, 되돌린 뒤 다시 올리려면 새 컬럼을 지우지 말고 `schema_version` 에 `INSERT INTO schema_version(version) VALUES(7)` 만 되돌려 놓는다.
+- **스키마 되돌림(v9 → 이전 바이너리)**: v9(파일 전송, [FILES-PLAN.md](FILES-PLAN.md))는 `attachments` 표와 인덱스 추가뿐이다. 되돌릴 때는 서버를 멈추고 DB 를 백업한 뒤 `sqlite3 mail.db "DELETE FROM schema_version WHERE version=9"` 로 v9 행만 지운다. 옛 바이너리는 표를 쓰지 않으므로 그대로 돈다. 잃는 것: 첨부 기능 전부. 옛 바이너리에는 첨부 흔적이 전혀 없다(옛 플러그인용 안내 한 줄은 읽을 때 붙을 뿐 DB 에 저장되지 않는다). 첨부 내용은 DB 가 아니라 `files/` 에 있으므로 이 절차는 파일을 건드리지 않는다. 다시 올리면 v9 가 재적용되며 `CREATE TABLE` 이 실패하므로 `INSERT INTO schema_version(version) VALUES(9)` 만 되돌려 놓는다. **마이그레이션 전에 DB 를 백업한다.**
 - **스키마 되돌림(v8 → 이전 바이너리)**: v8(단톡방, [ROOMS-PLAN.md](ROOMS-PLAN.md))도 추가뿐이다(`rooms`·`room_members` 테이블, `messages.room_id`, `recipients.wake`, `sessions.features`). **마이그레이션 전에 DB 를 반드시 백업한다**(서버를 멈추고 `mail.db` 복사). 되돌릴 때는 서버를 멈추고 백업한 뒤 **먼저 방 글의 제목·본문을 지우고**(`sqlite3 mail.db "UPDATE messages SET subject='', body='' WHERE room_id<>0"`), 그다음 `DELETE FROM schema_version WHERE version=8` 로 v8 행만 지운다. 순서가 중요하다: 옛 바이너리는 `room_id` 를 몰라 방 글을 일반 메시지로 취급하므로(수신 행이 없는 글은 팀 현황 등에 발신자만 있는 빈 항목으로 보인다), 본문을 남기면 권한 없는 사람이 `team`·`threads` 로 방 글을 읽을 수 있다. 방 글을 보존해야 하면 `sqlite3 mail.db ".backup mail.db.pre-rollback"` 로 먼저 따로 떠 둔다. 다시 올리면 v8 이 재적용되며 `ALTER TABLE ADD COLUMN` 이 실패하므로, 되돌린 뒤 다시 올리려면 `INSERT INTO schema_version(version) VALUES(8)` 만 되돌려 놓고(지운 본문은 복구되지 않는다) 컬럼은 지우지 않는다. 잃는 것: 방 기능 전부(방 글은 읽을 수 없는 빈 글이 된다), 깨우기 예산, 세션 기능 표시.
 
 ## 4. 서버 실행
 
 ```sh
 baton serve --db ~/baton/data/mail.db --tls-dir ~/baton/tls \
-            --listen 0.0.0.0:7443 --dist-dir ~/baton/dist
+            --listen 0.0.0.0:7443 --dist-dir ~/baton/dist \
+            [--files-dir ~/baton/data/files|off] [--files-max 4294967296] [--files-retention 720h]
 ```
 
 - 기본 `--listen` 은 `127.0.0.1:7443` 이라 LAN 에 열려면 명시해야 한다. 루프백이 아니면 경고 로그가 나온다.
+- 첨부 파일(파일 전송): 내용은 DB 가 아니라 `--files-dir`(기본 `--db` 옆 `files/`, 0700)에 `files/<id>` 로 저장되고 메타는 `attachments` 표(v9)에 있다. `--files-max` 는 서버 전체 보관 상한(바이트, 기본 4GiB), `--files-retention` 은 메시지에 단 첨부의 보존 기간(기본 30일, 지나면 내용만 지우고 행은 남아 내려받기가 410 이 된다). 미연결 업로드는 1시간 뒤 지운다. **백업은 `mail.db` 와 `files/` 를 같은 시점에 함께 뜬다**(`.backup` 으로 DB 를 뜨고 `files/` 를 복사). DB 만 복원하면 내용이 없는 첨부 행이 410 으로 답하고, 파일만 남으면 행 없는 고아로 보고 1시간 뒤 스윕이 지운다. 스윕은 기존 주기(Sweep)에 얹혀 돈다: 한 번에 최대 500건만 처리하고(나머지는 다음 주기), 행 없는 고아·`.tmp` 파일 정리는 1시간에 한 번 쓰기 트랜잭션 밖에서 한다. 내용을 지운 행(`purged_at`)은 메시지가 남는 동안 유지한다(메시지는 지워지지 않으므로 사실상 계속 남는다). `--files-max` 는 0 이하이면 기동 오류이고, `--files-dir off` 는 파일 전송을 끈다.
 - `--dist-dir` 아래에는 `<version>/baton-{linux,darwin}-{amd64,arm64}`, `baton-windows-amd64.exe` 를 둔다. 여러 버전을 동시에 둘 수 있다. 업로드와 공개 저장소 push 의 순서는 [DIST.md](DIST.md) 11.3절이다.
 - 팀원에게는 초대 링크, `server_url`, `ca_sha256` 을 DM 으로 전달한다. 서버의 `/console/guide` 에는 로그인 없이 보는 구조 안내 페이지(baton 이 무엇이고 어떻게 동작하는지)가 있다.
 

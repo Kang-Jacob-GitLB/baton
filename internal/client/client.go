@@ -116,6 +116,8 @@ func newClient(cfg Config) (*Client, error) {
 		// 환경 프록시를 쓰지 않는다(토큰이 프록시로 새는 것을 막는다).
 		Proxy:           nil,
 		TLSClientConfig: tc,
+		// 첨부 내려받기는 바이트가 그대로여야 sha256 을 대조할 수 있다. 전송 압축을 협상하지 않는다.
+		DisableCompression: true,
 	}
 	return &Client{cfg: cfg, http: &http.Client{Transport: tr}, base: strings.TrimRight(cfg.ServerURL, "/")}, nil
 }
@@ -160,23 +162,126 @@ func (c *Client) Do(ctx context.Context, method, path, session string, body, out
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		ae := &APIError{Status: resp.StatusCode, Code: http.StatusText(resp.StatusCode)}
-		var eb struct {
-			Error      string            `json:"error"`
-			Message    string            `json:"message"`
-			Candidates []json.RawMessage `json:"candidates"`
-		}
-		if json.Unmarshal(data, &eb) == nil {
-			if eb.Error != "" {
-				ae.Code = eb.Error
-			}
-			ae.Message = eb.Message
-			ae.Candidates = eb.Candidates
-		}
-		return ae
+		return parseAPIError(resp.StatusCode, data)
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+// parseAPIError 는 2xx 가 아닌 응답 본문을 *APIError 로 만든다. JSON 이 아니면 상태 문구가 코드가 된다.
+func parseAPIError(status int, data []byte) *APIError {
+	ae := &APIError{Status: status, Code: http.StatusText(status)}
+	var eb struct {
+		Error      string            `json:"error"`
+		Message    string            `json:"message"`
+		Candidates []json.RawMessage `json:"candidates"`
+	}
+	if json.Unmarshal(data, &eb) == nil {
+		if eb.Error != "" {
+			ae.Code = eb.Error
+		}
+		ae.Message = eb.Message
+		ae.Candidates = eb.Candidates
+	}
+	return ae
+}
+
+// maxErrBody 는 스트리밍 요청이 실패했을 때 읽는 오류 본문의 상한이다.
+const maxErrBody = 1 << 20
+
+// Upload 는 body 를 raw application/octet-stream 으로 올린다(POST). size 는 Content-Length 로 보낸다.
+// 2xx 응답 JSON 을 out 에 디코딩하고, 아니면 *APIError 를 돌려준다. Do 와 달리 요청 본문을 JSON 으로 감싸지 않는다.
+func (c *Client) Upload(ctx context.Context, path, session string, body io.Reader, size int64, out any) error {
+	if size == 0 {
+		body = http.NoBody
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", c.base+path, body)
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", "application/octet-stream")
+	c.authHeaders(req, session)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if isCertError(err) {
+			return &CertError{Err: err}
+		}
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode/100 != 2 {
+		return parseAPIError(resp.StatusCode, data)
+	}
+	if out == nil || len(bytes.TrimSpace(data)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(data, out)
+}
+
+// Download 는 GET 응답 본문을 dst 로 흘려 쓴다. 본문이 limit 바이트를 넘으면 ErrTooLarge 로 멈춘다(limit<=0 이면 제한 없음).
+// 2xx 가 아니면 dst 에 쓰지 않고 *APIError 를 돌려준다. 쓴 바이트 수를 돌려준다.
+func (c *Client) Download(ctx context.Context, path, session string, dst io.Writer, limit int64) (int64, error) {
+	n, _, err := c.DownloadTo(ctx, path, session, func(http.Header) (io.Writer, error) { return dst, nil }, limit)
+	return n, err
+}
+
+// DownloadTo 는 Download 와 같지만 2xx 응답 헤더를 먼저 open 에 넘겨 쓸 곳을 정하게 한다(헤더에서 이름·해시를 읽어 파일을 만드는 경우).
+// open 이 오류를 돌려주면 본문을 읽지 않고 그 오류를 그대로 돌려준다. 응답 헤더도 함께 돌려준다.
+func (c *Client) DownloadTo(ctx context.Context, path, session string, open func(http.Header) (io.Writer, error), limit int64) (int64, http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.base+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	c.authHeaders(req, session)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if isCertError(err) {
+			return 0, nil, &CertError{Err: err}
+		}
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
+		return 0, nil, parseAPIError(resp.StatusCode, data)
+	}
+	h := resp.Header.Clone()
+	if resp.ContentLength >= 0 {
+		h.Set("Content-Length", fmt.Sprint(resp.ContentLength))
+	}
+	dst, err := open(h)
+	if err != nil {
+		return 0, h, err
+	}
+	var r io.Reader = resp.Body
+	if limit > 0 {
+		r = io.LimitReader(resp.Body, limit+1)
+	}
+	n, err := io.Copy(dst, r)
+	if err != nil {
+		return n, h, err
+	}
+	if limit > 0 && n > limit {
+		return n, h, ErrTooLarge
+	}
+	return n, h, nil
+}
+
+// ErrTooLarge 는 내려받는 본문이 기대한 크기를 넘었다는 오류다.
+var ErrTooLarge = errors.New("baton: 응답 본문이 기대한 크기를 넘는다")
+
+func (c *Client) authHeaders(req *http.Request, session string) {
+	if c.cfg.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
+	}
+	if session != "" {
+		req.Header.Set("X-Baton-Session", session)
+	}
 }
