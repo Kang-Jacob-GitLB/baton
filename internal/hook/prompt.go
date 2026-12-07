@@ -65,7 +65,7 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 	var resp struct {
 		Unread int `json:"unread"`
 	}
-	body := map[string]any{"human": human}
+	body := map[string]any{"human": human, "features": client.Features}
 	if rewake {
 		body["mail_turn"] = true // 서버도 이 시점에 메시지 턴으로 기록한다.
 	}

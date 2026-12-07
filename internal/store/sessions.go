@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -39,6 +40,17 @@ type Session struct {
 	LastNotifiedAt  time.Time // 서버가 /wait 로 마지막 wake 를 통지한 시각(합치기용)
 	LastHumanAt     time.Time
 	Kind            string // claude | console(사람별 가짜 발신 세션 `<사람>.console`)
+	Features        string // 클라이언트가 등록·heartbeat 로 알린 기능 목록(쉼표 구분, 예: "rooms")
+}
+
+// HasFeature 는 세션이 그 기능을 알린 적이 있는지 알려 준다.
+func (s Session) HasFeature(f string) bool {
+	for _, x := range strings.Split(s.Features, ",") {
+		if x == f {
+			return true
+		}
+	}
+	return false
 }
 
 // MaxLiveSessions 는 사람당 살아 있는(ended 아님) 세션 상한이다.
@@ -103,7 +115,7 @@ func (t *Tx) checkRoom(person string) error {
 // Live 는 idle 포함 살아 있는 세션인지 알려 준다.
 func (s Session) Live() bool { return s.State != StateEnded }
 
-const sessionCols = `id, name, person, host, project, n, project_key, claude_session_id, state, created, last_seen, wake_cursor, last_wake_at, last_human_at, last_notified_at, kind`
+const sessionCols = `id, name, person, host, project, n, project_key, claude_session_id, state, created, last_seen, wake_cursor, last_wake_at, last_human_at, last_notified_at, kind, features`
 
 type rowScanner interface{ Scan(...any) error }
 
@@ -111,7 +123,7 @@ func scanSession(r rowScanner) (Session, error) {
 	var s Session
 	var cr, ls, lw, lh, ln int64
 	err := r.Scan(&s.ID, &s.Name, &s.Person, &s.Host, &s.Project, &s.N, &s.ProjectKey, &s.ClaudeSessionID,
-		&s.State, &cr, &ls, &s.WakeCursor, &lw, &lh, &ln, &s.Kind)
+		&s.State, &cr, &ls, &s.WakeCursor, &lw, &lh, &ln, &s.Kind, &s.Features)
 	if err != nil {
 		return Session{}, err
 	}
@@ -462,4 +474,28 @@ func (t *Tx) endForRevokedToken(hash, person string) (int, error) {
 		n += int(m)
 	}
 	return n, nil
+}
+
+// KnownFeatures 는 서버가 저장하는 클라이언트 기능 이름이다(모르는 이름은 버린다).
+var KnownFeatures = map[string]bool{"rooms": true}
+
+// NormalizeFeatures 는 요청의 features 를 알려진 이름만, 중복 없이, 정렬해 쉼표로 합친다.
+func NormalizeFeatures(in []string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range in {
+		f = strings.ToLower(strings.TrimSpace(f))
+		if KnownFeatures[f] && !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
+}
+
+// SetSessionFeatures 는 세션이 알린 기능 목록을 덮어쓴다(등록·heartbeat 가 부른다).
+func (t *Tx) SetSessionFeatures(id int64, features string) error {
+	_, err := t.tx.Exec(`UPDATE sessions SET features=? WHERE id=?`, features, id)
+	return err
 }

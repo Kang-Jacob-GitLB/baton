@@ -91,6 +91,17 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	api("GET /console/api/threads/{tid}", s.consoleAuth(s.handleConsoleThread, false))
 	api("POST /console/api/messages/{id}/reply", s.consoleAuth(s.handleConsoleReply, false))
 	api("POST /console/api/messages/{id}/ack", s.consoleAuth(s.handleConsoleAck, false))
+	api("GET /console/api/rooms", s.consoleAuth(s.handleConsoleRooms, false))
+	api("POST /console/api/rooms", s.consoleAuth(s.handleConsoleRoomCreate, false))
+	api("GET /console/api/rooms/{slug}", s.consoleAuth(s.handleConsoleRoom, false))
+	api("GET /console/api/rooms/{slug}/messages", s.consoleAuth(s.handleConsoleRoomMessages, false))
+	api("POST /console/api/rooms/{slug}/messages", s.consoleAuth(s.handleConsoleRoomPost, false))
+	api("POST /console/api/rooms/{slug}/read", s.consoleAuth(s.handleConsoleRoomRead, false))
+	api("POST /console/api/rooms/{slug}/join", s.consoleAuth(s.handleConsoleRoomJoin, false))
+	api("POST /console/api/rooms/{slug}/leave", s.consoleAuth(s.handleConsoleRoomLeave, false))
+	api("POST /console/api/rooms/{slug}/members", s.consoleAuth(s.handleConsoleRoomMemberAdd, false))
+	api("POST /console/api/rooms/{slug}/members/{p}/remove", s.consoleAuth(s.handleConsoleRoomMemberRemove, false))
+	api("POST /console/api/rooms/{slug}/archive", s.consoleAuth(s.handleConsoleRoomArchive, false))
 	api("POST /console/api/admin/login", s.handleAdminLogin)
 	api("GET /console/api/admin/me", s.adminAuth(s.handleAdminMe, true))
 	api("POST /console/api/admin/logout", s.adminAuth(s.handleAdminLogout, false))
@@ -103,6 +114,10 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	api("POST /console/api/admin/persons/{id}/disable", s.adminAuth(s.handleAdminDisable, false))
 	api("POST /console/api/admin/persons/{id}/enable", s.adminAuth(s.handleAdminEnable, false))
 	api("GET /console/api/admin/audit", s.adminAuth(s.handleAdminAudit, false))
+	api("GET /console/api/admin/rooms", s.adminAuth(s.handleAdminRooms, false))
+	api("POST /console/api/admin/rooms/{slug}/archive", s.adminAuth(s.handleAdminRoomArchive, false))
+	api("POST /console/api/admin/rooms/{slug}/owner", s.adminAuth(s.handleAdminRoomOwner, false))
+	api("POST /console/api/admin/rooms/{slug}/members/{p}/remove", s.adminAuth(s.handleAdminRoomMemberRemove, false))
 }
 
 func setNamedCookie(w http.ResponseWriter, name, value string, maxAge int) {

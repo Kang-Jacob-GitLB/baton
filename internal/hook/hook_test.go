@@ -97,9 +97,13 @@ func TestPromptHeartbeat(t *testing.T) {
 	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
 			Human    bool
-			MailTurn bool `json:"mail_turn"`
+			MailTurn bool     `json:"mail_turn"`
+			Features []string `json:"features"`
 		}
 		json.NewDecoder(r.Body).Decode(&b)
+		if len(b.Features) != 1 || b.Features[0] != "rooms" {
+			t.Errorf("heartbeat features: %v", b.Features)
+		}
 		gotHuman = append(gotHuman, b.Human)
 		gotMail = append(gotMail, b.MailTurn)
 		w.Write([]byte(`{"unread":3}`))
@@ -176,6 +180,10 @@ func TestPretool(t *testing.T) {
 		{"메시지 턴 inbox ref 불일치", true, p + "inbox", other, "deny"},
 		{"메시지 턴 ack", true, p + "ack", ok, ""},
 		{"메시지 턴 directory", true, p + "directory", ok, "allow"},
+		{"메시지 턴 rooms", true, p + "rooms", ok, "allow"},
+		{"메시지 턴 room_history", true, p + "room_history", ok, "allow"},
+		{"사람 턴 room_history 는 allow 금지", false, p + "room_history", ok, ""},
+		{"메시지 턴 room_history ref 불일치", true, p + "room_history", other, "deny"},
 		{"메시지 턴 status 불허", true, p + "status", ok, "deny"},
 		{"메시지 턴 send 는 ask", true, p + "send", ok, "ask"},
 		{"메시지 턴 reply 는 ask", true, p + "reply", ok, "ask"},

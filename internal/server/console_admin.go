@@ -331,6 +331,11 @@ func (s *Server) handleAdminDisable(w http.ResponseWriter, r *http.Request, c *r
 			"ended_sessions": res.EndedSessions, "console_sessions": res.ConsoleSessions, "invites_revoked": res.InvitesRevoked}); err != nil {
 			return nil, nil, err
 		}
+		for _, slug := range res.Rooms {
+			if err := tx.Audit(c.person, "room.member_remove", slug, c.ip, map[string]any{"person": id, "via": "disable"}); err != nil {
+				return nil, nil, err
+			}
+		}
 		return map[string]int{"revoked": res.Revoked, "ended_sessions": res.EndedSessions,
 			"console_sessions": res.ConsoleSessions, "invites_revoked": res.InvitesRevoked}, nil, nil
 	})

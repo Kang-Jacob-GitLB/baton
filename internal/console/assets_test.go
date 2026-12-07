@@ -315,3 +315,49 @@ func TestGuideExplainsConsoleInboxAndNotify(t *testing.T) {
 		t.Error("구조 그림에 4·5 번호가 없다")
 	}
 }
+
+// 방(단톡방) 화면: 라우트·탭·API 경로·안내가 있고, 관리자 방 목록은 제목·본문을 쓰지 않는다.
+func TestRoomsUI(t *testing.T) {
+	js := readAsset(t, "app.js")
+	css := readAsset(t, "app.css")
+	for _, want := range []string{
+		"case 'rooms': showRooms()", "case 'r':", "function showRooms()", "function showRoom(", "function adminRoomsSection(",
+		"tab('방', '#/rooms', 'rooms')", "function paintRoomBadge()", "roomsBadgePoll();",
+		"'/messages", "'/read', { seq: sq }", "'/join'", "'/leave'", "'/archive'", "'/members'", "'/remove'",
+		"'/admin/rooms'", "'/owner', { person: p }",
+		"ROOM_MENTION_MAX = 4", "ROOM_PAGE = 50", "setTimeout(tick, 5000)", "document.visibilityState !== 'visible'",
+		"ev.ctrlKey || ev.metaKey", "DRAFT_PREFIX + S.person + '|room|'", "danger: true",
+		"'/t/' + pathId(t)", "r.wake_limited", "r.ended", "function replyTarget(grp)", "R.tailSeq", "R.gaps.push({", "bt-rsys", "function fetchTail()", "function fillGap(g)", "if (want === compShown) return", "room_archived", "room_exclusive", "room_hop_cap",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("방 화면에 %q 가 없다", want)
+		}
+	}
+	i := strings.Index(js, "function adminRoomsSection(")
+	if i < 0 {
+		t.Fatal("adminRoomsSection 을 찾지 못했다")
+	}
+	j := strings.Index(js[i:], "// ---- 라우터")
+	if j < 0 {
+		t.Fatal("adminRoomsSection 의 끝을 찾지 못했다")
+	}
+	adm := js[i : i+j]
+	for _, bad := range []string{"r.text", "r.subject", "r.body"} {
+		if strings.Contains(adm, bad) {
+			t.Errorf("관리자 방 목록이 %q 를 쓴다(제목·본문을 보지 않는다)", bad)
+		}
+	}
+	for _, want := range []string{".bt-room ", ".bt-rtl ", ".bt-tabn", ".bt-rside ", ".bt-rmsg "} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css 에 %q 가 없다", want)
+		}
+	}
+	if !strings.Contains(js, "['방(단톡방)'") || !strings.Contains(js, "gnum(g, 572, 62, 6)") {
+		t.Error("구조 안내에 방 흐름·그림 번호 6 이 없다")
+	}
+	for _, want := range []string{"아무 세션도 자동으로 깨우지 않고", "@언급(최대 4)", "공개 방", "비공개 방", "원글을 쓴 세션 하나에만"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("구조 안내 방 흐름에 %q 가 없다", want)
+		}
+	}
+}

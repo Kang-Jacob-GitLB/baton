@@ -128,6 +128,19 @@ func runAdmin(args []string) int {
 				if err != nil {
 					return err
 				}
+				// 관리자는 방 참여자가 될 수 없으니 이미 들어 있던 방에서 뺀다(방 기록을 읽을 수 있는 경로를 남기지 않는다).
+				rooms, err := tx.RemoveFromAllRooms(rest[0])
+				if err != nil {
+					return err
+				}
+				for _, slug := range rooms {
+					if err := tx.Audit("cli", "room.member_remove", slug, "", map[string]any{"person": rest[0], "via": "admin_on"}); err != nil {
+						return err
+					}
+				}
+				if len(rooms) > 0 {
+					detail["rooms_removed"] = len(rooms)
+				}
 				detail["tokens_revoked"], detail["ended_sessions"], detail["console_sessions"] = tokens, len(ended), console
 				detail["invites_revoked"], detail["admin_sessions"] = own, adm
 			} else {
@@ -163,8 +176,16 @@ func runAdmin(args []string) int {
 			if res, err = tx.DisablePerson(rest[0]); err != nil {
 				return err
 			}
-			return tx.Audit("cli", "person.disable", rest[0], "", map[string]any{"revoked": res.Revoked, "ended_sessions": res.EndedSessions,
-				"console_sessions": res.ConsoleSessions, "invites_revoked": res.InvitesRevoked})
+			if err := tx.Audit("cli", "person.disable", rest[0], "", map[string]any{"revoked": res.Revoked, "ended_sessions": res.EndedSessions,
+				"console_sessions": res.ConsoleSessions, "invites_revoked": res.InvitesRevoked}); err != nil {
+				return err
+			}
+			for _, slug := range res.Rooms {
+				if err := tx.Audit("cli", "room.member_remove", slug, "", map[string]any{"person": rest[0], "via": "disable"}); err != nil {
+					return err
+				}
+			}
+			return nil
 		})
 		if err == nil {
 			fmt.Printf("%s 비활성화: 토큰 %d개 회수, 세션 %d개 종료, 콘솔 세션 %d개 삭제, 대기 초대 %d개 폐기, 비밀번호 삭제\n",

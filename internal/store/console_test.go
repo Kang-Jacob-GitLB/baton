@@ -44,7 +44,7 @@ func TestMigrateV3ToV4(t *testing.T) {
 		t.Fatalf("v4 마이그레이션: %v", err)
 	}
 	defer d.Close()
-	if SchemaVersion() != 7 {
+	if SchemaVersion() != 8 {
 		t.Fatalf("SchemaVersion = %d", SchemaVersion())
 	}
 	var person, via string
@@ -488,7 +488,7 @@ func TestAuxIndexesCreatedOnV6(t *testing.T) {
 	}
 	var v int
 	d.sql.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v)
-	if v != 7 {
+	if v != SchemaVersion() {
 		t.Fatalf("버전 = %d", v)
 	}
 }

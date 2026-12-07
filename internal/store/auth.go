@@ -150,12 +150,17 @@ func (t *Tx) DisablePerson(id string) (DisableResult, error) {
 	if r.InvitesRevoked, err = t.RevokeInvites(id); err != nil {
 		return r, err
 	}
+	// 모든 방에서 내보낸다(재활성화해도 되살리지 않는다). 방 자체와 owner 표기는 그대로 둔다: 관리자가 owner 를 지정한다.
+	if r.Rooms, err = t.RemoveFromAllRooms(id); err != nil {
+		return r, err
+	}
 	return r, t.SetPassword(id, "")
 }
 
 // DisableResult 는 DisablePerson 이 정리한 수다.
 type DisableResult struct {
 	Revoked, EndedSessions, ConsoleSessions, InvitesRevoked int
+	Rooms                                                   []string // 내보낸 방의 슬러그
 }
 
 // EnablePerson 은 비활성화를 푼다(토큰·비밀번호는 복구하지 않는다: 다시 가입 초대가 필요하다). 없는 사람이면 ErrNotFound.

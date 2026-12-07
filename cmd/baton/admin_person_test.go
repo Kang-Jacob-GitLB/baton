@@ -60,3 +60,89 @@ func TestAdminPersonAdminFlag(t *testing.T) {
 		t.Fatalf("감사 = %s", all)
 	}
 }
+
+// person admin on 은 그 사람을 모든 방에서 뺀다(관리자가 방 기록을 읽을 수 있는 경로를 남기지 않는다).
+func TestAdminPersonAdminOnRemovesFromRooms(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "mail.db")
+	adminOut(t, "init", "--db", db)
+	adminOut(t, "person", "add", "frank", "--db", db, "--url", "https://h:7443")
+	adminOut(t, "person", "add", "grace", "--db", db, "--url", "https://h:7443")
+	d, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roomID int64
+	err = d.Update(func(tx *store.Tx) error {
+		r, err := tx.CreateRoom("web", "t", store.RoomPrivate, "frank")
+		if err != nil {
+			return err
+		}
+		roomID = r.ID
+		return tx.AddRoomMember(r.ID, "grace", store.RoleMember)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if c, _ := adminOut(t, "person", "admin", "grace", "on", "--db", db); c != 0 {
+		t.Fatalf("on = %d", c)
+	}
+	d, _ = store.Open(db)
+	defer d.Close()
+	var member bool
+	var audited bool
+	d.View(func(tx *store.Tx) error {
+		member, _ = tx.IsRoomMember(roomID, "grace")
+		rows, _ := tx.ListAudit(50)
+		for _, r := range rows {
+			if r.Action == "room.member_remove" && r.Target == "web" && strings.Contains(r.Detail, `"via":"admin_on"`) {
+				audited = true
+			}
+		}
+		return nil
+	})
+	if member || !audited {
+		t.Fatalf("member=%v audited=%v", member, audited)
+	}
+}
+
+// person disable 도 방에서 빼고 room.member_remove{via:disable} 를 감사한다.
+func TestAdminPersonDisableAuditsRooms(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "mail.db")
+	adminOut(t, "init", "--db", db)
+	adminOut(t, "person", "add", "frank", "--db", db, "--url", "https://h:7443")
+	adminOut(t, "person", "add", "grace", "--db", db, "--url", "https://h:7443")
+	d, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = d.Update(func(tx *store.Tx) error {
+		r, err := tx.CreateRoom("web", "t", store.RoomPrivate, "frank")
+		if err != nil {
+			return err
+		}
+		return tx.AddRoomMember(r.ID, "grace", store.RoleMember)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	if c, _ := adminOut(t, "person", "disable", "grace", "--db", db); c != 0 {
+		t.Fatalf("disable = %d", c)
+	}
+	d, _ = store.Open(db)
+	defer d.Close()
+	audited := false
+	d.View(func(tx *store.Tx) error {
+		rows, _ := tx.ListAudit(50)
+		for _, r := range rows {
+			if r.Action == "room.member_remove" && r.Target == "web" && strings.Contains(r.Detail, `"via":"disable"`) {
+				audited = true
+			}
+		}
+		return nil
+	})
+	if !audited {
+		t.Fatal("room.member_remove 감사가 없다")
+	}
+}

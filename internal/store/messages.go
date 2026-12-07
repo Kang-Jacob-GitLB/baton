@@ -39,7 +39,10 @@ type Message struct {
 	AIHop       int
 	Auto        bool
 	CreatedAt   time.Time
-	ReadVia     string // 수신 세션 기준 읽음 경로(Inbox 가 채운다). 빈 값이면 읽힌 적 없음
+	RoomID      int64           // 0 이 아니면 방 글이다(수신 행은 언급·답장 대상에만 있다)
+	RoomSlug    string          // 방 글이면 슬러그(조회가 채운다)
+	WakeOff     map[string]bool // InsertMessage 입력 전용: 이 수신자 행은 wake=0 으로 저장한다(깨우기 예산 초과 등)
+	ReadVia     string          // 수신 세션 기준 읽음 경로(Inbox 가 채운다). 빈 값이면 읽힌 적 없음
 }
 
 // RecipientState 는 수신자별 배달·ack 상태다.
@@ -60,14 +63,15 @@ func personOf(name string) string {
 }
 
 const msgCols = `m.seq, m.id, m.thread_id, m.reply_to, m.from_person, m.from_session, m.from_sid, m.kind, m.subject, m.body,
-	m.ack_required, m.ttl_seconds, m.expires_at, m.dedup_key, m.origin, m.ai_hop, m.auto, m.created_at`
+	m.ack_required, m.ttl_seconds, m.expires_at, m.dedup_key, m.origin, m.ai_hop, m.auto, m.created_at, m.room_id,
+	COALESCE((SELECT slug FROM rooms WHERE id=m.room_id),'')`
 
 func scanMessage(r rowScanner) (Message, error) {
 	var m Message
 	var ack, auto int
 	var exp, cr int64
 	err := r.Scan(&m.Seq, &m.ID, &m.ThreadID, &m.ReplyTo, &m.FromPerson, &m.FromSession, &m.FromSID, &m.Kind,
-		&m.Subject, &m.Text, &ack, &m.TTLSeconds, &exp, &m.DedupKey, &m.Origin, &m.AIHop, &auto, &cr)
+		&m.Subject, &m.Text, &ack, &m.TTLSeconds, &exp, &m.DedupKey, &m.Origin, &m.AIHop, &auto, &cr, &m.RoomID, &m.RoomSlug)
 	if err != nil {
 		return Message{}, err
 	}
@@ -94,16 +98,16 @@ func b2i(b bool) int {
 // InsertMessage 는 메시지와 수신자 행을 저장하고 seq 를 채워 돌려준다.
 func (t *Tx) InsertMessage(m Message) (Message, error) {
 	res, err := t.tx.Exec(`INSERT INTO messages(id, thread_id, reply_to, from_person, from_session, from_sid, kind, subject, body,
-		ack_required, ttl_seconds, expires_at, dedup_key, origin, ai_hop, auto, created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		ack_required, ttl_seconds, expires_at, dedup_key, origin, ai_hop, auto, created_at, room_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.ThreadID, m.ReplyTo, m.FromPerson, m.FromSession, m.FromSID, m.Kind, m.Subject, m.Text,
-		b2i(m.AckRequired), m.TTLSeconds, ts(m.ExpiresAt), m.DedupKey, m.Origin, m.AIHop, b2i(m.Auto), ts(m.CreatedAt))
+		b2i(m.AckRequired), m.TTLSeconds, ts(m.ExpiresAt), m.DedupKey, m.Origin, m.AIHop, b2i(m.Auto), ts(m.CreatedAt), m.RoomID)
 	if err != nil {
 		return Message{}, err
 	}
 	m.Seq, _ = res.LastInsertId()
 	for _, to := range m.To {
-		if _, err := t.tx.Exec(`INSERT INTO recipients(message_id, session_name, person) VALUES(?,?,?)`, m.ID, to, personOf(to)); err != nil {
+		if _, err := t.tx.Exec(`INSERT INTO recipients(message_id, session_name, person, wake) VALUES(?,?,?,?)`, m.ID, to, personOf(to), b2i(!m.WakeOff[to])); err != nil {
 			return Message{}, err
 		}
 	}
@@ -226,7 +230,31 @@ func (t *Tx) ThreadParticipants(threadID string) ([]string, error) {
 	return out, rows.Err()
 }
 
+// ThreadWriters 는 스레드에 글을 쓴 세션 이름(중복 제거, system 제외)이다. 방 스레드의 hop_cap 알림 대상이다.
+func (t *Tx) ThreadWriters(threadID string) ([]string, error) {
+	rows, err := t.tx.Query(`SELECT DISTINCT from_session FROM messages WHERE thread_id=? AND from_sid>0 ORDER BY from_session`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// IsParticipant 는 세션 name 이 스레드의 참여자인지 알려 준다. 방 스레드는 세션의 사람이 현재 방 참여자인지로 판정한다(접근 판정 헬퍼).
 func (t *Tx) IsParticipant(threadID, name string) (bool, error) {
+	if room, err := t.threadRoom(threadID); err != nil {
+		return false, err
+	} else if room != 0 {
+		return t.IsRoomMember(room, personOf(name))
+	}
 	ps, err := t.ThreadParticipants(threadID)
 	if err != nil {
 		return false, err
@@ -304,6 +332,21 @@ func (t *Tx) InsertSystem(threadID, to, subject, text string, hop int) (Message,
 	})
 }
 
+// InsertRoomSystemTo 는 방 스레드의 서버 알림이다: room_id 를 단 kind=system 글 한 건을 넣고 to 세션들에 수신 행을 만든다
+// (방 접근 규칙이 적용되고 깨우지 않는다). to 가 비어도 방 타임라인에는 글이 남는다.
+func (t *Tx) InsertRoomSystemTo(roomID int64, threadID string, to []string, subject, text string, hop int) (Message, error) {
+	off := map[string]bool{}
+	for _, n := range to {
+		off[n] = true
+	}
+	return t.InsertMessage(Message{
+		ID: NewULID(t.now), ThreadID: threadID, FromPerson: "system", FromSession: "system",
+		To: to, Kind: KindSystem, Subject: subject, Text: text,
+		TTLSeconds: int(DefaultTTL / time.Second), ExpiresAt: t.now.Add(DefaultTTL),
+		Origin: "system", AIHop: hop, CreatedAt: t.now, RoomID: roomID, WakeOff: off,
+	})
+}
+
 // UnreadCount 는 heartbeat 의 unread 수다(아직 배달 안 된 건).
 func (t *Tx) UnreadCount(name string) (int, error) {
 	var n int
@@ -369,7 +412,12 @@ func (t *Tx) markDelivered(ms []Message, name string) error {
 }
 
 // CanRead 는 세션 name 이 그 메시지의 발신 세션이거나 수신자인지 알려 준다. 부작용이 없다.
+// 방 글은 수신 행이 아니라 세션의 사람이 현재 방 참여자인지로 판정한다(나간 사람·퇴사자는 읽지 못한다).
 func (t *Tx) CanRead(m Message, name string) bool {
+	if m.RoomID != 0 {
+		ok, err := t.IsRoomMember(m.RoomID, personOf(name))
+		return err == nil && ok
+	}
 	if m.FromSession == name && m.FromSID > 0 {
 		return true
 	}
@@ -406,7 +454,7 @@ func (t *Tx) Ack(id, name string) (found, recipient, updated bool, err error) {
 // PendingWake 는 afterSeq 보다 새롭고 아직 배달되지 않은 wake 대상 메시지의 수와 최대 seq 다. system 은 제외한다.
 func (t *Tx) PendingWake(name string, afterSeq int64) (count int, maxSeq int64, err error) {
 	err = t.tx.QueryRow(`SELECT COUNT(*), COALESCE(MAX(m.seq),0) FROM messages m JOIN recipients r ON r.message_id=m.id
-		WHERE r.session_name=? AND m.seq>? AND m.kind<>'system' AND r.delivered_at=0 AND r.read_at=0 AND r.dlq_reason='' AND m.expires_at>?`,
+		WHERE r.session_name=? AND r.wake=1 AND m.seq>? AND m.kind<>'system' AND r.delivered_at=0 AND r.read_at=0 AND r.dlq_reason='' AND m.expires_at>?`,
 		name, afterSeq, ts(t.now)).Scan(&count, &maxSeq)
 	return
 }
@@ -472,7 +520,7 @@ func (t *Tx) ExpireSweep() (int, error) {
 		if _, err := t.tx.Exec(`INSERT OR IGNORE INTO dlq(message_id, reason, at) VALUES(?, 'expired', ?)`, id, ts(t.now)); err != nil {
 			return 0, err
 		}
-		if m.FromSID > 0 {
+		if m.FromSID > 0 && m.RoomID == 0 { // 방 행은 반송 없이 감사만 남긴다
 			text := fmt.Sprintf("메시지 %s(제목: %s)가 TTL 안에 배달되지 않아 만료됐다. 미배달 수신자: %v", m.ID, m.Subject, dead)
 			if _, err := t.InsertSystem(m.ThreadID, m.FromSession, "메시지 만료", text, m.AIHop); err != nil {
 				return 0, err
@@ -522,7 +570,7 @@ func (t *Tx) DeadLetterFor(name, reason, why, cause string) (int, error) {
 		if _, err := t.tx.Exec(`INSERT OR IGNORE INTO dlq(message_id, reason, at) VALUES(?,?,?)`, id, reason, ts(t.now)); err != nil {
 			return 0, err
 		}
-		if m.FromSID > 0 {
+		if m.FromSID > 0 && m.RoomID == 0 { // 방 행은 반송 없이 감사만 남긴다
 			delivered, readByHuman := false, false
 			for _, rc := range recs {
 				if rc.Session == name && (!rc.DeliveredAt.IsZero() || !rc.ReadAt.IsZero()) {
