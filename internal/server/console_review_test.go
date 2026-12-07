@@ -96,7 +96,7 @@ func TestSendDLPInviteCode(t *testing.T) {
 		t.Fatalf("폐기된 초대 사용 = %d", st)
 	}
 	if got := e.inbox(b); len(got) != 0 {
-		t.Fatalf("거부된 메일이 배달됨: %v", got)
+		t.Fatalf("거부된 메시지가 배달됨: %v", got)
 	}
 }
 
@@ -145,11 +145,11 @@ func TestConsoleAckKeepsSessionInboxDelivery(t *testing.T) {
 	}
 	box := e.inbox(b)
 	if len(box) != 1 || box[0].(map[string]any)["text"] != "본문 전달" {
-		t.Fatalf("ack 된 메일 본문을 세션이 받지 못했다: %v", box)
+		t.Fatalf("ack 된 메시지 본문을 세션이 받지 못했다: %v", box)
 	}
 }
 
-// C5: 내가 보낸 메일(수신자이기도 하다)을 콘솔에서 열어도 내 수신 행은 읽음이 아니다. 상대가 열면 읽음이다.
+// C5: 내가 보낸 메시지(수신자이기도 하다)를 콘솔에서 열어도 내 수신 행은 읽음이 아니다. 상대가 열면 읽음이다.
 func TestConsoleSenderOpenDoesNotMarkRead(t *testing.T) {
 	e, a, b, jc, mc, _ := consoleTrio(t)
 	a2 := e.register(e.mustToken("frank"), "j2", "mbp2", "api")

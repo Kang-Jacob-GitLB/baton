@@ -303,7 +303,7 @@ func pairSave(d tokenDeps, claude string, cfg client.Config, tok, person string,
 		revoke()
 		return rc
 	}
-	fmt.Fprintf(d.stdout, "%s 의 토큰을 저장했다(PC %q). Claude Code 를 다시 시작하라(/restart, Windows 는 /exit 후 claude --continue). 다시 시작하지 않으면 열린 대화는 옛 토큰으로 돌아 메일이 오지 않는다.\n", person, st.Label)
+	fmt.Fprintf(d.stdout, "%s 의 토큰을 저장했다(PC %q). Claude Code 를 다시 시작하라(/restart, Windows 는 /exit 후 claude --continue). 다시 시작하지 않으면 열린 대화는 옛 토큰으로 돌아 메시지가 오지 않는다.\n", person, st.Label)
 	_ = client.SaveOwner(cfg.DataDir, person)
 	if st.Person == "" {
 		fmt.Fprintf(d.stdout, "이 PC 의 이전 토큰 소유자를 알 수 없어 확인하지 못했다 — 저장한 토큰은 %s 의 것이다. 본인이 아니면 콘솔에서 그 토큰(라벨 %q)을 회수하라.\n", person, st.Label)

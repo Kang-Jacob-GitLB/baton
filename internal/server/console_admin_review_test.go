@@ -27,7 +27,7 @@ func TestAdminCannotRegisterAgent(t *testing.T) {
 	if e.hasAudit("session.register {") {
 		t.Fatalf("감사 = %v", e.auditActions())
 	}
-	// 일반 사람은 그대로 등록되고, 관리자에게는 메일을 보낼 수 없다(받을 세션이 없다).
+	// 일반 사람은 그대로 등록되고, 관리자에게는 메시지를 보낼 수 없다(받을 세션이 없다).
 	m := e.register(mt, "m1", "h", "p")
 	if r := e.send(m, map[string]any{"to": []string{"frank.h.p"}}); r.status == 200 {
 		t.Fatalf("관리자에게 발송 = %d %v", r.status, r.body)

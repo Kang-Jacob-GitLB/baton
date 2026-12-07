@@ -27,7 +27,7 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 	// <task-notification> 이거나 baton 힌트를 담았으면 사람 입력이 아니다.
 	human := isHumanPrompt(in.Prompt)
 	if human {
-		// 사람 입력이면 서버 보고 성공 여부와 무관하게 메일 턴 캐시를 지운다.
+		// 사람 입력이면 서버 보고 성공 여부와 무관하게 메시지 턴 캐시를 지운다.
 		// 방금(유예 mailturnGrace 이내) 만들어진 mailturn 은 지우지 않는다. wake 직후 도착한
 		// 사람 입력 경합으로 가드가 벗겨지는 것을 막는다. idle 표식은 항상 지운다.
 		mt := mailturnPath(cfg, in.SessionID)
@@ -38,7 +38,7 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 		}
 		_ = os.Remove(idlePath(cfg, in.SessionID))
 	} else if isRewakePrompt(in.Prompt) {
-		// baton rewake 턴: 대기자의 idle 판정과 별개로 여기서도 메일 턴을 표시한다(이중 장치).
+		// baton rewake 턴: 대기자의 idle 판정과 별개로 여기서도 메시지 턴을 표시한다(이중 장치).
 		_ = client.WriteFile0600(mailturnPath(cfg, in.SessionID), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"))
 	}
 	// join 하지 않은 세션은 서버에 보고하지 않는다(위의 mailturn·idle 정리는 교착 방지라 게이트보다 앞에 둔다).
@@ -54,11 +54,11 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 		return 0
 	}
 	rewake := !human && isRewakePrompt(in.Prompt)
-	// 서버가 연속으로 응답하지 않으면 쿨다운 동안 입력마다 시간 초과를 기다리지 않는다. rewake heartbeat 는 서버의 메일 턴 기록에 필요해 건너뛰지 않는다.
+	// 서버가 연속으로 응답하지 않으면 쿨다운 동안 입력마다 시간 초과를 기다리지 않는다. rewake heartbeat 는 서버의 메시지 턴 기록에 필요해 건너뛰지 않는다.
 	if !rewake && client.ServerDown(cfg.DataDir, time.Now()) {
 		return 0
 	}
-	// 훅 전체 예산은 3초다. rewake heartbeat 는 서버의 메일 턴 기록에 필요하므로 실패하면
+	// 훅 전체 예산은 3초다. rewake heartbeat 는 서버의 메시지 턴 기록에 필요하므로 실패하면
 	// 남은 예산 안에서 한 번 재시도한다. 첫 시도는 1.5초로 제한한다.
 	begin := time.Now()
 	const total = 2500 * time.Millisecond
@@ -67,7 +67,7 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 	}
 	body := map[string]any{"human": human}
 	if rewake {
-		body["mail_turn"] = true // 서버도 이 시점에 메일 턴으로 기록한다.
+		body["mail_turn"] = true // 서버도 이 시점에 메시지 턴으로 기록한다.
 	}
 	attempt := func(d time.Duration) error {
 		ctx, cancel := timeoutCtx(d)
@@ -101,7 +101,7 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 			return 0
 		}
 		if errors.As(err, &ae) && ae.Status == 410 {
-			msg := "baton: 이 세션의 메일 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 다시 쓰려면 /baton:join 으로 등록하라."
+			msg := "baton: 이 세션의 메시지 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 다시 쓰려면 /baton:join 으로 등록하라."
 			// 토큰을 바꾼 뒤(/baton:token) 열려 있던 대화다: 옛 토큰을 회수하면 그 토큰의 세션이 함께 끝나므로 같은 키로 한 번 되살린다.
 			tokenChanged := st.TokenFP != "" && st.TokenFP != client.TokenFP(cfg.Token)
 			if st.EndedBySelf || tokenChanged {
@@ -109,9 +109,9 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 				if reregister(cl, cfg, in, st) {
 					return 0
 				}
-				msg = "baton: 이 대화의 메일 등록을 되살리지 못했다. /baton:join 으로 다시 등록하라."
+				msg = "baton: 이 대화의 메시지 등록을 되살리지 못했다. /baton:join 으로 다시 등록하라."
 				if tokenChanged {
-					msg = "baton: 토큰이 바뀐 뒤 이 대화의 메일 등록을 되살리지 못했다. Claude Code 를 다시 시작(/restart, Windows 는 /exit 후 claude --continue)한 뒤 /baton:join 으로 다시 등록하라."
+					msg = "baton: 토큰이 바뀐 뒤 이 대화의 메시지 등록을 되살리지 못했다. Claude Code 를 다시 시작(/restart, Windows 는 /exit 후 claude --continue)한 뒤 /baton:join 으로 다시 등록하라."
 				}
 			} else {
 				// 관리자 종료·상한 축출을 재개할 때마다 되살리지 않도록 join 기록도 지운다.
@@ -129,7 +129,7 @@ func prompt(in Input, stdout io.Writer, cfg client.Config) int {
 	if resp.Unread > 0 && human {
 		writeJSON(stdout, map[string]any{"hookSpecificOutput": map[string]any{
 			"hookEventName":     "UserPromptSubmit",
-			"additionalContext": fmt.Sprintf("[baton] 읽지 않은 메일 %d건. 사용자가 원하면 baton inbox 도구로 확인한다.", resp.Unread),
+			"additionalContext": fmt.Sprintf("[baton] 읽지 않은 메시지 %d건. 사용자가 원하면 baton inbox 도구로 확인한다.", resp.Unread),
 		}})
 	}
 	return 0

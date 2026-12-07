@@ -467,7 +467,7 @@ func (t *Tx) AckByPerson(id, person string) (found, recipient, updated bool, err
 		return true, false, false, nil
 	}
 	// delivered_at 은 `<사람>.console` 행에만 찍는다(그 행은 inbox 로 배달되지 않는다). Claude 세션 행은 acked_at 만 기록한다:
-	// delivered_at 까지 찍으면 그 세션이 ack 된 메일의 본문을 inbox 로 받지 못한다. DLQ 로 옮겨진 행은 건드리지 않는다.
+	// delivered_at 까지 찍으면 그 세션이 ack 된 메시지의 본문을 inbox 로 받지 못한다. DLQ 로 옮겨진 행은 건드리지 않는다.
 	r, err := t.tx.Exec(`UPDATE recipients SET acked_at=?,
 			delivered_at=CASE WHEN session_name=? AND delivered_at=0 THEN ? ELSE delivered_at END
 		WHERE message_id=? AND person=? AND acked_at=0 AND dlq_reason=''`, ts(t.now), person+".console", ts(t.now), id, person)
@@ -629,7 +629,7 @@ type RecvRow struct {
 	AckRequired bool
 }
 
-// SummaryData 는 since 이후 만들어진 non-system 메일의 발신 수와 수신 행이다.
+// SummaryData 는 since 이후 만들어진 non-system 메시지의 발신 수와 수신 행이다.
 type SummaryData struct {
 	People []string
 	Sent   map[string]int
@@ -691,7 +691,7 @@ type MsgRecv struct {
 	Recv         RecvRow
 }
 
-// MessageRecvRows 는 since 이후 만들어진 non-system 메일과 그 수신 행을 돌려준다(KPI 상태 분류는 호출자가 한다).
+// MessageRecvRows 는 since 이후 만들어진 non-system 메시지와 그 수신 행을 돌려준다(KPI 상태 분류는 호출자가 한다).
 // 전체 스캔을 피하려고 messages_created 인덱스(v7)를 강제한다.
 func (t *Tx) MessageRecvRows(since time.Time) ([]MsgRecv, error) {
 	rows, err := t.tx.Query(`SELECT m.id, m.ack_required, m.expires_at, m.from_sid, r.message_id IS NOT NULL,
@@ -722,12 +722,12 @@ func (t *Tx) MessageRecvRows(since time.Time) ([]MsgRecv, error) {
 // changeWindow 는 변경 커서가 살피는 최근 seq 폭이다(콘솔 첫 쪽 크기와 같다).
 const changeWindow = 200
 
-// ChangeCursor 는 person 에게 보이는 최근 메일·수신 상태·세션 수를 한 문자열로 요약한다(5초 폴링용).
+// ChangeCursor 는 person 에게 보이는 최근 메시지·수신 상태·세션 수를 한 문자열로 요약한다(5초 폴링용).
 // 값이 같으면 콘솔이 다시 그릴 내용이 없다. 본문은 읽지 않으며 해시라서 내용을 드러내지 않는다.
-// 보이는 메일은 system 이 아닌 것 전부와, 내가 수신자인 system 메일이다.
-// 최근 창(non-system 최신 seq 기준 changeWindow 개) 안의 변화는 물론, 창 밖이라도 내가 받은 메일의 전달·읽음·확인 시각은
+// 보이는 메시지는 system 이 아닌 것 전부와, 내가 수신자인 system 메시지가다.
+// 최근 창(non-system 최신 seq 기준 changeWindow 개) 안의 변화는 물론, 창 밖이라도 내가 받은 메시지의 전달·읽음·확인 시각은
 // 인덱스 MAX 로, 내가 보낸 최근 changeWindow 통의 수신 상태는 따로 요약한다.
-// 한계: 창 밖 메일이 만료로 거부(dlq)되는 변화는 내가 보낸 최근 changeWindow 통 밖이면 반영하지 않는다(다음 목록 갱신 때 보인다).
+// 한계: 창 밖 메시지가 만료로 거부(dlq)되는 변화는 내가 보낸 최근 changeWindow 통 밖이면 반영하지 않는다(다음 목록 갱신 때 보인다).
 // 타임스탬프는 나노초라 SUM 하면 int64 가 넘치므로(SQLite integer overflow) 건수(x<>0)와 MAX 로만 요약한다.
 func (t *Tx) ChangeCursor(person string) (string, error) {
 	var msgs, maxSeq, rows, del, delMax, rd, rdMax, ak, akMax, dlq, exp, hop, live, maxSID int64
@@ -745,7 +745,7 @@ func (t *Tx) ChangeCursor(person string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// 내가 받은 메일 전체의 수신 상태 변화: 시각은 늘기만 하므로 MAX 만 본다(recipients_person_* 인덱스로 O(log N)).
+	// 내가 받은 메시지 전체의 수신 상태 변화: 시각은 늘기만 하므로 MAX 만 본다(recipients_person_* 인덱스로 O(log N)).
 	var inDel, inRd, inAk int64
 	if err := t.tx.QueryRow(`SELECT
 		COALESCE((SELECT MAX(delivered_at) FROM recipients WHERE person=?),0),
@@ -753,7 +753,7 @@ func (t *Tx) ChangeCursor(person string) (string, error) {
 		COALESCE((SELECT MAX(acked_at) FROM recipients WHERE person=?),0)`, person, person, person).Scan(&inDel, &inRd, &inAk); err != nil {
 		return "", err
 	}
-	// 내가 보낸 최근 changeWindow 통의 수신 상태(상대의 읽음·확인·거부). 더 오래된 보낸 메일의 변화는 한계로 둔다.
+	// 내가 보낸 최근 changeWindow 통의 수신 상태(상대의 읽음·확인·거부). 더 오래된 보낸 메시지의 변화는 한계로 둔다.
 	var outDel, outRd, outAk, outDlq int64
 	if err := t.tx.QueryRow(`SELECT COALESCE(MAX(r.delivered_at),0), COALESCE(MAX(r.read_at),0), COALESCE(MAX(r.acked_at),0), COALESCE(SUM(r.dlq_reason<>''),0)
 		FROM (SELECT id FROM messages INDEXED BY messages_from_person WHERE from_person=? AND kind<>'system' ORDER BY seq DESC LIMIT ?) m JOIN recipients r ON r.message_id=m.id`,

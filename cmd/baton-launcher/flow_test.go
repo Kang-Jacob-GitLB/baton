@@ -216,7 +216,7 @@ func TestNoBinaryTable(t *testing.T) {
 		t.Errorf("bridge 스텁: %d %s", code, r.out.String())
 	}
 	// launcher version.
-	if code := r.run("launcher", "version"); code != 0 || r.out.String() != "launcher=L4 abi=1\n" {
+	if code := r.run("launcher", "version"); code != 0 || r.out.String() != "launcher=L5 abi=1\n" {
 		t.Errorf("launcher version: %d %q", code, r.out.String())
 	}
 }
@@ -661,7 +661,7 @@ func hookJSON(sid string) string {
 	return `{"session_id":"` + sid + `","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`
 }
 
-const wantDeny = "baton: 본 바이너리가 없어 메일 턴 가드를 확인할 수 없다. 사람이 메시지를 입력하면 풀린다. 사용자에게 알려라."
+const wantDeny = "baton: 본 바이너리가 없어 메시지 턴 가드를 확인할 수 없다. 사람이 메시지를 입력하면 풀린다. 사용자에게 알려라."
 
 // assertPretool 은 hook pretool 의 결과가 deny 인지 조용한 통과인지 확인한다. 어느 쪽이든 exit 0 이다.
 func (r *rig) assertPretool(label, stdin string, wantBlock bool) {
@@ -753,7 +753,8 @@ func TestPromptNoBinaryClearsOwnMailturn(t *testing.T) {
 	os.WriteFile(filepath.Join(r.data, "idle", "s1"), nil, 0o600)
 
 	prompt("s1", "<task-notification>x")
-	prompt("s1", "baton: 새 메일이 도착했다. ...")
+	prompt("s1", "baton: 새 메시지가 도착했다. ...")
+	prompt("s1", "baton: 새 메일이 도착했다. ...") // 하위 호환: 0.3.7 이하 문구
 	if !fileExists(filepath.Join(mt, "s1")) {
 		t.Fatal("사람 입력이 아니면 지우지 않는다")
 	}

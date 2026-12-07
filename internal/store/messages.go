@@ -317,7 +317,7 @@ func (t *Tx) UnreadCount(name string) (int, error) {
 const MaxInboxBytes = 4<<20 - 8<<10 // 응답 래퍼 여유 8KiB
 
 // Inbox 는 세션 앞 미읽음 메시지를 돌려주고 delivered_at 을 기록한다.
-// 아직 배달되지 않은 메일을 먼저(seq 순), 남는 자리에 배달됐지만 ack 대기 중인 메일을 채운다.
+// 아직 배달되지 않은 메시지를 먼저(seq 순), 남는 자리에 배달됐지만 ack 대기 중인 메시지를 채운다.
 // 전체 바이트 상한 안에 든 건만 돌려주고 그 건만 배달 처리한다.
 func (t *Tx) Inbox(name string, limit int) ([]Message, error) {
 	return t.InboxSized(name, limit, nil)
@@ -411,7 +411,7 @@ func (t *Tx) PendingWake(name string, afterSeq int64) (count int, maxSeq int64, 
 	return
 }
 
-// SetWake 는 wake 를 기록한다(커서 전진, last_notified_at=now). 메일 턴 판정용 last_wake_at 은 건드리지 않는다
+// SetWake 는 wake 를 기록한다(커서 전진, last_notified_at=now). 메시지 턴 판정용 last_wake_at 은 건드리지 않는다
 // (클라이언트가 heartbeat mail_turn 으로 보고한다). 커서가 expect 일 때만 반영하고 반영 여부를 돌려준다.
 func (t *Tx) SetWake(sid, expectCursor, newCursor int64) (bool, error) {
 	r, err := t.tx.Exec(`UPDATE sessions SET wake_cursor=?, last_notified_at=? WHERE id=? AND wake_cursor=?`,
@@ -473,8 +473,8 @@ func (t *Tx) ExpireSweep() (int, error) {
 			return 0, err
 		}
 		if m.FromSID > 0 {
-			text := fmt.Sprintf("메일 %s(제목: %s)가 TTL 안에 배달되지 않아 만료됐다. 미배달 수신자: %v", m.ID, m.Subject, dead)
-			if _, err := t.InsertSystem(m.ThreadID, m.FromSession, "메일 만료", text, m.AIHop); err != nil {
+			text := fmt.Sprintf("메시지 %s(제목: %s)가 TTL 안에 배달되지 않아 만료됐다. 미배달 수신자: %v", m.ID, m.Subject, dead)
+			if _, err := t.InsertSystem(m.ThreadID, m.FromSession, "메시지 만료", text, m.AIHop); err != nil {
 				return 0, err
 			}
 		}
@@ -532,16 +532,16 @@ func (t *Tx) DeadLetterFor(name, reason, why, cause string) (int, error) {
 					readByHuman = true
 				}
 			}
-			// 사람이 콘솔에서 이미 읽은 ack 불요 메일은 반송 알림을 보내지 않는다. 행은 위에서 DLQ 로 옮겼으니
+			// 사람이 콘솔에서 이미 읽은 ack 불요 메시지는 반송 알림을 보내지 않는다. 행은 위에서 DLQ 로 옮겼으니
 			// 같은 이름의 새 세션이 이어받지 않고, 콘솔 상태는 read 로 남는다(consoleState).
 			if readByHuman && !m.AckRequired {
 				continue
 			}
-			text := fmt.Sprintf("메일 %s(제목: %s)를 %s 배달하지 못했다. 수신 세션: %s", m.ID, m.Subject, why, name)
+			text := fmt.Sprintf("메시지 %s(제목: %s)를 %s 배달하지 못했다. 수신 세션: %s", m.ID, m.Subject, why, name)
 			if delivered {
-				text = fmt.Sprintf("메일 %s(제목: %s)는 확인(ack)받지 못한 채 수신 세션 %s 이(가) 정리됐다. 사유: %s", m.ID, m.Subject, name, cause)
+				text = fmt.Sprintf("메시지 %s(제목: %s)는 확인(ack)받지 못한 채 수신 세션 %s 이(가) 정리됐다. 사유: %s", m.ID, m.Subject, name, cause)
 			}
-			if _, err := t.InsertSystem(m.ThreadID, m.FromSession, "메일 반송", text, m.AIHop); err != nil {
+			if _, err := t.InsertSystem(m.ThreadID, m.FromSession, "메시지 반송", text, m.AIHop); err != nil {
 				return 0, err
 			}
 		}

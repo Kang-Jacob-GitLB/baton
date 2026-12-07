@@ -76,7 +76,7 @@ func TestIconSVGSafe(t *testing.T) {
 // 수동 세션 등록(플러그인 0.3.0~): 설치 단계와 사용 안내가 /baton:join 을 안내하고, 로그인 화면에는 토큰 처음 설정 섹션이 없다.
 func TestJoinGuidanceAndNoLoginSetup(t *testing.T) {
 	js := readAsset(t, "app.js")
-	for _, want := range []string{"/baton:join", "/baton:leave", "메일 받을 세션 등록"} {
+	for _, want := range []string{"/baton:join", "/baton:leave", "메시지 받을 세션 등록"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js 에 %q 안내가 없다", want)
 		}
@@ -95,13 +95,13 @@ func TestTokenPanelGuidesBatonToken(t *testing.T) {
 	}
 }
 
-// 첫 /restart 한 번에 메일 도구가 켜진다. "한 번 더 /restart" 라는 옛 안내가 남지 않는다.
+// 첫 /restart 한 번에 메시지 도구가 켜진다. "한 번 더 /restart" 라는 옛 안내가 남지 않는다.
 func TestNoSecondRestartGuidance(t *testing.T) {
 	js := readAsset(t, "app.js")
 	if strings.Contains(js, "한 번 더") {
 		t.Error("app.js 에 '한 번 더' 재시작 안내가 남아 있다")
 	}
-	for _, want := range []string{"바로 메일 도구가 켜집니다", "plugin:baton:mail"} {
+	for _, want := range []string{"바로 메시지 도구가 켜집니다", "plugin:baton:mail"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js 에 %q 안내가 없다", want)
 		}
@@ -133,7 +133,7 @@ func TestAutoRefreshRobustness(t *testing.T) {
 	for _, want := range []string{
 		"if (rows[m.id]) return;",          // load: 중복은 행 기준
 		"if (!rows[m.id]) added.push",      // mergeFresh: 새 행 기준
-		"if (id !== sel) delete items[id]", // 선택한 메일의 items 는 지우지 않는다
+		"if (id !== sel) delete items[id]", // 선택한 메시지의 items 는 지우지 않는다
 		"loadKpi(true)",                    // 폴링 촉발 KPI 는 제한된다
 		"30000 - (Date.now() - kpiAt)",     // 30초에 한 번
 		"ok !== false",                     // 성공일 때만 커서 확정
@@ -184,7 +184,7 @@ func TestSessionListUI(t *testing.T) {
 		t.Error("계정 화면에 옛 '등록된 세션 N개' 문구가 남았다")
 	}
 	css := readAsset(t, "app.css")
-	if !strings.Contains(css, ".stbl") {
+	if !strings.Contains(css, ".bt-table") {
 		t.Error("app.css 에 세션 표 스타일이 없다")
 	}
 }
@@ -203,9 +203,31 @@ func TestGuideSPANavigation(t *testing.T) {
 		}
 	}
 	css := readAsset(t, "app.css")
-	for _, want := range []string{".ga-svg", ".auth.split", ".ga-flows"} {
+	for _, want := range []string{".bt-garch", ".bt-two", ".bt-install"} {
 		if !strings.Contains(css, want) {
 			t.Errorf("app.css 에 %q 가 없다", want)
 		}
+	}
+}
+
+// 확인은 window.confirm 이 아니라 <dialog class="bt-dialog"> 로 받는다(첫 포커스 취소, Esc 취소). 토스트는 경고 변형이 있다.
+func TestConfirmDialogUI(t *testing.T) {
+	js := readAsset(t, "app.js")
+	if strings.Contains(js, "window.confirm") || strings.Contains(js, " confirm(") {
+		t.Error("app.js 에 window.confirm 이 남았다")
+	}
+	for _, want := range []string{"function confirmDialog", "showModal()", "'bt-dialog'", "function closeDialog", "is-warn"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다", want)
+		}
+	}
+	css := readAsset(t, "app.css")
+	for _, want := range []string{".bt-dialog", ".bt-dialog::backdrop", ".bt-toast.is-warn"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css 에 %q 가 없다", want)
+		}
+	}
+	if strings.Contains(css, "dashed") || strings.Contains(css, "dotted") {
+		t.Error("app.css 에 점선이 있다(디자인 시스템은 점선을 쓰지 않는다)")
 	}
 }

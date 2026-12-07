@@ -208,7 +208,7 @@ func getWait(t *testing.T, ts *httptest.Server, tok, key string) (int, string) {
 	return r.StatusCode, string(b)
 }
 
-// SetWake 직전에 밀려난 대기자는 wake 를 기록하지 않고, 새 대기자가 그 메일로 깨어난다.
+// SetWake 직전에 밀려난 대기자는 wake 를 기록하지 않고, 새 대기자가 그 메시지로 깨어난다.
 func TestWaitSupersededBeforeSetWake(t *testing.T) {
 	s, db, ts, toks, keys := internalEnv(t)
 	if c := post(t, ts, toks[0], keys[0], `{"to":["grace"],"kind":"info","subject":"s","text":"t"}`); c != 201 {

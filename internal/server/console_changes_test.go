@@ -27,7 +27,7 @@ func TestConsoleChangesCursor(t *testing.T) {
 	id := r.body["id"].(string)
 	c1 := cur(cc)
 	if c1 == c0 {
-		t.Fatal("새 메일에 cursor 가 그대로")
+		t.Fatal("새 메시지에 cursor 가 그대로")
 	}
 	// 수신 상태가 바뀌면(콘솔에서 읽음) 바뀐다.
 	if x := e.get(mc, "/console/api/messages/"+id); x.status != 200 {

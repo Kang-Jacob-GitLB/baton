@@ -64,9 +64,10 @@ func TestIsRewakePrompt(t *testing.T) {
 		want bool
 	}{
 		{"<task-notification>\nStop hook blocking error: " + WakeHint + "\n</task-notification>", true},
-		{"  <task-notification>x baton: 새 메일이 도착했다", true},
+		{"  <task-notification>x baton: 새 메시지가 도착했다", true},
 		{"<task-notification>다른 알림</task-notification>", false},
-		{"baton: 새 메일이 도착했다 (래퍼가 바뀐 경우)", true},
+		{"baton: 새 메시지가 도착했다 (래퍼가 바뀐 경우)", true},
+		{"baton: 새 메일이 도착했다 (하위 호환: 0.3.7 이하 문구)", true},
 		{"<system-reminder>Stop hook blocking error: " + WakeHint + "</system-reminder>", true},
 		{"", false},
 	}
@@ -123,7 +124,7 @@ func TestPromptHeartbeat(t *testing.T) {
 	if gotMail[1] {
 		t.Fatal("사람 턴에 mail_turn")
 	}
-	if len(gotHuman) != 2 || !gotHuman[1] || !strings.Contains(out, "읽지 않은 메일 3건") {
+	if len(gotHuman) != 2 || !gotHuman[1] || !strings.Contains(out, "읽지 않은 메시지 3건") {
 		t.Fatalf("human: %v %q", gotHuman, out)
 	}
 	if _, err := os.Stat(mt); !os.IsNotExist(err) {
@@ -163,24 +164,24 @@ func TestPretool(t *testing.T) {
 		{"사람 턴 send ref 없음", false, p + "send", json.RawMessage(`{}`), "deny"},
 		{"사람 턴 inbox ref 불일치", false, p + "inbox", other, "deny"},
 		{"사람 턴 ack ref 불일치", false, p + "ack", other, "deny"},
-		{"메일 턴 Bash", true, "Bash", nil, "deny"},
-		{"메일 턴 Read", true, "Read", nil, "deny"},
-		{"메일 턴 ToolSearch", true, "ToolSearch", nil, ""},
+		{"메시지 턴 Bash", true, "Bash", nil, "deny"},
+		{"메시지 턴 Read", true, "Read", nil, "deny"},
+		{"메시지 턴 ToolSearch", true, "ToolSearch", nil, ""},
 		{"사람 턴 inbox 는 allow 금지", false, p + "inbox", ok, ""},
 		{"사람 턴 whoami 는 allow 금지", false, p + "whoami", ok, ""},
-		{"메일 턴 session_ref 대소문자 키", true, p + "inbox", json.RawMessage(`{"session_ref":"` + sid + `","Session_Ref":"other"}`), "deny"},
+		{"메시지 턴 session_ref 대소문자 키", true, p + "inbox", json.RawMessage(`{"session_ref":"` + sid + `","Session_Ref":"other"}`), "deny"},
 		{"사람 턴 session_ref 중복 키", false, p + "send", json.RawMessage(`{"session_ref":"other","session_ref":"` + sid + `"}`), "deny"},
 		{"사람 턴 대문자 키만", false, p + "ack", json.RawMessage(`{"SESSION_REF":"` + sid + `"}`), "deny"},
-		{"메일 턴 inbox", true, p + "inbox", ok, "allow"},
-		{"메일 턴 inbox ref 불일치", true, p + "inbox", other, "deny"},
-		{"메일 턴 ack", true, p + "ack", ok, ""},
-		{"메일 턴 directory", true, p + "directory", ok, "allow"},
-		{"메일 턴 status 불허", true, p + "status", ok, "deny"},
-		{"메일 턴 send 는 ask", true, p + "send", ok, "ask"},
-		{"메일 턴 reply 는 ask", true, p + "reply", ok, "ask"},
-		{"메일 턴 reply 불일치", true, p + "reply", other, "deny"},
-		{"메일 턴 다른 MCP", true, "mcp__other__inbox", ok, "deny"},
-		{"메일 턴 접두 다른 baton", true, "mcp__baton__whoami", ok, "deny"},
+		{"메시지 턴 inbox", true, p + "inbox", ok, "allow"},
+		{"메시지 턴 inbox ref 불일치", true, p + "inbox", other, "deny"},
+		{"메시지 턴 ack", true, p + "ack", ok, ""},
+		{"메시지 턴 directory", true, p + "directory", ok, "allow"},
+		{"메시지 턴 status 불허", true, p + "status", ok, "deny"},
+		{"메시지 턴 send 는 ask", true, p + "send", ok, "ask"},
+		{"메시지 턴 reply 는 ask", true, p + "reply", ok, "ask"},
+		{"메시지 턴 reply 불일치", true, p + "reply", other, "deny"},
+		{"메시지 턴 다른 MCP", true, "mcp__other__inbox", ok, "deny"},
+		{"메시지 턴 접두 다른 baton", true, "mcp__baton__whoami", ok, "deny"},
 	}
 	for _, c := range cases {
 		os.RemoveAll(filepath.Join(cfg.DataDir, "mailturn"))
@@ -611,7 +612,7 @@ func TestSessionStartIneligibleTranscript(t *testing.T) {
 
 func TestSessionStartSessionLimitNotice(t *testing.T) {
 	for code, want := range map[string]string{
-		"too_many_sessions": "세션 상한(16)에 걸려 이 세션은 메일이 꺼져 있다. 관리자에게 알리거나 다른 세션을 종료한 뒤 /baton:join 으로 다시 등록하라.",
+		"too_many_sessions": "세션 상한(16)에 걸려 이 세션은 메시지가 꺼져 있다. 관리자에게 알리거나 다른 세션을 종료한 뒤 /baton:join 으로 다시 등록하라.",
 		"rate_limited":      "rate_limited",
 	} {
 		cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) {
@@ -786,7 +787,7 @@ func TestSessionStartAndWaitSkipSDKEntrypoint(t *testing.T) {
 func TestPromptNotifiesEndedSession(t *testing.T) {
 	cfg := fakeCfg(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(410) })
 	_, out, _ := runHook(t, "prompt", Input{SessionID: sid, Prompt: "hi"}, cfg)
-	if !strings.Contains(out, "메일 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 다시 쓰려면 /baton:join 으로 등록하라.") {
+	if !strings.Contains(out, "메시지 등록이 종료됐다(정리·상한 축출·관리자 종료 등). 다시 쓰려면 /baton:join 으로 등록하라.") {
 		t.Fatal(out)
 	}
 }
@@ -1535,7 +1536,7 @@ func TestPretoolJoinLeaveDeniedInMailTurn(t *testing.T) {
 	for _, tool := range []string{"join", "leave"} {
 		_, out, _ := runHook(t, "pretool", Input{SessionID: sid, ToolName: p + tool, ToolInput: json.RawMessage(`{"session_ref":"` + sid + `"}`), PermissionMode: "default"}, cfg)
 		if !strings.Contains(out, `"permissionDecision":"deny"`) {
-			t.Errorf("%s: 메일 턴에서 허용됐다: %s", tool, out)
+			t.Errorf("%s: 메시지 턴에서 허용됐다: %s", tool, out)
 		}
 	}
 }

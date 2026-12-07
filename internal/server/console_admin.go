@@ -381,7 +381,7 @@ func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request, c *req
 
 const kpiDefaultDays = 1
 
-// handleConsoleKPI 는 팀 현황 상단 숫자 띠다. 최근 days*24시간에 만들어진 non-system 메일을 메시지 단위로 센다.
+// handleConsoleKPI 는 팀 현황 상단 숫자 띠다. 최근 days*24시간에 만들어진 non-system 메시지를 1건 단위로 센다.
 func (s *Server) handleConsoleKPI(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	days, ok := daysParam(w, r, kpiDefaultDays)
 	if !ok {
