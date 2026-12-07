@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -176,7 +177,7 @@ func errText(err error) string {
 				out += "\n- " + name
 			}
 		}
-		if ae.Code == "recipient_not_found" {
+		if ae.Code == "recipient_not_found" { // recipient_admin 에는 붙이지 않는다
 			out += "\n상대가 세션에서 /baton:join 해야 받을 수 있다."
 		}
 		switch ae.Status {
@@ -499,14 +500,28 @@ func (s *Server) post(ctx context.Context, cl *client.Client, key string, body m
 		To       []string `json:"to"`
 		Queued   []string `json:"queued"`
 		Ended    []string `json:"ended"`
+		Fallback []string `json:"console_fallback"`
 		AIHop    int      `json:"ai_hop"`
 	}
 	if err := cl.Do(ctx, "POST", "/v1/messages", key, body, &resp); err != nil {
 		return "", err
 	}
 	out := fmt.Sprintf("전송 완료 id=%s thread=%s to=%s", resp.ID, resp.ThreadID, strings.Join(resp.To, ","))
-	if len(resp.Queued) > 0 {
-		out += " (오프라인 대기: " + strings.Join(resp.Queued, ",") + ")"
+	var queued []string // 폴백으로 푼 콘솔 수신함은 오프라인 대기가 아니라 아래 안내로 알린다
+	for _, n := range resp.Queued {
+		if !slices.Contains(resp.Fallback, n) {
+			queued = append(queued, n)
+		}
+	}
+	if len(queued) > 0 {
+		out += " (오프라인 대기: " + strings.Join(queued, ",") + ")"
+	}
+	if len(resp.Fallback) > 0 { // 서버가 세션 없는 사람을 콘솔 수신함으로 푼 경우만 알린다
+		var who []string
+		for _, n := range resp.Fallback {
+			who = append(who, strings.TrimSuffix(n, ".console"))
+		}
+		out += "\n받을 세션이 없어 " + strings.Join(who, ",") + " 의 콘솔 수신함으로 보냈다(사람이 콘솔에서 읽는다. 세션은 깨우지 않는다)."
 	}
 	if len(resp.Ended) > 0 {
 		out += "\n주의: 종료된 세션 앞으로 보냈다(" + strings.Join(resp.Ended, ",") + "). 같은 이름으로 다시 등록되는 세션이 없으면 아무도 읽지 않고 만료된다. 급하면 사람 이름이나 person.host.project 로 다시 보내라."

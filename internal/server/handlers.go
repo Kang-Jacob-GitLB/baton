@@ -173,6 +173,8 @@ type sendResp struct {
 	Ended []string `json:"ended,omitempty"`
 	// Skipped 는 콘솔 답장에서 비활성(퇴사) 수신자라 뺀 이름이다.
 	Skipped []string `json:"skipped,omitempty"`
+	// ConsoleFallback 는 사람 이름만 적었는데 살아 있는 세션이 없어 서버가 `<사람>.console` 로 푼 수신자다.
+	ConsoleFallback []string `json:"console_fallback,omitempty"`
 }
 
 const (
@@ -265,6 +267,21 @@ func (s *Server) rejectNoTx(c *reqCtx, action string, detail map[string]any) {
 	})
 }
 
+// consoleFallbackOf 는 저장된 메시지에서 폴백으로 풀린 콘솔 수신자를 되살린다(dedup 재응답용).
+// reply_to 가 없는 메시지의 `.console` 수신자는 사용자가 직접 적을 수 없으니 반드시 폴백이고, reply_to 가 있으면 원래 답장 경로다.
+func consoleFallbackOf(m store.Message) []string {
+	if m.ReplyTo != "" {
+		return nil
+	}
+	var out []string
+	for _, n := range m.To {
+		if consoleRe.MatchString(n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // dedupHit 는 읽기 전용으로 dedup_key 일치를 찾는다. 일치하면 게이트와 무관하게 기존 id 를 돌려준다.
 func (s *Server) dedupHit(c *reqCtx, key string) (sendResp, bool, error) {
 	var resp sendResp
@@ -282,7 +299,7 @@ func (s *Server) dedupHit(c *reqCtx, key string) (sendResp, bool, error) {
 		if err != nil {
 			return err
 		}
-		resp, hit = sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To)}, true
+		resp, hit = sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To), ConsoleFallback: consoleFallbackOf(m)}, true
 		return nil
 	})
 	return resp, hit, err
@@ -492,13 +509,13 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 	}
 
 	// 2. 수신자 해석
-	names, e := resolveRecipients(tx, req.To)
+	names, fallback, e := resolveRecipients(tx, req.To)
 	if e != nil {
 		return fail(e)
 	}
 	if threadID == "" { // 콘솔 수신함은 기존 스레드의 답장만 받는다
-		for _, n := range names {
-			if strings.HasSuffix(n, ".console") {
+		for _, n := range req.To { // 사용자가 직접 적은 경우만 막는다(세션 없는 사람 폴백은 resolve 가 붙인다)
+			if consoleRe.MatchString(strings.ToLower(strings.TrimSpace(n))) {
 				return bad("invalid_recipient", "<사람>.console 은 reply_to 가 있는 답장의 수신자로만 쓸 수 있다")
 			}
 		}
@@ -518,7 +535,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 				if err != nil {
 					return dberr(err)
 				}
-				return sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To)}, http.StatusOK, false, nil
+				return sendResp{ID: m.ID, ThreadID: m.ThreadID, To: m.To, Queued: q, AIHop: m.AIHop, Ended: endedOf(tx, m.To), ConsoleFallback: consoleFallbackOf(m)}, http.StatusOK, false, nil
 			}
 		}
 	}
@@ -717,7 +734,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 	if err != nil {
 		return dberr(err)
 	}
-	return sendResp{ID: id, ThreadID: threadID, To: names, Queued: q, AIHop: newHop, Ended: endedOf(tx, names)}, http.StatusCreated, true, nil
+	return sendResp{ID: id, ThreadID: threadID, To: names, Queued: q, AIHop: newHop, Ended: endedOf(tx, names), ConsoleFallback: fallback}, http.StatusCreated, true, nil
 }
 
 // endedOf 는 이름을 쥔 세션이 이미 종료된 수신자 이름들이다(없으면 nil). 조회 오류는 안내 필드일 뿐이라 무시한다.

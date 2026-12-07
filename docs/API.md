@@ -36,7 +36,7 @@ person당 살아 있는 세션 16개 상한: 닿으면 가장 오래된 idle 세
 요청 `{"to":["grace"|"grace.ws01.web"|"grace.ws01.web#2"],"kind":"info|handoff|question|reply","subject":"..","text":"..","reply_to":"<id>"?,"ack_required":bool,"ttl_seconds":int?,"dedup_key":"..."?,"mail_turn":bool?}` (요청 본문 상한 224KiB — JSON 이스케이프로 최대 6배 부풂. `mail_turn`은 bridge가 로컬 `mailturn/` 파일이 있을 때 넣는다)
 서버 처리 순서(PLAN 5.3):
 1. from = 토큰 person + session_key 세션. 요청의 from 계열 필드는 무시.
-2. to 해석(PLAN 5.6): 정식 이름 그대로 / 3부분이면 살아 있는 세션 1개→그것, 여럿→#1 / 사람만이면 살아 있는 세션 정확히 1개일 때만, 여럿이면 409 `ambiguous_recipient` + candidates, 0개면 404. 없는 사람·이름 404. 수신자 최대 4.
+2. to 해석(PLAN 5.6): 정식 이름 그대로 / 3부분이면 살아 있는 세션 1개→그것, 여럿→#1 / 사람만이면 살아 있는 세션 정확히 1개일 때만, 여럿이면 409 `ambiguous_recipient` + candidates, 0개면 그 사람의 콘솔 수신함 `<사람>.console` 로 푼다(응답 `to` 에 그대로 보이고, 폴백으로 푼 이름은 응답 `console_fallback` 배열에도 담긴다. 없으면 생략). 관리자 계정은 폴백 없이 404 `recipient_admin`("관리자 계정에는 메시지를 보낼 수 없다"), 콘솔 비밀번호가 없어 로그인할 수 없는 사람은 폴백 없이 404 `recipient_not_found`. 정식 이름·3부분인데 대상이 없으면 404 `recipient_not_found`(폴백 없음). 없는 사람 404. 사용자가 `<사람>.console` 을 직접 적으면 `reply_to` 가 있을 때만 허용한다(없으면 400 `invalid_recipient`). 수신자 최대 4.
 3. dedup: (person, dedup_key) 기존 있으면 200 + 기존 id.
 0. (트랜잭션 밖, 이 순서) ① 동시 실행 상한(세션 2·사람 4·서버 32, 본문 디코드 전) → ② 본문 디코드(224KiB, ReadTimeout 30초) → ③ dedup 선조회(일치하면 형식 검증·한도와 무관하게 200 + 기존 id) → ④ 정규화(Cf·Cc 제거, \n·\t 제외)·DLP 탐지(원문·정규화·저장본·잡음 제거 사본)·무해화·길이 → ⑤ DLP 일치가 메모리 활성 토큰 집합에 없으면(가짜 패턴) DB 없이 422(한도 초과면 429) → ⑥ 메모리 게이트(저장 성공+DLP 거부 수, 세션 20·사람 40/10분, 초과 429 — 4xx 입력 오류는 세지 않음). 게이트·동시 실행 429도 (person, action)별 1분 1행 감사. 그 뒤 트랜잭션 안에서 아래 1~8.
 4. DLP(길이 검사보다 먼저, 원문과 최종 저장 형태 모두 검사. 고유 일치 앞 64개는 rate·개수와 무관하게 회수 조회, 8개 초과면 422): subject·text에 `btk_[a-z0-9]+_[A-Za-z0-9_-]{43}` 패턴 있으면 422 `dlp_blocked`(활성 토큰과 해시 일치 시 그 토큰 자동 회수). 초대 코드 패턴 `bt[ir]_[A-Za-z0-9_-]{43}`(가입 `bti_`·재설정 `btr_`)도 같이 422 로 거부하고, 해시가 대기 중인 초대(미사용·미폐기·미만료)와 일치하면 그 초대를 폐기하고 `invite.dlp_revoked` 를 감사한다(가짜 패턴은 DB 없이 거부).
@@ -45,7 +45,7 @@ person당 살아 있는 세션 16개 상한: 닿으면 가장 오래된 idle 세
 7. 제한: subject ≤120자(제어문자 제거), text ≤32KiB(무해화 후 저장값 기준으로도 재확인). subject는 Cc·Cf·Zl·Zp 제거. 본문·제목 표식은 Cf 제거·전각/하이픈 변형을 접은 사본으로 판정하고, 원문에서 Cf를 지우고 `<`·`>`·`＜`·`＞`를 `‹`·`›`로 바꾸며 `TEAMMAIL`·`BATON-DATA` 단어 앞에 `‹‹‹`를 붙인다(NFKC 전체 정규화는 하지 않음 — 표준 라이브러리 한정).
 8. 저장(WAL, synchronous=FULL), 감사 로그, 수신 세션 /wait 깨움.
 - reply_to는 같은 스레드의 기존 id만. 새 스레드면 thread_id=id. kind=reply는 reply_to 필수.
-응답 201 `{"id":"<ULID>","thread_id":"..","to":["정식 이름"],"queued":[..오프라인 수신자..],"ai_hop":N,"ended":[..종료된 세션 이름..]}`(`ended` 는 있을 때만: 수신자 중 이름을 쥔 세션이 이미 종료된 것. 같은 이름을 승계하는 새 세션이 없으면 읽는 사람이 없으니 브리지가 사용자에게 알린다)
+응답 201 `{"id":"<ULID>","thread_id":"..","to":["정식 이름"],"queued":[..오프라인 수신자..],"ai_hop":N,"ended":[..종료된 세션 이름..],"console_fallback":[..]}`(`console_fallback` 도 있을 때만: 사람 이름만 적어 서버가 `<사람>.console` 로 푼 수신자. dedup 200 응답에도 같은 규칙으로 들어간다. `ended` 는 있을 때만: 수신자 중 이름을 쥔 세션이 이미 종료된 것. 같은 이름을 승계하는 새 세션이 없으면 읽는 사람이 없으니 브리지가 사용자에게 알린다)
 
 ### GET /v1/inbox?limit=20  (X-Baton-Session)
 그 세션 앞으로 온 미읽음(delivered_at null 또는 acked 전) 목록. 미배달을 먼저, 그다음 ack 대기. 응답 전체 4MiB(실제 JSON 인코딩 크기) 안에 든 건만 반환·배달 처리. 반환 시 delivered_at 기록.
@@ -163,7 +163,7 @@ JSON-RPC 2.0 줄 단위. `initialize`(protocolVersion은 클라이언트 요청 
 session_ref → `sessions/<ref>.json`에서 session_key. join하지 않은 세션이면 `join`·`whoami` 외 도구는 오류 "이 세션은 baton에 등록돼 있지 않다. 사용자가 /baton:join 하면 쓸 수 있다."(`whoami`는 오류 없이 미등록과 바이너리 정보를 낸다). 미등록 `whoami` 는 `server_check=<값>` 한 줄을 더 낸다. 등록 없이 토큰만으로 `GET /v1/directory`(5초)를 불러 서버·토큰·CA 를 확인하며, 세션을 만들거나 드러내지 않는다. 값: `ok`, `token_invalid`(401, "콘솔에서 토큰을 재발급받아 /baton:token 으로 바꿔라"), `unreachable`(서버 응답 없음·네트워크 오류, "server_url·네트워크 확인"), `ca_mismatch`(CA 지문 불일치, "/plugin 에서 ca_sha256 설정을 확인하라"), `config_error`(클라이언트 설정 오류, 괄호에 원인), `error`(그 밖의 서버 오류 응답, 괄호에 `<status> <code>`). 등록된 세션의 `whoami` 에는 이 줄이 없다.
 `join` 의 고정 오류 문구는 네 가지다: `seen` 기록이 없고 `CLAUDE_CODE_ENTRYPOINT` 가 `sdk*` 이면 "이 세션(-p·SDK)은 등록할 수 없다.", 그 밖에 `seen` 기록이 없으면 "이 세션의 시작 기록이 없다. 세션을 재시작한 뒤 다시 /baton:join 하라.", 등록 중 CA 지문 불일치는 "baton CA 지문이 맞지 않는다. /plugin 에서 ca_sha256 설정을 확인하라.", 연결 실패(네트워크 오류·시간 초과)는 "baton 서버에 연결할 수 없다(server_url·네트워크 확인).". 서버가 돌려준 오류(APIError)는 서버 메시지를 그대로 쓰고, 그 밖의 오류는 오류 텍스트를 그대로 낸다.
 `POST /v1/messages` 의 수신자가 비활성(퇴사) 사람이면 사람 이름·콘솔 수신함·정식 세션 이름 어느 형태든 404 `person_disabled`("퇴사·비활성 사람에게는 보낼 수 없다")이다(`recipient_not_found` 와 달리 "/baton:join" 안내는 붙지 않는다).
-`send`·`reply` 가 서버 `recipient_not_found` 를 받으면 오류 메시지 끝에 줄을 바꿔 "상대가 세션에서 /baton:join 해야 받을 수 있다."를 덧붙인다.
+`send`·`reply` 가 서버 `recipient_not_found` 를 받으면 오류 메시지 끝에 줄을 바꿔 "상대가 세션에서 /baton:join 해야 받을 수 있다."를 덧붙인다. 응답 `console_fallback` 이 있으면(받을 세션이 없어 서버가 콘솔 수신함으로 푼 경우만) 결과에 "받을 세션이 없어 <사람> 의 콘솔 수신함으로 보냈다(사람이 콘솔에서 읽는다…)" 줄을 덧붙이고, 그 이름은 "오프라인 대기"에 세지 않는다. 원래 답장 경로(`.console` 에 `reply_to`)는 예전처럼 표시한다. `recipient_admin` 에는 /baton:join 안내를 붙이지 않는다.
 `whoami` 결과에는 배포 진단 필드를 덧붙인다: `binary=<version> sha=<본 바이너리 SHA 앞 12자> expected=<매니페스트의 현재 플랫폼 SHA 전체 64자> launcher_abi=<n>`. `launcher_abi`는 env `BATON_LAUNCHER_ABI` 값이고 런처를 거치지 않았으면 비운다. 매니페스트를 읽을 수 없으면 `expected`도 빈 값이다(`-` 같은 자리 채움 문자를 쓰지 않는다).
 `inbox`·`get` 결과 프레이밍(PLAN 6.1): 호출마다 96비트 nonce(hex 24자).
 ```
@@ -408,10 +408,10 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 **reply**
 - 관리자(`persons.admin=1`)는 reply·ack 모두 다른 검사보다 먼저 403 `admin_no_mail`(같은 트랜잭션에서 DB 를 다시 읽는다).
 - 부모 메시지가 system 발신이면 400 `cannot_reply_system`. 내가 스레드에 사람 단위로 참여하지 않았으면 403 `not_participant`. 부모가 없으면 404.
-- 수신자: 부모 발신자가 내가 아니면 부모의 `from.session`. 내가 보낸 메시지가면 부모 수신자에서 내 사람의 세션을 뺀 것. 비면 400 `no_recipient`.
+- 수신자: 부모 발신자가 내가 아니면 부모의 `from.session`. 내가 보낸 메시지면 부모 수신자에서 내 사람의 세션을 뺀 것. 비면 400 `no_recipient`.
 - 제목은 부모 제목에 `Re: ` 접두(이미 있으면 그대로). 발송 경로가 제목을 다시 무해화하므로(표지 `‹‹‹` 가 붙을 수 있다) 무해화한 결과가 120자 이내가 되도록 뒤를 자른다. `kind=reply`, `reply_to=id`.
 - 발신자는 `<내id>.console`(kind=console 의 가짜 세션)이고 `origin=human`, `ai_hop=0`이다(스레드 동결이 풀린다). DLP·동시 실행 한도·세션 20건/사람 40건 10분 한도·감사(`send`, `via=console`)는 `POST /v1/messages` 와 같고 오류 코드도 같다(422 `dlp_blocked`, 429 `rate_limited` 등).
-- 세션이 `<id>.console` 앞으로 `reply_to` 를 달아 보내면 콘솔 "내 메시지"에 쌓인다. `reply_to` 없이 `.console` 로 보내면 `POST /v1/messages` 가 400 `invalid_recipient`.
+- 세션이 `<id>.console` 앞으로 `reply_to` 를 달아 보내면 콘솔 "내 메시지"에 쌓인다. `reply_to` 없이 `.console` 을 직접 적어 보내면 `POST /v1/messages` 가 400 `invalid_recipient`. 단 사람 이름만 적었는데 살아 있는 세션이 없어 서버가 `.console` 로 푼 경우(관리자·콘솔 로그인 불가자 제외)는 새 스레드여도 받는다. 이 행은 세션을 깨우지 않고, 콘솔 답장은 원래 발신 세션으로 간다.
 
 **읽음과 wake**: 콘솔에서 읽은 메시지(`read_at≠0`)는 그 수신 세션을 깨우지 않고, heartbeat `unread` 에 세지 않으며, TTL 만료 반송 대상이 아니다. 세션이 정리돼 DLQ 로 옮겨질 때도 읽은 `ack_required=0` 메시지는 발신자에게 반송 알림(system 메시지)을 보내지 않는다(행은 DLQ 로 옮겨 같은 이름의 새 세션이 이어받지 않게 하고 콘솔 상태는 `read` 로 남는다). 세션 inbox(`GET /v1/inbox`)는 계속 돌려주고 각 메시지에 `read_via:"console"` 이 붙는다(없으면 필드 생략). `wake_cursor` 는 바꾸지 않는다.
 

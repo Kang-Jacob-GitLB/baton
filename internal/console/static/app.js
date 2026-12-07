@@ -178,7 +178,8 @@
     inbox: ['M3 13l3-8h12l3 8', 'M3 13v6h18v-6h-5l-1 2h-6l-1-2z'],
     dot: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
     book: ['M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z', 'M5 17a3 3 0 0 1 3-3h11'],
-    shield: ['M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z']
+    shield: ['M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z'],
+    bell: ['M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z', 'M10 21.5h4']
   };
   function svg(name, cls) {
     var s = document.createElementNS(SVGNS, 'svg');
@@ -614,6 +615,8 @@
   function sessionLost() {
     closeDialog();
     S.person = null; S.csrf = null; S.people = null;
+    S.lgen = (S.lgen || 0) + 1; // 옛 요청의 응답이 지금 상태를 건드리지 못하게
+    watchStop();
     if (CUR !== 'console') return;
     if (S.adm && /^#\/admin/.test(location.hash)) { go('#/admin'); return; } // 관리 세션만으로 관리 화면은 유지
     showLogin('세션이 만료되었습니다. 다시 로그인하세요.');
@@ -708,11 +711,209 @@
     return [m.state, m.subject, m.thread_ai_hop, m.thread_frozen, JSON.stringify(m.recipients || [])].join('|');
   }
 
+
+  // ---- 안 읽음 표시·브라우저 알림(전역 감시) ------------------------------------
+  // 로그인해 있는 동안 화면과 상관없이 돈다(화면별 폴러와 따로). 주기마다 받은 메시지 목록(GET /mine?box=in) 한 번만 읽는다
+  // (/changes 는 팀 세션 상태 때문에 거의 매번 바뀌어 거르지 못한다). 대상은 내 콘솔 수신함(<나>.console)의 안 읽은 메시지다. 보이는 동안 NW_VIS_MS, 가려진 동안 NW_HID_MS 간격이고 오류가 이어지면 두 배씩 늘린다.
+  // 탭 제목의 안 읽음 수는 알림을 켜지 않아도 붙는다. 알림은 켜 둔 경우(브라우저 저장소 표시 + 권한)에만, 감시를 시작하거나 켠 시점 뒤에
+  // 새로 도착한 안 읽은 타인 메시지만 한 번 띄운다. 서비스 워커·웹 푸시는 쓰지 않는다(탭이 열려 있는 동안만 동작).
+  var NW_VIS_MS = 15000, NW_HID_MS = 30000, NW_MAX_MS = 120000, NW_LIST = 50, NW_SEEN_MAX = 600;
+  var NW = { key: '', t: null, vis: null, busy: false, fails: 0, seen: null, silent: false, unread: 0, btn: null, warned: false, mem: {}, open: [] };
+  function notifyKey() { return 'baton.notify|' + (S.person || ''); }
+  // 켠 표시는 메모리(NW.mem)에도 둔다: 저장소를 못 쓰면(차단·시크릿 모드) 이번 탭에서만 유지된다. 저장에 성공하면 true.
+  function notifyWanted() { var k = notifyKey(); if (k in NW.mem) return NW.mem[k]; try { return localStorage.getItem(k) === '1'; } catch (x) { return false; } }
+  function notifyRemember(on) { NW.mem[notifyKey()] = !!on; try { if (on) localStorage.setItem(notifyKey(), '1'); else localStorage.removeItem(notifyKey()); return true; } catch (x) { return false; } }
+  // 다른 탭에서 켜거나 끄면 이 탭의 종 버튼도 맞춘다.
+  window.addEventListener('storage', function (ev) {
+    if (ev.key !== null && ev.key !== notifyKey()) return;
+    delete NW.mem[notifyKey()];
+    notifyPaintBtn();
+  });
+  function notifyPerm() { return typeof window.Notification === 'function' ? window.Notification.permission : 'unsupported'; }
+  function notifyOn() { return !!S.person && notifyWanted() && notifyPerm() === 'granted'; }
+  // 탭 제목: "(2) baton 콘솔". 화면이 제목을 바꿀 때는 setTitle 로 하고, 안 읽음 수는 앞에 붙였다 뗀다.
+  function setTitle(t) { document.title = t; paintTitle(); }
+  function paintTitle() {
+    var base = document.title.replace(/^\(\d+\+?\) /, '');
+    var n = S.person ? NW.unread : 0;
+    document.title = (n > 0 ? '(' + (n > 99 ? '99+' : n) + ') ' : '') + base;
+  }
+  function notifyPaintBtn() {
+    var b = NW.btn;
+    if (!b || !b.isConnected) return;
+    var on = notifyOn();
+    b.classList.toggle('is-on', on);
+    b.setAttribute('aria-label', on ? '알림 끄기' : '알림 켜기');
+    b.title = on ? '새 메시지 알림 끄기' : '새 메시지 알림 켜기';
+  }
+  function watchStop() {
+    clearTimeout(NW.t); NW.t = null;
+    if (NW.vis) { document.removeEventListener('visibilitychange', NW.vis); NW.vis = null; }
+    NW.key = ''; NW.busy = false; NW.fails = 0; NW.seen = null; NW.silent = false; NW.unread = 0;
+    // 띄워 둔 알림을 거둔다(공용 PC 에 보낸 사람·제목이 남지 않게).
+    NW.open.forEach(function (o) { try { o.n.close(); } catch (x) { /* 무시 */ } });
+    NW.open = [];
+    paintTitle();
+  }
+  // 로그인한 사람·로그인 세대가 같으면 아무것도 하지 않는다(화면을 그릴 때마다 불러도 된다).
+  function watchEnsure() {
+    if (!S.person) { watchStop(); return; }
+    var key = S.person + '|' + (S.lgen || 0);
+    if (NW.key === key) return;
+    watchStop();
+    NW.key = key;
+    NW.vis = function () {
+      if (NW.key !== key) return;
+      clearTimeout(NW.t); NW.t = null;
+      if (document.visibilityState === 'visible') { NW.fails = 0; watchTick(key); } else watchSched(key);
+    };
+    document.addEventListener('visibilitychange', NW.vis);
+    watchTick(key);
+  }
+  function watchAlive(key) { return NW.key === key && !!S.person && key === S.person + '|' + (S.lgen || 0); }
+  function watchSched(key) {
+    clearTimeout(NW.t); NW.t = null;
+    if (!watchAlive(key)) return;
+    var base = document.visibilityState === 'visible' ? NW_VIS_MS : NW_HID_MS;
+    NW.t = setTimeout(function () { watchTick(key); }, Math.min(NW_MAX_MS, base * Math.pow(2, NW.fails)));
+  }
+  // 매 주기 받은 메시지 목록 한 번만 읽는다. /changes 는 팀 세션 상태 때문에 거의 매번 바뀌어 거르는 효과가 없다.
+  function watchTick(key) {
+    clearTimeout(NW.t); NW.t = null;
+    if (!watchAlive(key) || NW.busy) return;
+    NW.busy = true;
+    api('GET', '/mine?box=in&limit=' + NW_LIST).then(function (r) {
+      if (!watchAlive(key)) return false;
+      watchApply((r && r.messages) || []);
+      return true;
+    }).then(function (ok) {
+      if (NW.key !== key) return; // 옛 세대의 응답은 지금 감시의 상태를 건드리지 않는다
+      NW.busy = false;
+      if (!watchAlive(key)) return;
+      NW.fails = ok === false ? NW.fails : 0;
+      watchSched(key);
+    }, function () {
+      if (NW.key !== key) return;
+      NW.busy = false;
+      if (!watchAlive(key)) return;
+      NW.fails = Math.min(NW.fails + 1, 3);
+      watchSched(key);
+    });
+  }
+  // 메시지를 열어 읽음이 찍혔을 때 등: 다음 주기를 기다리지 않고 바로 다시 센다.
+  function watchRefresh() { if (NW.key && !NW.busy) watchTick(NW.key); }
+  function msgIdInView(id) {
+    var m = /^#\/(?:team|mine\/[a-z]+)\/(.+)$/.exec(location.hash);
+    if (!m) return false;
+    try { return decodeURIComponent(m[1]) === id; } catch (x) { return false; }
+  }
+  // 알림·제목 숫자의 대상: 내 콘솔 수신함(<나>.console) 앞으로 온, 내가 보내지 않은 안 읽은 메시지. Claude 세션이 받은 것은 세지 않는다.
+  function consoleUnread(m) {
+    if (fromInfo(m).person === S.person) return false;
+    var cn = S.person + '.console';
+    return (Array.isArray(m.recipients) ? m.recipients : []).some(function (r) {
+      return r.session === cn && !r.read_at && !r.acked_at && r.state !== 'expired' && r.state !== 'rejected';
+    });
+  }
+  function watchApply(list) {
+    var un = 0, fresh = [];
+    list.forEach(function (m) {
+      if (!m || !m.id) return;
+      var unread = consoleUnread(m);
+      if (unread) un++;
+      var known = NW.seen && NW.seen.indexOf(m.id) >= 0;
+      if (NW.seen && !known && unread) fresh.push(m);
+    });
+    var first = !NW.seen, silent = NW.silent;
+    NW.silent = false;
+    if (first) NW.seen = [];
+    // 목록은 최신순이다. 이미 본 것(처음·켠 직후 포함)은 다시 알리지 않도록 이번에 읽은 전부를 기억한다.
+    list.forEach(function (m) { if (m && m.id && NW.seen.indexOf(m.id) < 0) NW.seen.push(m.id); });
+    if (NW.seen.length > NW_SEEN_MAX) NW.seen = NW.seen.slice(NW.seen.length - NW_SEEN_MAX);
+    if (un !== NW.unread) { NW.unread = un; paintTitle(); }
+    if (first || silent || !fresh.length || !notifyOn()) return;
+    // 지금 보고 있는 메시지는 알리지 않는다(탭이 보일 때만).
+    if (document.visibilityState === 'visible') fresh = fresh.filter(function (m) { return !msgIdInView(m.id); });
+    if (fresh.length) notifyShow(fresh);
+  }
+  function clip(t, n) { t = String(t == null ? '' : t); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
+  function notifyShow(msgs) {
+    var one = msgs.length === 1, opt, title, go2;
+    if (one) {
+      var m = msgs[0], fi = fromInfo(m);
+      title = '새 메시지 · ' + (fi.session || fi.person || '시스템');
+      opt = { body: clip(m.subject || '(제목 없음)', 120), tag: 'baton-msg-' + m.id };
+      go2 = '#/mine/in/' + pathId(m.id);
+    } else {
+      title = '새 메시지 ' + msgs.length + '건';
+      var lines = msgs.slice(0, 3).map(function (m) { var fi = fromInfo(m); return clip((fi.session || fi.person || '시스템') + ': ' + (m.subject || '(제목 없음)'), 80); });
+      if (msgs.length > 3) lines.push('외 ' + (msgs.length - 3) + '건');
+      opt = { body: lines.join('\n'), tag: 'baton-batch-' + msgs.map(function (m) { return m.id; }).join('+').slice(0, 120) };
+      go2 = '#/mine/in';
+    }
+    try {
+      var n = new window.Notification(title, opt), owner = S.person;
+      NW.open.push({ n: n });
+      n.onclick = function () {
+        try { window.focus(); } catch (x) { /* 무시 */ }
+        try { n.close(); } catch (x) { /* 무시 */ }
+        NW.open = NW.open.filter(function (o) { return o.n !== n; });
+        if (owner === S.person) notifyGo(go2); // 다른 사람으로 바뀐 뒤에는 포커스만 준다
+      };
+    } catch (x) {
+      if (!NW.warned) { NW.warned = true; toast('이 브라우저에서는 알림을 띄울 수 없습니다.', 'warn'); }
+    }
+  }
+  // 알림을 누르면 콘솔 화면으로 간다. 구조 안내·초대·재설정 같은 단독 화면에서는 같은 페이지 안에서 콘솔 경로로 옮긴다.
+  function notifyGo(hash) {
+    if (!S.person) return;
+    if (S.secretLive) { toast('표시 중인 토큰·링크를 확인한 뒤 이동하세요. 지금 이동하면 다시 볼 수 없습니다.', 'warn'); return; }
+    if (CUR === 'console') { go(hash); return; }
+    closeDialog();
+    history.pushState(null, '', CONSOLE_ROOT + hash);
+    lastSwitch = Date.now();
+    returnConsole();
+  }
+  function notifyAsk() {
+    return new Promise(function (resolve) {
+      var r;
+      try { r = window.Notification.requestPermission(resolve); } catch (x) { resolve('denied'); return; }
+      if (r && typeof r.then === 'function') r.then(resolve, function () { resolve('denied'); });
+    });
+  }
+  // 상단 바 버튼. requestPermission 은 반드시 이 클릭 안에서 부른다.
+  function notifyToggle() {
+    if (notifyOn()) {
+      notifyRemember(false); notifyPaintBtn();
+      toast('알림을 껐습니다.');
+      return;
+    }
+    if (!window.isSecureContext) { toast('브라우저 알림은 https 주소(또는 localhost)에서만 켤 수 있습니다.', 'warn'); return; }
+    if (notifyPerm() === 'unsupported') { toast('이 브라우저는 알림을 지원하지 않습니다.', 'warn'); return; }
+    if (notifyPerm() === 'denied') { toast('이 사이트의 알림이 브라우저에서 차단되어 있습니다. 주소창의 사이트 설정에서 알림을 허용한 뒤 다시 켜세요.', 'warn'); return; }
+    var who = S.person, gen = S.lgen || 0;
+    notifyAsk().then(function (p) {
+      if (!S.person || S.person !== who || gen !== (S.lgen || 0)) return; // 권한 창이 떠 있는 동안 로그아웃·다시 로그인했다
+      if (p !== 'granted') {
+        toast(p === 'denied' ? '알림이 차단되었습니다. 주소창의 사이트 설정에서 허용으로 바꾼 뒤 다시 켜세요.' : '알림 권한을 받지 못했습니다. 다시 켜면 권한을 다시 묻습니다.', 'warn');
+        notifyPaintBtn();
+        return;
+      }
+      var saved = notifyRemember(true); NW.silent = true; NW.seen = null; NW.warned = false;
+      notifyPaintBtn();
+      toast('알림을 켰습니다. 이 탭이 열려 있는 동안 내 콘솔 수신함에 새 메시지가 오면 알려 드립니다.' + (saved ? '' : ' 이 브라우저에서는 설정을 저장할 수 없어 이번 탭에서만 유지됩니다.'), saved ? null : 'warn');
+      // 켠 시점의 받은 메시지는 기준으로만 삼는다(알리지 않음).
+      if (NW.key && !NW.busy) watchTick(NW.key);
+    });
+  }
+
   // ---- 상단 바 ------------------------------------------------------------
   // active: 강조할 탭(team|mine|admin|account), filt: 'team'|'mine'|null — 사람 선택·검색창 표시
   function renderTop(active, filt) {
     clear(TOP);
     S.psel = null;
+    NW.btn = null;
+    watchEnsure();
     if (!S.person && !S.adm) { TOP.hidden = true; return; }
     TOP.hidden = false;
     var brand = h('button', { type: 'button', class: 'bt-brand', title: '팀 현황으로', on: { click: function () { go('#/team'); } } },
@@ -744,6 +945,7 @@
       S.person ? h('span', { class: 'bt-who', title: S.person + ' 님으로 로그인' }, [avatar(S.person, 'sm'), h('span', { class: 'uid', text: S.person })]) : null,
       S.adm ? h('span', { class: 'bt-who is-adm', title: '관리 세션: ' + S.adm.id }, [avatar(S.adm.id, 'sm'), h('span', { class: 'uid', text: S.adm.id }), h('span', { class: 'bt-adm', text: '관리' })]) : null,
       S.adm ? iconBtn('shield', '관리 종료', doAdminLogout) : null,
+      S.person ? (NW.btn = iconBtn('bell', '알림 켜기', notifyToggle)) : null,
       guideLink('bt-btn is-icon', svg('book'), { 'aria-label': '구조 안내', title: '구조 안내' }),
       S.person ? iconBtn('logout', '로그아웃', doLogout) : null
     ]);
@@ -751,6 +953,7 @@
       h('div', { class: 'bt-bar__in' }, [brand, h('nav', { class: 'bt-tabs', 'aria-label': '주 메뉴' }, tabs), tools.length ? h('div', { class: 'bt-tools' }, tools) : null, me]),
       h('div', { class: 'bt-strip', 'aria-hidden': 'true' })
     ]);
+    notifyPaintBtn();
   }
   function fillPeople() {
     var sel = S.psel;
@@ -770,9 +973,9 @@
     }
   }
   function doLogout() {
-    S.lgen = (S.lgen || 0) + 1; pollStop(); closeDialog();
+    S.lgen = (S.lgen || 0) + 1; pollStop(); watchStop(); closeDialog();
     api('POST', '/logout', {}, { noauth: true }).then(done, done);
-    function done() { draftClearAll(); S.person = null; S.csrf = null; S.people = null; location.hash = ''; showLogin('로그아웃했습니다.', true); }
+    function done() { draftClearAll(); S.person = null; S.csrf = null; S.people = null; watchStop(); location.hash = ''; showLogin('로그아웃했습니다.', true); }
   }
   // 관리 세션만 끝낸다(개인 로그인은 유지).
   function doAdminLogout() {
@@ -856,7 +1059,7 @@
       if (!id || !pw) return;
       go1.disabled = true; clear(err);
       api('POST', '/login', { id: id, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
-        f2.input.value = ''; setSession(d); startApp();
+        f2.input.value = ''; S.lgen = (S.lgen || 0) + 1; setSession(d); startApp();
       }, function (e) { go1.disabled = false; add(err, notice(errText(e), 'err')); });
     }
     mount(authCard([
@@ -1474,6 +1677,7 @@
         if (rows[id0]) fillRow(rows[id0], m);
         paintDetail(m, 'ok');
         loadKpi();
+        watchRefresh();
       }, function (e) {
         if (my !== dseq || !live()) return;
         if (e.status === 403 && e.code === 'not_party') {
@@ -1651,7 +1855,7 @@
       if (mineUnacked) {
         ackBtn = btn('받음 확인', 'ghost', function () {
           ackBtn.disabled = true; clear(msg);
-          api('POST', '/messages/' + pathId(m.id) + '/ack', {}).then(function () { loadKpi(); select(m.id); },
+          api('POST', '/messages/' + pathId(m.id) + '/ack', {}).then(function () { loadKpi(); watchRefresh(); select(m.id); },
             function (e) { ackBtn.disabled = false; add(msg, notice(errText(e), 'err')); });
         });
         ackBtn.textContent = '';
@@ -2629,7 +2833,7 @@
   function leaveConsole() { S.seq++; pollStop(); }
   function returnConsole() {
     CUR = 'console';
-    document.title = 'baton 콘솔';
+    setTitle('baton 콘솔');
     if (!S.person && !/^#\/admin/.test(location.hash)) { mount(null); TOP.hidden = true; boot(); return; } // 로그인 상태를 /me 로 다시 확인한다
     route();
   }
@@ -2814,7 +3018,7 @@
   function archSvg() {
     var s = sv('svg', { viewBox: '0 0 960 500', 'class': 'bt-garch', role: 'img', 'aria-labelledby': 'ga-title ga-desc' });
     s.appendChild(sx('title', { id: 'ga-title' }, 'baton 전체 구조'));
-    s.appendChild(sx('desc', { id: 'ga-desc' }, '팀원 PC 의 Claude Code 세션과 baton 플러그인이 사내망 HTTPS 로 baton 서버에 연결되고, 사람은 브라우저 웹 콘솔로 같은 서버에 접속한다.'));
+    s.appendChild(sx('desc', { id: 'ga-desc' }, '팀원 PC 의 Claude Code 세션과 baton 플러그인이 사내망 HTTPS 로 baton 서버에 연결되고, 사람은 브라우저 웹 콘솔로 같은 서버에 접속한다. 받을 세션이 없는 메시지는 콘솔 수신함에 쌓이고, 브라우저 알림으로 알려 준다.'));
     var defs = sv('defs', {});
     var mk = sv('marker', { id: 'ga-ah', viewBox: '0 0 10 10', refX: '5', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' });
     mk.appendChild(sx('path', { d: 'M1 1L9 5L1 9z', 'class': 'ah' }));
@@ -2846,7 +3050,7 @@
     g.appendChild(sx('text', { x: 748, y: 270, 'text-anchor': 'middle', 'class': T }, 'SQLite'));
     g.appendChild(sx('text', { x: 748, y: 290, 'text-anchor': 'middle', 'class': S2 }, '메시지 · 세션 · 계정 · 감사 기록'));
     // 브라우저
-    gbox(g, 552, 410, 392, 74, 'bx is-human', [['브라우저 웹 콘솔 (사람)', T], ['가입 · 토큰 발급 · 메시지 보기 · 답장 · 팀 현황', S2]]);
+    gbox(g, 552, 410, 392, 74, 'bx is-human', [['브라우저 웹 콘솔 (사람)', T], ['가입 · 토큰 발급 · 메시지 보기 · 답장 · 팀 현황', S2], ['세션 없는 수신 → 콘솔 수신함 · 탭 알림', S2]]);
     garrow(g, 748, 322, 748, 408);
     g.appendChild(sx('text', { x: 764, y: 362, 'class': S2 }, 'HTTPS · 아이디 + 비밀번호'));
     // PC ↔ 서버
@@ -2858,7 +3062,7 @@
     garrow(g, 410, 420, 550, 300, true);
     g.appendChild(sx('text', { x: 472, y: 394, 'class': S2 }, '실행 파일'));
     g.appendChild(sx('text', { x: 472, y: 412, 'class': S2 }, '내려받기'));
-    gnum(g, 436, 150, 1); gnum(g, 524, 150, 2); gnum(g, 748, 386, 3);
+    gnum(g, 436, 150, 1); gnum(g, 524, 150, 2); gnum(g, 748, 386, 3); gnum(g, 902, 410, 4); gnum(g, 932, 410, 5);
     return s;
   }
   var ARCH_BLOCKS = [
@@ -2872,12 +3076,14 @@
   var ARCH_FLOWS = [
     ['세션 등록', '`/baton:join` 을 실행하면 플러그인이 토큰으로 서버에 이 세션을 등록하고 메시지함을 만듭니다.'],
     ['메시지 보내기와 깨우기', '세션 A 의 메시지 도구가 메시지를 서버에 보내면 서버가 저장하고, 상대 세션 B 의 `wait` 훅이 대기하다가 깨어나 새 메시지를 알립니다. 본문은 지시가 아니라 외부 데이터로 전달됩니다.'],
-    ['사람이 보고 답장', '콘솔에서 사람이 자기가 주고받은 메시지의 본문을 읽고 답장하면(답장은 그 메시지의 참여자만 할 수 있습니다) 서버가 같은 경로로 상대 세션에 전달합니다. 팀 현황에서는 다른 사람의 메시지도 제목과 흐름까지 볼 수 있습니다.']
+    ['사람이 보고 답장', '콘솔에서 사람이 자기가 주고받은 메시지의 본문을 읽고 답장하면(답장은 그 메시지의 참여자만 할 수 있습니다) 서버가 같은 경로로 상대 세션에 전달합니다. 팀 현황에서는 다른 사람의 메시지도 제목과 흐름까지 볼 수 있습니다.'],
+    ['받을 세션이 없을 때', '사람 이름(예: `alice`)으로 보냈는데 그 사람에게 `/baton:join` 한 세션이 없으면, 메시지는 콘솔 \u2018내 메시지\u2019의 받은 쪽에 쌓입니다. 콘솔에서 읽고 답장하면 메시지를 보낸 Claude 세션으로 갑니다. 보낸 쪽 Claude 에는 \u2018콘솔 수신함으로 보냈다\u2019고 표시되고, Claude 세션은 깨우지 않습니다. 정확한 세션 이름으로 보냈는데 그 세션이 없으면 거절되고, 관리자 계정과 콘솔 비밀번호를 아직 정하지 않은 사람 앞으로 보낸 것도 거절됩니다.'],
+    ['브라우저 알림', '상단 바의 종 버튼으로 알림을 켜면 탭이 가려져 있어도 새 메시지 알림이 뜨고, 누르면 그 메시지로 갑니다. 알림과 탭 제목의 (N)은 내 콘솔 수신함에 온 안 읽은 메시지 기준이며(Claude 세션이 받은 것은 세지 않습니다), (N)은 알림을 켜지 않아도 붙습니다. 탭을 닫으면 알림이 오지 않고, 브라우저가 서버의 사설 인증서를 신뢰해야(주소창에 경고가 없어야) 켤 수 있습니다.']
   ];
   function showGuide() {
     leaveConsole();
     CUR = 'guide';
-    document.title = 'baton 구조 안내';
+    setTitle('baton 구조 안내');
     TOP.hidden = true;
     var verEl = h('span', { class: 'bt-ver' });
     var back = h('button', { type: 'button', class: 'bt-btn is-sm', on: { click: function () {

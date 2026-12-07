@@ -16,12 +16,19 @@ func readAsset(t *testing.T, name string) string {
 	return string(b)
 }
 
-// app.js 는 DOM 을 textContent 로만 만들고 localStorage 를 쓰지 않는다. sessionStorage 는 답장 초안(draft*) 한 곳에만 허용한다.
+// app.js 는 DOM 을 textContent 로만 만든다. localStorage 는 알림 켬 표시(notifyWanted/notifyRemember, 값 "1" 하나) 한 곳에만 허용한다.
+// sessionStorage 는 답장 초안(draft*) 한 곳에만 허용한다.
 func TestAppJSForbiddenPatterns(t *testing.T) {
 	js := readAsset(t, "app.js")
-	re := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|\bFunction\s*\(|localStorage`)
+	re := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|\bFunction\s*\(`)
 	if found := re.FindAllString(js, -1); len(found) > 0 {
 		t.Errorf("app.js 에 금지 패턴: %v", found)
+	}
+	okLS := regexp.MustCompile(`^\s*function notify(Wanted|Remember)\(`)
+	for _, line := range strings.Split(js, "\n") {
+		if strings.Contains(line, "localStorage") && !okLS.MatchString(line) {
+			t.Errorf("localStorage 는 알림 켬 표시 헬퍼에서만 쓴다: %q", strings.TrimSpace(line))
+		}
 	}
 	// sessionStorage 는 답장 초안 헬퍼(draftSave/draftLoad/draftClearAll/draftPurgeOthers) 안에서만, 토큰·비밀번호는 절대 넣지 않는다.
 	for _, line := range strings.Split(js, "\n") {
@@ -229,5 +236,75 @@ func TestConfirmDialogUI(t *testing.T) {
 	}
 	if strings.Contains(css, "dashed") || strings.Contains(css, "dotted") {
 		t.Error("app.css 에 점선이 있다(디자인 시스템은 점선을 쓰지 않는다)")
+	}
+}
+
+// 브라우저 알림·탭 제목 안 읽음 수(전역 감시): 사용자 동작 안에서 권한을 묻고, 가려진 탭에서도 도는 별도 감시가 있으며,
+// 서비스 워커·웹 푸시·본문 미리보기를 쓰지 않는다.
+func TestBrowserNotification(t *testing.T) {
+	js := readAsset(t, "app.js")
+	for _, want := range []string{
+		"requestPermission",                // 켤 때 권한을 묻는다
+		"isSecureContext",                  // 보안 맥락이 아니면 안내
+		"'unsupported'",                    // 미지원 안내
+		"localStorage.setItem(notifyKey()", // 켠 상태 기억(사람별)
+		"NW_HID_MS = 30000",                // 가려진 동안 30초
+		"watchTick(",                       // 화면별 폴러와 따로 도는 감시
+		"'/mine?box=in&limit='",            // 받은 메시지 목록으로 안 읽음·새 메시지를 가린다
+		"tag: 'baton-msg-'",                // 같은 메시지를 두 번 알리지 않는다
+		"'새 메시지 ' + msgs.length + '건'",     // 여러 개는 한 알림으로
+		"watchStop()",                      // 로그아웃·401 에서 멈춤
+		"function setTitle(",               // 탭 제목 안 읽음 수
+		"consoleUnread(",                   // 대상은 내 콘솔 수신함(<나>.console) 앞으로 온 안 읽은 메시지
+		"notifyGo(",                        // 구조 안내 등 단독 화면에서도 콘솔로 이동
+		"addEventListener('storage'",       // 다른 탭의 켜기·끄기를 맞춘다
+		"n.onclick",                        // 클릭하면 탭에 포커스를 주고 상세로 이동
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js 에 %q 가 없다", want)
+		}
+	}
+	for _, bad := range []string{"serviceWorker", "PushManager", "showNotification"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("app.js 에 서비스 워커·웹 푸시 흔적 %q 가 있다", bad)
+		}
+	}
+	// 알림 본문에는 제목만 넣는다(메시지 본문 text 를 읽지 않는다).
+	i := strings.Index(js, "function notifyShow(")
+	if i < 0 {
+		t.Fatal("notifyShow 를 찾지 못했다")
+	}
+	j := strings.Index(js[i:], "function notifyAsk(")
+	if j < 0 {
+		t.Fatal("notifyAsk 를 찾지 못했다")
+	}
+	if body := js[i : i+j]; strings.Contains(body, ".text") {
+		t.Error("notifyShow 가 메시지 본문(.text)을 쓴다")
+	}
+}
+
+// 구조 안내(guide)는 0.3.9 기능을 설명한다: 받을 세션이 없을 때의 콘솔 수신함 폴백, 브라우저 알림.
+func TestGuideExplainsConsoleInboxAndNotify(t *testing.T) {
+	js := readAsset(t, "app.js")
+	i := strings.Index(js, "var ARCH_FLOWS = [")
+	if i < 0 {
+		t.Fatal("ARCH_FLOWS 를 찾지 못했다")
+	}
+	j := strings.Index(js[i:], "];")
+	if j < 0 {
+		t.Fatal("ARCH_FLOWS 의 끝을 찾지 못했다")
+	}
+	flows := js[i : i+j]
+	for _, want := range []string{
+		"받을 세션이 없을 때", "콘솔 수신함으로 보냈다", "Claude 세션은 깨우지 않습니다", "그 세션이 없으면 거절", "콘솔 비밀번호를 아직 정하지 않은 사람",
+		"브라우저 알림", "종 버튼", "탭을 닫으면 알림이 오지 않고", "사설 인증서를 신뢰", "내 콘솔 수신함에 온 안 읽은 메시지 기준",
+	} {
+		if !strings.Contains(flows, want) {
+			t.Errorf("구조 안내 흐름에 %q 가 없다", want)
+		}
+	}
+	// 그림의 4·5 번호가 흐름 항목 수(5)와 맞는다.
+	if !strings.Contains(js, "gnum(g, 902, 410, 4); gnum(g, 932, 410, 5);") {
+		t.Error("구조 그림에 4·5 번호가 없다")
 	}
 }

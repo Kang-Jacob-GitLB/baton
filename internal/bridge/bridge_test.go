@@ -535,10 +535,46 @@ func TestJoinErrorMessages(t *testing.T) {
 func TestSendRecipientNotFoundHint(t *testing.T) {
 	s := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
-		w.Write([]byte(`{"error":"recipient_not_found","message":"bob 의 살아 있는 세션이 없다"}`))
+		w.Write([]byte(`{"error":"recipient_not_found","message":"살아 있는 세션이 없다: bob.ws01.web"}`))
+	})
+	out, isErr := callText(t, s, "send", `{"session_ref":"`+sid+`","to":["bob.ws01.web"],"kind":"info","subject":"s","text":"t"}`)
+	if !isErr || !strings.Contains(out, "recipient_not_found") || !strings.Contains(out, "상대가 세션에서 /baton:join 해야 받을 수 있다") {
+		t.Fatalf("isError=%v %s", isErr, out)
+	}
+}
+
+// 세션이 없는 사람에게 보내면 서버가 <사람>.console 로 풀어 준다. 결과에 그 사실이 드러나고 오프라인 대기로 세지 않는다.
+func TestSendConsoleFallbackNote(t *testing.T) {
+	s := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":"m1","thread_id":"m1","to":["bob.console"],"queued":["bob.console"],"console_fallback":["bob.console"],"ai_hop":0}`))
 	})
 	out, isErr := callText(t, s, "send", `{"session_ref":"`+sid+`","to":["bob"],"kind":"info","subject":"s","text":"t"}`)
-	if !isErr || !strings.Contains(out, "recipient_not_found") || !strings.Contains(out, "상대가 세션에서 /baton:join 해야 받을 수 있다") {
+	if isErr || !strings.Contains(out, "bob 의 콘솔 수신함으로 보냈다") || strings.Contains(out, "오프라인 대기") {
+		t.Fatalf("isError=%v %s", isErr, out)
+	}
+}
+
+// 콘솔 답장에 다시 답하는 경우(console_fallback 없음)는 폴백 안내 없이 예전처럼 표시한다.
+func TestSendConsoleReplyPathNoFallbackNote(t *testing.T) {
+	s := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":"m1","thread_id":"t1","to":["bob.console"],"queued":["bob.console"],"ai_hop":0}`))
+	})
+	out, isErr := callText(t, s, "send", `{"session_ref":"`+sid+`","to":["bob.console"],"kind":"info","subject":"s","text":"t"}`)
+	if isErr || strings.Contains(out, "콘솔 수신함으로 보냈다") || !strings.Contains(out, "오프라인 대기: bob.console") {
+		t.Fatalf("isError=%v %s", isErr, out)
+	}
+}
+
+// 관리자 거절(recipient_admin)에는 /baton:join 안내를 붙이지 않는다.
+func TestSendRecipientAdminNoJoinHint(t *testing.T) {
+	s := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte(`{"error":"recipient_admin","message":"관리자 계정에는 메시지를 보낼 수 없다: boss"}`))
+	})
+	out, isErr := callText(t, s, "send", `{"session_ref":"`+sid+`","to":["boss"],"kind":"info","subject":"s","text":"t"}`)
+	if !isErr || !strings.Contains(out, "recipient_admin") || strings.Contains(out, "/baton:join") {
 		t.Fatalf("isError=%v %s", isErr, out)
 	}
 }
