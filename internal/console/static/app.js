@@ -19,6 +19,14 @@
   var LINK = { kind: '', code: '' };
   var CONSOLE_ROOT = '/console/';
   var MAX_REPLY_BYTES = 32768;
+  // 답장 한도는 서버가 UTF-8 바이트로 재지만, 사람에게는 글자 수로 보여 준다.
+  // 남은 글자는 한글(3바이트) 기준 어림이다(이모지 같은 4바이트 문자는 이보다 적게 들어간다).
+  function replyLeft(el, text, enc) {
+    var n = MAX_REPLY_BYTES - enc.encode(text).length;
+    el.textContent = n >= 0 ? ('남은 글자 약 ' + Math.floor(n / 3).toLocaleString('ko-KR') + '자') : '너무 깁니다 — 줄여야 보낼 수 있습니다.';
+    el.className = n >= 0 ? 'bt-count' : 'bt-count is-over';
+    return n;
+  }
   // 초대 안내문(DM)에 들어가는 설치 정보. 저장소: .claude-plugin/marketplace.json 의 name=baton, plugin=baton.
   var MARKET_REPO = 'Kang-Jacob-GitLB/baton';
   var PLUGIN_REF = 'baton@baton';
@@ -689,7 +697,8 @@
     dot: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
     book: ['M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z', 'M5 17a3 3 0 0 1 3-3h11'],
     shield: ['M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z'],
-    bell: ['M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z', 'M10 21.5h4']
+    bell: ['M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z', 'M10 21.5h4'],
+    belloff: ['M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z', 'M10 21.5h4', 'M3.5 3.5l17 17']
   };
   function svg(name, cls) {
     var s = document.createElementNS(SVGNS, 'svg');
@@ -1269,6 +1278,9 @@
     var on = notifyOn();
     NW.shown = on;
     b.classList.toggle('is-on', on);
+    // 켜짐은 종, 꺼짐은 빗금 친 종으로 상태를 모양만으로도 알 수 있게 한다.
+    var ic = b.querySelector('svg');
+    if (ic) b.replaceChild(svg(on ? 'bell' : 'belloff'), ic);
     b.setAttribute('aria-label', on ? '알림 끄기' : '알림 켜기');
     b.title = on ? '새 메시지 알림 끄기' : '새 메시지 알림 켜기';
   }
@@ -1544,7 +1556,7 @@
       S.person ? h('span', { class: 'bt-who', title: S.person + ' 님으로 로그인' }, [avatar(S.person, 'sm'), h('span', { class: 'uid', text: S.person })]) : null,
       S.adm ? h('span', { class: 'bt-who is-adm', title: '관리 세션: ' + S.adm.id }, [avatar(S.adm.id, 'sm'), h('span', { class: 'uid', text: S.adm.id }), h('span', { class: 'bt-adm', text: '관리' })]) : null,
       S.adm ? iconBtn('shield', '관리 종료', doAdminLogout) : null,
-      S.person ? (NW.btn = iconBtn('bell', '알림 켜기', notifyToggle)) : null,
+      S.person ? (NW.btn = iconBtn('belloff', '알림 켜기', notifyToggle)) : null,
       guideLink('bt-btn is-icon', svg('book'), { 'aria-label': '구조 안내', title: '구조 안내' }),
       S.person ? iconBtn('logout', '로그아웃', doLogout) : null
     ]);
@@ -2514,10 +2526,7 @@
       var send = gunBtn('답장 보내기', 'go', doSend, { type: 'submit' });
       var left = h('span', { class: 'bt-count' });
       function bytesLeft() {
-        var n = MAX_REPLY_BYTES - enc.encode(ta.value).length;
-        left.textContent = n >= 0 ? ('남은 ' + n + ' 바이트') : ((-n) + ' 바이트 초과 — 줄여야 보낼 수 있습니다.');
-        left.className = n >= 0 ? 'bt-count' : 'bt-count is-over';
-        return n;
+        return replyLeft(left, ta.value, enc);
       }
       // 답장 초안: 세션이 만료돼도 잃지 않게 탭 저장소에 보관한다(사람 id·메시지별 키, 저장소가 막혀 있어도 동작).
       var dkey = DRAFT_PREFIX + S.person + '|' + m.id;
@@ -2630,10 +2639,7 @@
     form.hidden = true; noReply.hidden = true;
     compBox.appendChild(form); compBox.appendChild(noReply);
     function bytes() {
-      var n = MAX_REPLY_BYTES - enc.encode(ta.value).length;
-      count.textContent = n >= 0 ? ('남은 ' + n + ' 바이트') : ((-n) + ' 바이트 초과 — 줄여야 보낼 수 있습니다.');
-      count.className = n >= 0 ? 'bt-count' : 'bt-count is-over';
-      return n;
+      return replyLeft(count, ta.value, enc);
     }
     ta.addEventListener('input', function () { bytes(); draftSave(dkey, ta.value); });
     ta.addEventListener('keydown', function (ev) { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); doSend(); } });
@@ -3713,7 +3719,7 @@
     }
     if (S.people === null) fillPeopleOnly();
 
-    mount(h('div', { class: 'bt-page' }, [
+    mount(h('div', { class: 'bt-page is-narrow is-rooms' }, [
       h('div', { class: 'bt-ph' }, [h('h1', { text: '방' }), h('p', { text: '여러 사람이 한 대화방에서 이야기합니다. 방에는 사람 단위로 참여합니다.' })]),
       h('div', { class: 'bt-stack' }, [
         h('h2', { class: 'bt-h2 bt-section-title', text: '내 방' }), mineBox,
@@ -4103,10 +4109,7 @@
     var form = h('form', { class: 'bt-rcomp', on: { submit: function (ev) { ev.preventDefault(); doSend(); } } }, [replyRow, chipRow, pickBox, ta, h('div', { class: 'bt-rcomp__f' }, [pickB, count, h('span', { class: 'bt-sp' }), sendB]), outBox]);
     var ro = h('div', { class: 'bt-rcomp is-ro' }, h('p', { class: 'bt-hint', text: '보관된 방입니다. 읽기만 할 수 있습니다.' }));
     function bytes() {
-      var n = MAX_REPLY_BYTES - enc.encode(ta.value).length;
-      count.textContent = n >= 0 ? ('남은 ' + n + ' 바이트') : ((-n) + ' 바이트 초과 — 줄여야 보낼 수 있습니다.');
-      count.className = n >= 0 ? 'bt-count' : 'bt-count is-over';
-      return n;
+      return replyLeft(count, ta.value, enc);
     }
     function setReply(m) {
       R.replyTo = m || null;
