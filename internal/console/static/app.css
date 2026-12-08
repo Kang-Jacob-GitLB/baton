@@ -697,7 +697,12 @@ button.bt-score__cell:hover { border-color: var(--rule-s); box-shadow: 0 4px 12p
 .bt-sessbox .bt-lanes { border: 0; border-top: 1px solid var(--rule); border-radius: 0; }
 .bt-sessbox__note { margin: 0; padding: 12px 18px; font-size: 12px; line-height: 1.6; color: var(--mute); border-top: 1px solid var(--rule); }
 .bt-more { display: block; width: 100%; height: 44px; border: 0; border-top: 1px solid var(--rule); background: var(--panel); font: inherit; font-size: 14px; font-weight: 700; color: var(--route-d); cursor: pointer; }
-.bt-select { height: 38px; padding: 0 32px 0 12px; border: 1px solid var(--rule-s); border-radius: 10px; background: var(--panel); font: inherit; font-size: 14px; color: var(--ink); }
+.bt-select { height: 38px; padding: 0 30px 0 12px; border: 1px solid var(--rule-s); border-radius: 10px; background-color: var(--panel); font: inherit; font-size: 14px; color: var(--ink); -webkit-appearance: none; -moz-appearance: none; appearance: none;
+  /* 기본 화살표는 브라우저마다 오른쪽 끝에 붙는다. 두 삼각 그라디언트로 V 를 그려 테두리에서 14px 안쪽에 둔다(CSP 때문에 data: 이미지는 쓰지 않는다). */
+  background-image: linear-gradient(45deg, transparent 50%, var(--mute) 50%), linear-gradient(135deg, var(--mute) 50%, transparent 50%);
+  background-position: calc(100% - 19px) 50%, calc(100% - 14px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+/* 고대비 모드는 그라디언트를 지우므로 브라우저 기본 화살표로 되돌린다. */
+@media (forced-colors: active) { .bt-select { -webkit-appearance: auto; -moz-appearance: auto; appearance: auto; padding-right: 12px; } }
 
 /* 구조 안내 */
 .bt-ghead { display: flex; align-items: center; gap: 12px; padding: 14px 24px; background: var(--panel); }
@@ -771,7 +776,6 @@ button.bt-brand, a.bt-brand { border: 0; background: none; padding: 0; font: inh
 .bt-who.is-adm { background: var(--tint); }
 .bt-bar :focus-visible { outline-color: var(--route); }
 .bt-bar .bt-btn.is-icon { color: var(--ink-2); }
-.bt-bar .bt-btn.is-icon.is-on { color: var(--route-d); background: var(--tint); border-color: var(--track-t); } /* 알림 켜짐 */
 /* 알림 안내 띠: 상단 바 바로 아래, 스크롤과 함께 올라간다(고정하지 않는다) */
 .bt-nbar { background: var(--baton-t); border-bottom: 1px solid var(--baton-b); color: var(--baton-d); }
 .bt-nbar__in { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 24px; }
@@ -1200,6 +1204,8 @@ a.bt-att:focus-visible { outline: 2px solid var(--route); outline-offset: 2px; }
 .bt-rrow__t b { font-size: 16px; overflow-wrap: anywhere; }
 .bt-rrow__p { margin: 2px 0 0; font-size: 14px; color: var(--ink-2); overflow-wrap: anywhere; }
 .bt-form { display: grid; gap: 4px; max-width: 560px; }
+/* 방 목록: 방 만들기 양식을 카드 폭에 채운다(좁은 양식이 넓은 카드 왼쪽에 쏠려 보이지 않게). */
+.bt-page.is-rooms .bt-form { max-width: none; }
 .bt-rvis { margin: 8px 0 12px; padding: 0; border: 0; display: grid; gap: 8px; }
 .bt-rvis legend { padding: 0; margin-bottom: 4px; font-size: 13px; font-weight: 700; }
 .bt-rvis .bt-check { align-items: flex-start; }
