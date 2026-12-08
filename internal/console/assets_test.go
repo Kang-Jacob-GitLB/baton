@@ -432,7 +432,7 @@ func TestThreadGroupedLists(t *testing.T) {
 	for _, want := range []string{
 		"function matchThread(", "function fetchPage(", "function rowSig(", "'/team/threads'", "'/mine/threads'", "'&box=' + key",
 		"'#/t/' + pathId(t.thread_id)", "'#/mine/all'", "['all', '전체'", "mdPlain(l.preview", "'메시지 ' + t.count",
-		"'/threads/' + pathId(tid) + '/read'", "markReads(msgs)", "function lisKeep(", "'bt-rto'", "'이 글에 답장'", "'console.read_thread'", "msgIdInView(m.id, m.thread_id)", "l.ack_required", "'#/team/' + pathId(l.id)", "'/reply'", "S.back",
+		"'/threads/' + pathId(tid) + '/read'", "markReads(msgs)", "function lisKeep(", "function threadView(", "function selectThread(", "function refreshThread(", "(key === 'team' ? '#/team/t/' : '#/mine/' + key + '/t/')", "seg[2] === 't' && seg[3]", "bt-det__back", "'bt-rto'", "'이 글에 답장'", "'console.read_thread'", "msgIdInView(m.id, m.thread_id)", "l.ack_required", "'#/team/' + pathId(l.id)", "'/reply'", "S.back",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js 에 %q 가 없다(대화 단위 목록)", want)

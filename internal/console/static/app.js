@@ -1907,7 +1907,7 @@
 
   // ---- (3) 팀 현황·내 메시지: 왼쪽 목록 + 오른쪽 상세 ----------------------------
   // key: 'team' | 'in' | 'out'
-  function showSplit(key, selId) {
+  function showSplit(key, selId, selThreadId) {
     var group = key === 'team' ? 'team' : 'mine';
     if (S.f.group !== group) S.f = { group: group, state: '', q: '', person: '' };
     renderTop(group, group);
@@ -1921,6 +1921,7 @@
     var loading = false, pendingRefresh = false, rseq = 0;
     var shownSig = '', curForm = null;
     var splitEl = null;
+    var selTid = '', wantTid = selThreadId || '', thr = null; // 오른쪽 칸에 열린 스레드
 
     function live() { return tk === S.seq; }
 
@@ -2062,11 +2063,12 @@
       var pv;
       if (typeof l.preview === 'string') pv = fromLabel(l) + ': ' + (mdPlain(l.preview, 90) || (l.preview.trim() ? '(서식만 있는 글)' : '(본문 없음)')); // 키가 있으면 당사자
       else pv = fromLabel(l) + ' · 본문은 당사자만 봅니다';
-      var cur = sel && ((items[sel] && items[sel].thread_id === t.thread_id) || l.id === sel);
+      var cur = (selTid && selTid === t.thread_id) || (sel && ((items[sel] && items[sel].thread_id === t.thread_id) || l.id === sel));
       var b = h('button', { type: 'button', class: 'bt-mail__row' + (unread ? ' is-unread' : ''), 'aria-current': cur ? 'true' : null, 'data-tid': t.thread_id, on: { click: function () {
-        S.back = location.hash;
-        if (ppl.indexOf(S.person) < 0 && l.id) go('#/team/' + pathId(l.id)); // 내가 참여하지 않은 대화(팀 현황)는 스레드 본문을 못 열어 봉투 상세로
-        else go('#/t/' + pathId(t.thread_id));
+        if (ppl.indexOf(S.person) < 0 && l.id) { S.back = location.hash; go('#/team/' + pathId(l.id)); } // 내가 참여하지 않은 대화(팀 현황)는 스레드 본문을 못 열어 봉투 상세로(오른쪽 칸)
+        else if (window.matchMedia && window.matchMedia('(max-width: 860px)').matches) { S.back = location.hash; go('#/t/' + pathId(t.thread_id)); } // 좁은 화면은 전체 화면
+        else if (thr && selTid === t.thread_id) thr.refetch().then(null, function () {}); // 이미 열린 스레드를 다시 누르면 새로 받는다
+        else go((key === 'team' ? '#/team/t/' : '#/mine/' + key + '/t/') + pathId(t.thread_id)); // 넓은 화면은 목록 오른쪽 칸
       } } }, [
         avatar(fromInfo(l).person),
         h('div', null, [
@@ -2089,10 +2091,10 @@
       li.appendChild(b);
     }
     function paintSel() {
-      var st = sel && items[sel] ? items[sel].thread_id : '';
+      var st = selTid || (sel && items[sel] ? items[sel].thread_id : '');
       Object.keys(rows).forEach(function (tid) {
         var b = rows[tid].firstChild, t = th[tid];
-        var cur = !!sel && ((st && tid === st) || (t && t.last && t.last.id === sel));
+        var cur = (!!st && tid === st) || (!!sel && !!t && !!t.last && t.last.id === sel);
         if (b) { if (cur) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current'); }
       });
     }
@@ -2179,7 +2181,7 @@
         if (my !== lseq || rs !== rseq || !live() || loading) return false;
         if (fState !== S.f.state || fQ !== S.f.q || fPerson !== S.f.person) return false; // 그 사이 필터가 바뀌면 reload 가 처리한다
         mergeFresh((d && d.threads) || [], d && d.next_before ? d.next_before : null);
-        return refreshDetail().then(function () { return loadKpi(true); }).then(function () { return true; });
+        return refreshDetail().then(refreshThread).then(function () { return loadKpi(true); }).then(function () { return true; });
       }).then(function (r) { rbusy = false; return r; }, function (e) { rbusy = false; throw e; });
       return Promise.all([sp, main]).then(function (a) { return a[1]; });
     }
@@ -2255,6 +2257,9 @@
       var ta = f.querySelector('textarea'), body = f.querySelector('.bt-composer__body');
       return f.contains(document.activeElement) || !!(ta && ta.value !== '') || !!(body && !body.hidden);
     }
+    // 실패는 그대로 넘겨 refresh 가 실패로 끝나게 한다(커서를 확정하지 않아 다음 주기에 다시 받는다). 403·404 는 refetch 가 true 로 처리한다.
+    function refreshThread() { return thr ? thr.refetch() : Promise.resolve(); }
+    function dropThread() { if (thr) { thr.destroy(); thr = null; } selTid = ''; }
     function refreshDetail() {
       var id0 = sel, my = dseq;
       if (!id0 || !items[id0]) return Promise.resolve();
@@ -2270,7 +2275,22 @@
     }
 
     // 상세
+    // 오른쪽 칸에 스레드를 연다(카드·첨부·답장칸·읽음). 폴링은 refresh() 가 목록 다음에 refreshThread() 로 같이 갱신한다.
+    function selectThread(tid, userPick) {
+      dropThread();
+      sel = ''; ++dseq;
+      clear(det); curForm = null; shownSig = '';
+      selTid = tid;
+      det.setAttribute('aria-live', 'off'); // 스레드 전체가 갱신마다 읽히지 않게
+      paintSel();
+      if (splitEl) splitEl.classList.add('has-sel');
+      thr = threadView(tid, det, { embedded: true, live: live, back: key === 'team' ? '#/team' : '#/mine/' + key });
+      thr.refetch().then(null, function () {}); // 첫 로드(이후는 refresh() 가 목록 다음에 갱신)
+      if (userPick && window.matchMedia && window.matchMedia('(max-width: 860px)').matches) window.scrollTo(0, 0);
+    }
     function select(id, userPick) {
+      dropThread();
+      det.setAttribute('aria-live', 'polite');
       sel = id || '';
       paintSel();
       if (splitEl) splitEl.classList.toggle('has-sel', !!sel);
@@ -2480,7 +2500,8 @@
       if (mineUnacked) {
         ackBtn = btn('받음 확인', 'ghost', function () {
           ackBtn.disabled = true; clear(msg);
-          api('POST', '/messages/' + pathId(m.id) + '/ack', {}).then(function () { loadKpi(); watchRefresh(); select(m.id); },
+          api('POST', '/messages/' + pathId(m.id) + '/ack', {}).then(function () { loadKpi(); watchRefresh(); if (sel === m.id) select(m.id); }, // 그 사이 다른 칸을 열었으면 덮지 않는다
+
             function (e) { ackBtn.disabled = false; add(msg, notice(errText(e), 'err')); });
         });
         ackBtn.textContent = '';
@@ -2517,7 +2538,7 @@
           var sk = r ? nm(r.skipped) : '', en = r ? nm(r.ended) : '';
           if (sk) toast('퇴사·비활성 수신자 ' + (r.skipped.length) + '명은 제외하고 보냈습니다: ' + sk, 'warn');
           if (en) toast('종료된 세션(' + en + ') 앞으로 보냈습니다. 이어받는 대화가 받습니다.', 'warn');
-          reload(); loadKpi(); select(id0);
+          reload(); loadKpi(); if (sel === id0) select(id0); // 그 사이 다른 칸을 열었으면 덮지 않는다
         }, function (e) { send.disabled = false; add(msg, notice(errText(e), 'err')); });
       }
       // 기본은 한 줄로 접어 두어 진행 경로를 가리지 않는다. 누르면 펼치고 입력칸에 포커스를 준다.
@@ -2559,10 +2580,16 @@
       splitEl,
       h('p', { class: 'bt-hint is-note', text: '모든 팀원은 보낸·받은 세션, 종류, 제목, 시각, 전달 상태를 볼 수 있고, 본문은 주고받은 당사자만 봅니다. 콘솔 답장은 사람이 직접 쓴 것으로 기록되어 AI 연속 건수를 0으로 되돌립니다.' })
     ]));
-    S.split = { key: key, reload: reload, dirty: function () { return composerDirty(curForm); }, select: function (id) { want = id || ''; if (!started) splitEl.classList.toggle('has-sel', !!want); if (id !== sel || (!started && !id)) select(id, true); } };
+    S.cleanup = function () { dropThread(); };
+    S.split = { key: key, reload: reload, dirty: function () { return composerDirty(curForm) || !!(thr && thr.dirty()); }, select: function (id, tid) {
+      want = id || ''; wantTid = tid || '';
+      if (!started) splitEl.classList.toggle('has-sel', !!(want || wantTid));
+      if (wantTid) { if (started && wantTid !== selTid) selectThread(wantTid, true); return; }
+      if (selTid || id !== sel || (!started && !id)) select(id, true);
+    } };
     // 기준 커서를 먼저 받고 나서 데이터를 받는다(그 사이의 변경을 놓치지 않게).
     add(holder, skelList(6));
-    if (selId) { splitEl.classList.add('has-sel'); add(det, skelDetail()); } else select('');
+    if (selId || selThreadId) { splitEl.classList.add('has-sel'); add(det, skelDetail()); } else select('');
     pollStart(tk, refresh, function () {
       if (!live()) return;
       started = true;
@@ -2570,7 +2597,8 @@
       // 목록 로드가 끝난 뒤에 선택·KPI 를 받는다(무거운 요청 동시 1건). 그 사이 라우트가 바뀌었으면 현재 라우트(want) 기준.
       afterLoad = function () {
         if (!live()) return;
-        if (want !== sel) select(want); // select 는 성공하면 KPI 도 받는다
+        if (wantTid) { if (wantTid !== selTid) selectThread(wantTid); loadKpi(); } // 스레드 열기
+        else if (want !== sel || selTid) select(want); // select 는 성공하면 KPI 도 받는다
         else loadKpi();
       };
       reload();
@@ -2578,12 +2606,11 @@
   }
 
   // ---- (4) 스레드 ---------------------------------------------------------
-  function showThread(tid) {
-    var back = /^#\/(team|mine)/.test(S.back || '') ? S.back : '#/mine/all';
-    S.back = null; // 이 화면에서 한 번 쓰고 비운다(다음 직접 링크·새로고침이 낡은 값을 쓰지 않게)
-    renderTop(/^#\/team/.test(back) ? 'team' : 'mine', null);
-    var tk = ++S.seq;
-    function live() { return tk === S.seq; }
+  // 스레드 본체: host 안에 카드 목록·첨부 칩·답장칸을 만든다. 전체 화면(#/t/<tid>)과 목록 오른쪽 칸(embedded)이 같이 쓴다.
+  // o = { back: 돌아갈 해시, live: 화면이 살아 있는지, embedded: 오른쪽 칸 여부 }. 반환: { refetch, dirty, destroy }.
+  function threadView(tid, host, o) {
+    var back = o.back, destroyed = false;
+    function live() { return !destroyed && o.live(); }
     var lastSig = '', marked = {}, target = null, picked = false, visFn = null, loaded = false, dead = false;
     var titleBox = h('div', { class: 'bt-ph' });
     var rail = h('ol', { class: 'bt-thread' });
@@ -2671,7 +2698,7 @@
       var ppl = [];
       msgs.forEach(function (m) { peopleOf2(m).forEach(function (p) { if (ppl.indexOf(p) < 0) ppl.push(p); }); });
       clear(titleBox);
-      add(titleBox, [h('h1', { text: '스레드' }), h('p', { text: msgs.length + '건의 메시지가 오간 대화입니다.' })]);
+      add(titleBox, [h(o.embedded ? 'h3' : 'h1', { text: '스레드' }), h('p', { text: msgs.length + '건의 메시지가 오간 대화입니다.' })]);
       if (msgs.length) add(titleBox, h('p', { class: 'bt-thread__who', text: (msgs[0].subject || '(제목 없음)') + ' · 참여자 ' + ppl.join(', ') }));
       clear(rail);
       if (!msgs.length) rail.appendChild(emptyState('메시지가 없습니다'));
@@ -2724,9 +2751,9 @@
         var sg = JSON.stringify(d2);
         if (sg === lastSig) { markReads((d2 && d2.messages) || []); return true; }
         lastSig = sg;
-        var y = window.scrollY;
+        var y = scrollEl ? scrollEl.scrollTop : window.scrollY;
         render(d2);
-        window.scrollTo(0, y);
+        if (scrollEl) scrollEl.scrollTop = y; else window.scrollTo(0, y);
         return true;
       }, function (e) {
         if (!live()) return true;
@@ -2735,15 +2762,32 @@
         throw e;
       });
     }
-    mount(h('div', { class: 'bt-page is-thread' }, [
-      h('div', { class: 'bt-back-row' }, btn('목록으로', 'ghost sm', function () { go(back); })),
-      titleBox, errBox, skel, rail, compBox
-    ]));
-    S.cleanup = function () { if (visFn) { document.removeEventListener('visibilitychange', visFn); visFn = null; } };
+    var scrollEl = null;
+    var topRow = h('div', { class: 'bt-back-row' + (o.embedded ? ' bt-det__back' : '') }, btn('목록으로', 'ghost sm', function () { go(back); }));
+    if (o.embedded) {
+      scrollEl = h('div', { class: 'bt-det__scroll bt-detail bt-thview' }, [topRow, titleBox, errBox, skel, rail]);
+      add(host, [scrollEl, compBox]);
+    } else add(host, [topRow, titleBox, errBox, skel, rail, compBox]);
     visFn = function () { if (document.visibilityState === 'visible' && live()) { lastSig = ''; refetch().then(null, function () {}); } };
     document.addEventListener('visibilitychange', visFn);
+    return {
+      tid: tid,
+      refetch: refetch,
+      dirty: composerDirty2,
+      destroy: function () { destroyed = true; if (visFn) { document.removeEventListener('visibilitychange', visFn); visFn = null; } }
+    };
+  }
+  function showThread(tid) {
+    var back = /^#\/(team|mine)/.test(S.back || '') ? S.back : '#/mine/all';
+    S.back = null; // 이 화면에서 한 번 쓰고 비운다(다음 직접 링크·새로고침이 낡은 값을 쓰지 않게)
+    renderTop(/^#\/team/.test(back) ? 'team' : 'mine', null);
+    var tk = ++S.seq;
+    var page = h('div', { class: 'bt-page is-thread' });
+    mount(page);
+    var v = threadView(tid, page, { back: back, live: function () { return tk === S.seq; }, embedded: false });
+    S.cleanup = v.destroy;
     // 기준 커서를 먼저 받고 나서 스레드를 받는다.
-    pollStart(tk, refetch, function () { refetch().then(null, function () {}); });
+    pollStart(tk, v.refetch, function () { v.refetch().then(null, function () {}); });
   }
   // ---- (5b) PC 연결 승인: /baton:token 이 낸 확인 코드로 그 PC 에 토큰을 내준다 ---------------------------
   // 코드는 영숫자 8자를 XXXX-XXXX 로 보여 준다: 대문자로 바꾸고 하이픈·공백 등은 버린다.
@@ -4240,17 +4284,20 @@
 
   // ---- 라우터 -------------------------------------------------------------
   function dec(s) { try { return decodeURIComponent(s); } catch (x) { return s; } }
-  function openSplit(key, id) {
-    if (S.split && S.split.key === key) S.split.select(id); else showSplit(key, id);
+  function openSplit(key, id, tid) {
+    if (S.split && S.split.key === key) S.split.select(id, tid); else showSplit(key, id, tid);
   }
-  // #/team[/id]  #/mine/in[/id]  #/mine/out[/id]  #/m/id(구 링크)  #/t/tid  #/admin  #/account  #/pair?code=XXXX-XXXX
+  // #/team[/id | /t/tid]  #/mine/all|in|out[/id | /t/tid]  #/m/id(구 링크)  #/t/tid(전체 화면 스레드)  #/admin  #/account  #/pair?code=XXXX-XXXX
   function route() {
     closeDialog(); // 화면이 바뀌면 열린 확인창은 취소로 닫는다(mount 를 거치지 않는 목록·상세 전환 포함)
     var seg = location.hash.replace(/^#/, '').replace(/\?.*$/, '').split('/').filter(Boolean);
     var a1 = seg[1] ? dec(seg[1]) : '';
     if (!S.person && seg[0] !== 'admin') return;
     switch (seg[0]) {
-      case 'mine': openSplit(a1 === 'out' ? 'out' : a1 === 'in' ? 'in' : 'all', seg[2] ? dec(seg[2]) : ''); break;
+      case 'mine':
+        if (seg[2] === 't' && seg[3]) openSplit(a1 === 'out' ? 'out' : a1 === 'in' ? 'in' : 'all', '', dec(seg[3]));
+        else openSplit(a1 === 'out' ? 'out' : a1 === 'in' ? 'in' : 'all', seg[2] ? dec(seg[2]) : '');
+        break;
       case 'm': openSplit('team', a1); break;
       case 't': if (a1) { showThread(a1); break; } openSplit('team', ''); break;
       case 'admin': showAdmin(); break;
@@ -4262,7 +4309,9 @@
         break;
       case 'account': showAccount(); break;
       case 'pair': showPair(); break;
-      case 'team': openSplit('team', a1); break;
+      case 'team':
+        if (a1 === 't' && seg[2]) openSplit('team', '', dec(seg[2])); else openSplit('team', a1);
+        break;
       default: openSplit('team', '');
     }
   }
