@@ -1168,6 +1168,18 @@ a.bt-att:focus-visible { outline: 2px solid var(--route); outline-offset: 2px; }
 .bt-att.is-expired { color: var(--mute); background: var(--sand); }
 .bt-att.is-expired b { text-decoration: line-through; }
 
+/* ======================= 목록 오른쪽 칸의 스레드 ======================= */
+.bt-det__back { display: none; margin: 0 0 8px; }
+.bt-thview .bt-ph { margin: 0 0 12px; }
+.bt-thview .bt-ph h3 { margin: 0; font-size: 18px; }
+.bt-thview .bt-ph p { margin: 2px 0 0; font-size: 13px; color: var(--mute); }
+.bt-thview .bt-thread__who { margin-top: 6px; }
+.bt-det > .bt-tcomp { flex: none; margin: 0 16px 16px; }
+@media (max-width: 860px) {
+  .bt-det__back { display: block; }
+  .bt-det > .bt-tcomp { position: sticky; bottom: 8px; z-index: 5; margin: 0 12px 12px; }
+}
+
 /* 움직임을 줄이는 설정이면 전부 멈춘다 */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
