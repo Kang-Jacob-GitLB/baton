@@ -130,16 +130,16 @@ PLAN 5.13절 500줄의 "wake_cursor 전진"은 버그다. 그대로 구현하지
 | `GET /console/api/team?before=<seq>&limit=50&person=` | 봉투 목록, seq 기준 keyset 내림차순, limit 최대 200, `kind<>'system'`. 응답 `{messages:[envelope], next_before}` |
 | `GET /console/api/team/summary?days=7` | 사람별 `{person, sent, received, pending, delivered, read, acked, expired, rejected, live_sessions}` |
 | `GET /console/api/mine?box=in\|out&before=&limit=` | 내 수신은 `recipients.person=me`(system 포함), 발신은 `from_person=me`. 봉투만 준다 |
-| `GET /console/api/messages/{id}` | 당사자면 200으로 봉투, `text`, 수신자별 상태. 비당사자는 403 `not_party`, 없으면 404. 내가 수신자인데 `read_at=0`인 행에 `read_at=now, read_via='console'`을 쓴다. `x.console` 행이면 `delivered_at`도 쓴다. 감사 `console.read` |
-| `GET /console/api/threads/{tid}` | 사람 단위 참여자만, 아니면 403. 메시지마다 내가 당사자일 때만 `text`를 넣는다. 3인 이상 스레드에서 남끼리 주고받은 메시지는 봉투만 준다 |
+| `GET /console/api/messages/{id}` | 200으로 봉투, `text`, 수신자별 상태(2026-12-09 결정: 당사자가 아니어도 본문을 준다. 처음 설계는 비당사자 403 `not_party`). 수신자만 보는 system·참여자가 아닌 비공개 방 글·없는 id 는 404. 내가 수신자인데 `read_at=0`인 행에 `read_at=now, read_via='console'`을 쓴다. `x.console` 행이면 `delivered_at`도 쓴다. 감사 `console.read` |
+| `GET /console/api/threads/{tid}` | 2026-12-09 결정 이후: 참여하지 않았어도 200, 모든 메시지에 `text`를 넣는다(처음 설계는 참여자만 403, 당사자 글만 `text`). 수신자만 보는 system 글과 참여자가 아닌 비공개 방 글은 빠지고, 볼 수 있는 글이 없으면 404 |
 | `POST /console/api/messages/{id}/reply {text, ack_required?}` | 아래 참조. 201이면 `sendResp`다 |
 | `POST /console/api/messages/{id}/ack` | 내 수신 행 전부에 ack한다(신규 `AckByPerson`). 감사 `ack{via:"console"}`. 수신자가 아니면 403 |
 
 **JSON 구조**:
 - `consoleEnvelope`는 Text 필드가 아예 없는 구조체다. 필드: `id, seq, thread_id, reply_to, from{person,session}, to[], kind, subject, created_at, expires_at, ack_required, ai_hop, thread_ai_hop, thread_frozen, recipients[{session,person,state,delivered_at,read_at,read_via,acked_at}], state, party`.
-- `consoleMessage`는 `consoleEnvelope`를 임베드하고 `Text string` 하나를 더한 구조체다. 당사자 경로에서만 만든다.
+- `consoleMessage`는 `consoleEnvelope`를 임베드하고 `Text string` 하나를 더한 구조체다. 상세·스레드 응답에서 만든다(2026-12-09 이후 당사자 여부와 무관).
 - `msgJSON`은 재사용하지 않는다.
-- 당사자 = `from_person==me` 또는 내가 어느 `recipients.person`에 있음. 신규 `tx.PersonIsParty(id, person)`.
+- 당사자 = `from_person==me` 또는 내가 어느 `recipients.person`에 있음. 신규 `tx.PersonIsParty(id, person)`. 2026-12-09 이후 읽기 권한은 이것이 아니라 `PersonCanView` 이고 `PersonIsParty` 는 `party` 표시·읽음 기록·쓰기 판정에 쓴다.
 
 **reply**:
 1. 부모 메시지 P를 찾고, 사람 단위로 스레드 참여자인지 확인한다(신규 `tx.PersonParticipates(tid, person)`). 아니면 403이다.
@@ -324,8 +324,8 @@ CREATE INDEX invites_person ON invites(person);
 
 E 갈래의 `go test ./...`로 검증한다.
 
-1. 비당사자 `GET messages/{id}`는 403이고 응답에 `text` 키가 없다. 발신자와 수신자는 200이다.
-2. team, mine, 비당사자 thread 응답을 재귀로 훑어 `text` 키가 없음을 확인한다.
+1. (처음 설계) 비당사자 `GET messages/{id}`는 403이고 응답에 `text` 키가 없다. 발신자와 수신자는 200이다. 2026-12-09 결정 이후에는 비당사자도 200이고 본문이 있으며 읽음·감사를 바꾸지 않는다.
+2. team, mine 목록 응답을 재귀로 훑어 `text` 키가 없음을 확인한다(처음 설계는 비당사자 thread 응답도 포함했다).
 3. mail 턴으로 hop=3까지 올린 스레드에 콘솔로 답장한다.
    - 응답 `ai_hop=0`, `threads.ai_hop=0`, `origin=human`, `from_session=b.console`, 감사 `via=console`
    - 이어서 상대 세션이 `b.console` 앞으로 reply하면 201이다.
@@ -403,7 +403,7 @@ E 갈래의 `go test ./...`로 검증한다.
 - **권한 우회 차단**: 관리자 계정 관리는 CLI 전용이다(웹은 대상이 관리자이면 403 `target_admin`). 초대에 `created_by`(`cli` 또는 웹 관리자 id)를 저장해, `person admin <id> off` 가 그 사람이 발급한 대기 초대와 본인 대기 초대를 폐기한다. CLI `token revoke` 도 그 주인의 대기 초대를 폐기한다. redeem 감사에 `invite_created_by`·`invite_created_at` 이 남는다.
 - **id 규칙**: CLI 감사 actor 는 `cli`(옛 행은 `admin`). 예약 id `cli`·`system`·`anonymous` 는 사람으로 만들 수 없다.
 - **스키마 v5**(미배포이므로 한 단계로 유지): `persons.admin`, `invites.created_by`(+인덱스). 적용 뒤에는 옛 바이너리가 기동을 거부한다.
-- **조회**: 무거운 조회(`team` 의 `q`·`state`, `team/kpi`)는 사람당 동시 1건(초과 429). `GET /console/api/envelopes/{id}` 는 비당사자도 봉투(본문 없음)를 본다. 상세는 `docs/API.md`.
+- **조회**: 무거운 조회(`team` 의 `q`·`state`, `team/kpi`)는 사람당 동시 1건(초과 429). `GET /console/api/envelopes/{id}` 는 비당사자도 봉투(본문 없음, 부작용 없는 폴링용)를 본다. 상세는 `docs/API.md`.
 
 ## 12. 비밀번호 로그인과 관리 세션 (스키마 v6)
 
@@ -490,13 +490,13 @@ E 갈래의 `go test ./...`로 검증한다.
 
 "내 메시지"(`#/mine/all|in|out`)와 "팀 현황"(`#/team`)의 목록은 한 줄이 메시지가 아니라 **대화(thread_id) 하나**다. 서버가 스레드 요약을 준다(`GET /console/api/mine/threads?box=all|in|out`, `GET /console/api/team/threads`, 계약은 API.md "스레드 목록·읽음"). 화면은 줄마다 스레드를 따로 받지 않고, 한 쪽(기본 50건)을 한 번에 받는다.
 
-- **줄 모양**: 참여자, 마지막 활동 시각, 원글 제목, 마지막 글 미리보기(`보낸 이: 평문`, `mdPlain`), "메시지 N" 건수, 안 읽은 수(숫자 배지 + 스크린리더용 문구), 마지막 글의 종류·상태 배지, 동결(`frozen`) 표시. 마지막 글이 내가 당사자가 아니면 서버가 `preview` 키를 빼므로 "보낸 이 · 본문은 당사자만 봅니다"로 보인다(비당사자에게 본문·제목 노출 범위는 기존 봉투와 같다). 정렬은 서버의 마지막 글 seq 내림차순이고 더 보기는 `next_before` 커서다. 방 글은 목록에 없다(방 탭에서 본다).
+- **줄 모양**: 참여자, 마지막 활동 시각, 원글 제목, 마지막 글 미리보기(`보낸 이: 평문`, `mdPlain`), "메시지 N" 건수, 안 읽은 수(숫자 배지 + 스크린리더용 문구), 마지막 글의 종류·상태 배지, 동결(`frozen`) 표시. (처음 설계는 마지막 글이 내가 당사자가 아니면 서버가 `preview` 키를 빼서 "보낸 이 · 본문은 당사자만 봅니다"로 보였다. 2026-12-09 결정 이후 `preview` 는 항상 있다.) 정렬은 서버의 마지막 글 seq 내림차순이고 더 보기는 `next_before` 커서다. 방 글은 목록에 없다(방 탭에서 본다).
 - **내 메시지 탭**: `전체`(기본)·`받은 바통`·`넘긴 바통` 은 `box` 값이다. 상태 칩·검색은 서버 필터가 없어 클라이언트에서 마지막 글 상태·참여자·제목·미리보기로 거르고, 비어 보이면 몇 쪽 더 가져온다. 팀 현황은 `person`·`q` 만 서버로 보내고 상태 칩은 같은 방식으로 클라이언트에서 거른다.
 - **이동**: 넓은 화면(목록·상세 두 칸이 되는 폭, 860px 초과)에서는 줄을 누르면 목록은 그대로 두고 **오른쪽 칸**에 스레드를 보인다. 해시는 목록 상태와 선택 스레드를 함께 담는다: `#/mine/all|in|out/t/<tid>`, `#/team/t/<tid>`(새로고침·뒤로 가기에 유지). 선택한 줄은 `aria-current` 로 강조한다. 좁은 화면(860px 이하)에서는 전체 화면 `#/t/<tid>` 와 [목록으로] 를 쓰고, `#/t/<tid>` 직접 링크(알림 등)도 그대로 전체 화면이다(좁은 화면에서 분할 해시로 들어오면 칸이 전체로 보이고 [목록으로] 가 있다). 팀 현황에서 내가 참여하지 않은 대화는 오른쪽 칸에 봉투 상세(`#/team/<id>`)를 보인다. 옛 링크 `#/mine/<함>/<id>`·`#/team/<id>`·`#/m/<id>` 는 그대로 메시지 상세다. 카드의 [상세] 는 같은 칸을 메시지 상세로 바꾼다. 스레드 본체는 `threadView(tid, host, {back, live, embedded})` 하나를 전체 화면(`showThread`)과 오른쪽 칸(`selectThread`)이 같이 쓴다. 스레드 화면은 열면서 내 안 읽은 메시지를 `POST /threads/{tid}/read` 한 번으로 읽음 처리하고(탭이 보일 때만), 내가 받은 가장 최근 메시지에 답하는 상자를 보인다(받은 글이 없으면 안내).
 - **오른쪽 칸 갱신·정리**: 폴링 한 번이 목록 → 메시지 상세 → 오른쪽 칸 스레드(`refreshThread`) → KPI 를 차례로 갱신하고, 스레드 갱신이 실패하면 refresh 전체가 실패로 끝나 커서를 확정하지 않으므로(403·404 제외) 다음 주기에 다시 받는다. 이미 열린 줄을 다시 누르면 바로 새로 받는다. 스레드 칸에서는 `.bt-det` 의 `aria-live` 를 꺼서 갱신마다 전체가 읽히지 않게 한다(메시지 상세에서는 polite). 답장칸은 한 번만 만들고 갱신은 카드만 다시 그리므로 입력·포커스·IME·답장 대상 고정이 유지된다. 다른 줄·메시지 상세·다른 화면으로 가면 열려 있던 스레드 보기는 `destroy()` 로 정리되어(S.cleanup) 조회·읽음 요청과 탭 가시성 리스너가 멈춘다. 작성 중 확인창은 `S.split.dirty()` 가 오른쪽 칸 답장칸도 본다.
 - **갱신**: 변경 커서가 바뀌면 첫 쪽만 다시 받아 줄 서명(`rowSig`)이 바뀐 줄만 다시 그리고 이전 순서를 유지하는 가장 긴 부분(LIS)은 두고 새 줄·순서가 바뀐 줄만 옮긴다(포커스·스크롤 유지). 알림 감시(`/mine?box=in` 폴링)와 탭 제목 (N)은 그대로다.
 - **스레드 화면 답장**: 받는 사람은 입력칸 밖 글자("→ 세션 에게 답장 (제목)")로 보인다. 기본은 내가 받은 가장 최근 글이지만, 입력칸에 내용이 있거나 포커스가 있거나 카드의 "이 글에 답장"으로 고른 뒤에는 새 글이 와도 바뀌지 않는다. 폼은 한 번만 만들고 폴링 갱신은 카드 목록만 다시 그려 입력·IME·포커스를 건드리지 않는다. 첫 로드가 실패하면 화면에 오류와 [다시 시도]를 두고 변경 때마다 다시 받으며(403·404 는 멈춤), 읽음 POST 는 화면에 붙고 탭이 보일 때만 보내고 실패하면 다음 갱신에서 다시 한다. 읽음·안 읽음은 내가 받은 글(보낸 이가 내가 아닌 것)만 센다. 목록으로 돌아가는 곳(`S.back`)은 한 번 쓰고 비운다.
-- **팀 현황 줄 이동**: 내가 참여하지 않은 대화는 스레드 본문을 못 여니 마지막 글의 봉투 상세(`#/team/<id>`)로 간다. 미리보기 키가 없으면 "본문은 당사자만", 키는 있는데 비면 "(본문 없음)", 평문이 비면 "(서식만 있는 글)". 마지막 글이 확인 요청이면 "확인요청" 배지.
+- **팀 현황 줄 이동**: (처음 설계) 내가 참여하지 않은 대화는 스레드 본문을 못 여니 마지막 글의 봉투 상세(`#/team/<id>`)로 갔고 미리보기 키가 없으면 "본문은 당사자만"이었다. 2026-12-09 결정으로 미리보기는 항상 있고 참여하지 않은 대화도 스레드로 열린다. 미리보기가 비면 "(본문 없음)", 평문이 비면 "(서식만 있는 글)". 마지막 글이 확인 요청이면 "확인요청" 배지.
 - **검색**: 내 메시지는 참여자·마지막 글 보낸 세션·제목·미리보기로 클라이언트에서 거른다(수신 세션 이름은 목록 응답에 없다). 검색어가 있으면 빈 결과에서 자동으로 더 가져오지 않고 [더 보기] 안내만 한다.
 - **알아 둘 점**: 이전에는 `mine?box=in` 이 내가 참여한 방에서 나를 언급한 수신 행도 실었지만 스레드 목록에는 방 글이 없다. 언급은 방 탭의 안 읽음·언급 배지로 본다.
 - **시험**: `assets_test.go` 의 `TestThreadGroupedLists`. e2e `threads3.py`(오른쪽 칸·해시 유지·뒤로 가기·옛 링크·작성 중 폴링 유지·비참여 대화·정리·390px 전체 화면)와 `threads.py`: 묶기·정렬·건수·미리보기·안 읽음, 줄마다 스레드 조회가 없음, 전체/받은/넘긴, 스레드 열기 읽음 처리(한 번)·답장, 새 대화·새 글 반영, 팀 현황(비당사자 미리보기 없음), 더 보기, 390px, 비참여자, 콘솔 오류 0.
@@ -505,7 +505,7 @@ E 갈래의 `go test ./...`로 검증한다.
 
 계약은 [FILES-PLAN.md](FILES-PLAN.md) 4절이다. 콘솔은 받은 첨부를 내려받기만 하고 올리기·미리보기는 하지 않는다.
 
-- **어디에**: 당사자 메시지 상세(본문 아래), 스레드 화면의 당사자 카드, 방 타임라인 글. 비당사자 봉투에는 서버가 `attachments` 키를 주지 않으므로 칩도 없다.
+- **어디에**: 메시지 상세(본문 아래), 스레드 화면의 카드, 방 타임라인 글(2026-12-09 이후 당사자가 아니어도). 목록·봉투 응답에는 서버가 `attachments` 키를 주지 않으므로 칩이 없다.
 - **칩**: 이름(`textContent`, 긴 이름은 말줄임), 크기(`fmtBytes`), `<a href="/console/api/attachments/{id}" download="이름">`. 같은 출처 GET 이라 CSRF 헤더 없이 브라우저가 내려받는다(서버가 `Sec-Fetch-Site` 를 본다). 접근 이름은 "이름 내려받기 (크기)".
 - **만료**: `expired` 면 링크 없는 `span.bt-att.is-expired`(취소선·"만료"·`aria-disabled`)로 보인다. 410 은 서버가 돌려주지만 화면은 링크를 아예 만들지 않는다.
 - **알림**: 방 글 알림(`m.room`)을 누르면 스레드가 아니라 `#/r/<방>` 으로 간다(방 글은 스레드 목록·스레드 화면 대상이 아니다).

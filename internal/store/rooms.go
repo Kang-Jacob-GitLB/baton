@@ -176,6 +176,15 @@ func (t *Tx) IsRoomMember(roomID int64, person string) (bool, error) {
 	return n > 0, err
 }
 
+// RoomReadable 은 사람이 방의 글을 읽을 수 있는지 알려 준다: 공개 방이거나 현재 참여자다(읽기 가시성의 유일한 근거).
+// 없는 방은 false 다. 쓰기 판정에는 IsRoomMember 를 쓴다.
+func (t *Tx) RoomReadable(roomID int64, person string) (bool, error) {
+	var n int
+	err := t.tx.QueryRow(`SELECT COUNT(*) FROM rooms ro WHERE ro.id=? AND (ro.visibility=?
+		OR EXISTS(SELECT 1 FROM room_members x WHERE x.room_id=ro.id AND x.person=?))`, roomID, RoomPublic, person).Scan(&n)
+	return n > 0, err
+}
+
 // RoomRole 은 사람의 방 역할을 돌려준다. 참여자가 아니면 ok=false.
 func (t *Tx) RoomRole(roomID int64, person string) (role string, ok bool, err error) {
 	err = t.tx.QueryRow(`SELECT role FROM room_members WHERE room_id=? AND person=?`, roomID, person).Scan(&role)

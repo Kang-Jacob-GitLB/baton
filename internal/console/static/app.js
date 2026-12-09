@@ -48,7 +48,6 @@
     console_session_invalid: '세션이 만료되었거나 무효입니다. 다시 로그인하세요.',
     invite_invalid: '초대 코드가 유효하지 않습니다(만료·사용됨·폐기). 관리자에게 재발급을 요청하세요.',
     confirm_mismatch: '입력한 id 가 대상 id 와 다릅니다.',
-    not_party: '이 메시지의 당사자가 아니어서 본문을 볼 수 없습니다.',
     cross_origin: '출처 검사에 실패했습니다.',
     not_admin: '관리자만 할 수 있습니다.',
     person_exists: '이미 있는 팀원 id 입니다.',
@@ -2073,12 +2072,11 @@
       var unread = (t.unread || 0) > 0;
       var ppl = Array.isArray(t.participants) ? t.participants : [];
       var pv;
-      if (typeof l.preview === 'string') pv = fromLabel(l) + ': ' + (mdPlain(l.preview, 90) || (l.preview.trim() ? '(서식만 있는 글)' : '(본문 없음)')); // 키가 있으면 당사자
-      else pv = fromLabel(l) + ' · 본문은 당사자만 봅니다';
+      if (typeof l.preview === 'string') pv = fromLabel(l) + ': ' + (mdPlain(l.preview, 90) || (l.preview.trim() ? '(서식만 있는 글)' : '(본문 없음)')); 
+      else pv = fromLabel(l) + ' · (본문 없음)';
       var cur = (selTid && selTid === t.thread_id) || (sel && ((items[sel] && items[sel].thread_id === t.thread_id) || l.id === sel));
       var b = h('button', { type: 'button', class: 'bt-mail__row' + (unread ? ' is-unread' : ''), 'aria-current': cur ? 'true' : null, 'data-tid': t.thread_id, on: { click: function () {
-        if (ppl.indexOf(S.person) < 0 && l.id) { S.back = location.hash; go('#/team/' + pathId(l.id)); } // 내가 참여하지 않은 대화(팀 현황)는 스레드 본문을 못 열어 봉투 상세로(오른쪽 칸)
-        else if (window.matchMedia && window.matchMedia('(max-width: 860px)').matches) { S.back = location.hash; go('#/t/' + pathId(t.thread_id)); } // 좁은 화면은 전체 화면
+        if (window.matchMedia && window.matchMedia('(max-width: 860px)').matches) { S.back = location.hash; go('#/t/' + pathId(t.thread_id)); } // 좁은 화면은 전체 화면
         else if (thr && selTid === t.thread_id) thr.refetch().then(null, function () {}); // 이미 열린 스레드를 다시 누르면 새로 받는다
         else go((key === 'team' ? '#/team/t/' : '#/mine/' + key + '/t/') + pathId(t.thread_id)); // 넓은 화면은 목록 오른쪽 칸
       } } }, [
@@ -2279,10 +2277,8 @@
         if (id0 !== sel || my !== dseq || !live() || !items[id0]) return;
         if (envSig(v) === shownSig) return;
         var merged = Object.assign({}, items[id0], v);
-        if (items[id0].party === false) merged.party = false;
         items[id0] = merged;
-        if (merged.party === false) paintDetail(merged, 'np', true);
-        else if (typeof merged.text === 'string') paintDetail(merged, 'ok', true);
+        if (typeof merged.text === 'string') paintDetail(merged, 'ok', true);
       }, function () {});
     }
 
@@ -2310,10 +2306,9 @@
       clear(det); curForm = null; shownSig = '';
       if (!sel) { add(det, h('div', { class: 'bt-det__empty' }, emptyState('메시지를 고르세요', '왼쪽 목록에서 메시지를 고르면 보낸 사람, 진행 경로, 본문이 여기에 나옵니다.', 'route'))); return; }
       var env = items[sel];
-      if (env) paintDetail(env, env.party === false ? 'np' : 'loading');
+      if (env) paintDetail(env, 'loading');
       else add(det, skelDetail());
       if (userPick && window.matchMedia && window.matchMedia('(max-width: 860px)').matches) window.scrollTo(0, 0);
-      if (env && env.party === false) return;
       var id0 = sel;
       api('GET', '/messages/' + pathId(id0)).then(function (m) {
         if (my !== dseq || !live()) return;
@@ -2324,21 +2319,6 @@
         watchRefresh();
       }, function (e) {
         if (my !== dseq || !live()) return;
-        if (e.status === 403 && e.code === 'not_party') {
-          if (env) { env.party = false; paintDetail(env, 'np'); return; }
-          // 목록에 없는 메시지(직접 링크·새로고침)는 봉투만 따로 받아 타임라인을 그린다.
-          api('GET', '/envelopes/' + pathId(id0)).then(function (v) {
-            if (my !== dseq || !live()) return;
-            v.party = false;
-            items[id0] = v;
-            paintDetail(v, 'np');
-          }, function (e2) {
-            if (my !== dseq || !live()) return;
-            clear(det);
-            add(det, h('div', { class: 'bt-padded' }, notice(e2.status === 404 ? '메시지를 찾을 수 없습니다.' : errText(e2), 'err')));
-          });
-          return;
-        }
         clear(det);
         add(det, h('div', { class: 'bt-padded' }, notice(e.status === 404 ? '메시지를 찾을 수 없습니다.' : errText(e), 'err')));
       });
@@ -2480,8 +2460,6 @@
           attachChips(m.attachments)
         ]));
         composer = (soft && composerDirty(curForm)) ? curForm : replyBox(m); // 답장 작성 중이면 그 영역은 갱신을 보류한다
-      } else if (mode === 'np') {
-        kids.push(h('div', { class: 'bt-letter is-locked' }, [svg('lock'), h('span', { text: '본문은 당사자(보낸·받는 사람)만 볼 수 있습니다.' })]));
       } else {
         kids.push(h('div', { class: 'bt-letter is-locked' }, h('span', { text: '본문 불러오는 중…' })));
       }
@@ -2587,7 +2565,7 @@
       h('div', { class: 'bt-ph' }, [h('h1', { text: key === 'team' ? '팀 현황' : '내 메시지' }), h('p', { text: key === 'team' ? '팀 레인에서 오간 대화, 한 줄이 대화 하나' : '내가 주고받은 대화, 한 줄이 대화 하나' })]),
       banner, kpiBox, key === 'team' ? sessBox : null, chips,
       splitEl,
-      h('p', { class: 'bt-hint is-note', text: '모든 팀원은 보낸·받은 세션, 종류, 제목, 시각, 전달 상태를 볼 수 있고, 본문은 주고받은 당사자만 봅니다. 콘솔 답장은 사람이 직접 쓴 것으로 기록되어 AI 연속 건수를 0으로 되돌립니다.' })
+      h('p', { class: 'bt-hint is-note', text: '모든 팀원은 보낸·받은 세션, 종류, 제목, 시각, 전달 상태를 볼 수 있고, 본문과 첨부도 모든 팀원이 볼 수 있습니다(답장·확인은 주고받은 사람만 할 수 있습니다). 콘솔 답장은 사람이 직접 쓴 것으로 기록되어 AI 연속 건수를 0으로 되돌립니다.' })
     ]));
     S.cleanup = function () { dropThread(); };
     S.split = { key: key, reload: reload, dirty: function () { return composerDirty(curForm) || !!(thr && thr.dirty()); }, select: function (id, tid) {
@@ -2635,7 +2613,7 @@
     var form = h('form', { class: 'bt-composer is-form is-open', on: { submit: function (ev) { ev.preventDefault(); doSend(); } } }, [
       h('div', { class: 'bt-composer__body' }, [h('div', { class: 'bt-composer__h' }, [h('label', { for: 'th-reply', id: 'th-lab', text: '답장' }), count]), rto, ta, h('div', { class: 'bt-composer__f' }, [h('span', { class: 'bt-sp' }), send])]), out
     ]);
-    var noReply = h('p', { class: 'bt-hint', text: '이 스레드에는 내가 받은 메시지가 없어 답장할 수 없습니다.' });
+    var noReply = h('p', { class: 'bt-hint', text: '읽기는 모두에게 열려 있지만, 답장은 이 스레드에서 메시지를 받은 사람만 할 수 있습니다.' });
     form.hidden = true; noReply.hidden = true;
     compBox.appendChild(form); compBox.appendChild(noReply);
     function bytes() {
@@ -2709,10 +2687,10 @@
       clear(rail);
       if (!msgs.length) rail.appendChild(emptyState('메시지가 없습니다'));
       msgs.forEach(function (m) {
-        var party = typeof m.text === 'string';
+        var hasText = typeof m.text === 'string';
         var acts = [btn('상세', 'ghost sm', function () { var bx = /^#\/mine\/(all|in|out)/.exec(back); go((bx ? '#/mine/' + bx[1] + '/' : '#/team/') + pathId(m.id)); })];
         var sysm = m.kind === 'system' || !(m.from && (typeof m.from === 'string' || m.from.person));
-        if (party && !sysm && receivedByMe(m)) acts.push(btn('이 글에 답장', 'ghost sm', function () { picked = true; setTarget(m); ta.focus(); }));
+        if (hasText && !sysm && receivedByMe(m)) acts.push(btn('이 글에 답장', 'ghost sm', function () { picked = true; setTarget(m); ta.focus(); }));
         rail.appendChild(h('li', null, h('div', { class: 'bt-tcard' + (unreadMine(m) ? ' is-unread' : '') }, [
           h('div', { class: 'bt-tcard__h' }, [
             avatar(fromInfo(m).person),
@@ -2723,8 +2701,8 @@
             h('span', { class: 'bt-sp' }), kindBadge(m.kind), badge(m.state)
           ]),
           h('div', { class: 'bt-tcard__s', text: m.subject || '(제목 없음)' }),
-          party ? h('div', { class: 'bt-tcard__b' }, mdRender(m.text)) : h('div', { class: 'bt-tcard__b is-np', text: '(당사자가 아니어서 본문 없음)' }),
-          party ? attachChips(m.attachments) : null,
+          typeof m.text === 'string' ? h('div', { class: 'bt-tcard__b' }, mdRender(m.text)) : h('div', { class: 'bt-tcard__b is-np', text: '(본문 없음)' }),
+          attachChips(m.attachments),
           h('div', { class: 'bt-acts' }, acts)
         ])));
       });
@@ -3568,7 +3546,7 @@
   }
 
   // ---- 방(이름 붙은 단톡방) ------------------------------------------------------
-  // 계약: docs/ROOMS-PLAN.md. 방에는 사람 단위로 참여하고, 글의 제목·본문은 현재 참여자만 본다. /console/api 의 /rooms* 를 쓴다.
+  // 계약: docs/ROOMS-PLAN.md. 방에는 사람 단위로 참여하고, 공개 방의 글은 누구나 읽고 비공개 방의 글은 현재 참여자만 본다(글쓰기는 참여자만). /console/api 의 /rooms* 를 쓴다.
   // 방 글은 변경 커서(/changes)에 들지 않으므로 방 화면은 자기 폴러(5초, 보일 때만)로 최신 글을 읽는다.
   var ROOM_RESERVED = ['all', 'everyone', 'here', 'admin', 'system', 'console', 'baton'];
   var ROOM_MENTION_MAX = 4;
@@ -3655,7 +3633,7 @@
         r.topic ? h('p', { class: 'bt-rrow__p', text: r.topic }) : null,
         h('small', { class: 'bt-hint', text: '참여자 ' + r.members + '명' + (r.last_post_at ? ' · 마지막 글 ' + fmtRel(r.last_post_at) : ' · 아직 글이 없습니다') })
       ]);
-      if (joinBtn) return h('li', { class: 'bt-rrow' }, [main, joinBtn]);
+      if (joinBtn) return h('li', { class: 'bt-rrow' }, [main, h('a', { class: bcls('ghost sm'), href: '#/r/' + pathId(r.slug), text: '둘러보기' }), joinBtn]); // 공개 방은 참여 전에 기록을 읽어 볼 수 있다
       return h('li', { class: 'bt-rrow' }, h('a', { class: 'bt-rrow__a', href: '#/r/' + pathId(r.slug) }, main));
     }
     function paint(list) {
@@ -3774,6 +3752,8 @@
     function nearBottom() { return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80; }
     function toBottom() { scroll.scrollTop = scroll.scrollHeight; R.newCount = 0; jump.hidden = true; }
     function archived() { return !!(R.info && R.info.archived); }
+    function isMember() { return !!(R.info && R.info.member); }
+    function readOnly() { return archived() || !isMember(); } // 보관된 방이거나 참여하지 않은 공개 방은 읽기 전용
     function isOwner() { return !!(R.info && R.info.role === 'owner'); }
     function lastSeq() { return R.msgs.length ? R.msgs[R.msgs.length - 1].seq : 0; }
     function gid(m) { return m.thread_id || m.id; }
@@ -3822,7 +3802,7 @@
       if (!compact) {
         var node = { li: li, acts: acts, thr: null };
         R.nodes[m.id] = node;
-        if (!archived()) acts.appendChild(btn('답장', 'link', function () { setReply(m); }));
+        if (!readOnly()) acts.appendChild(btn('답장', 'link', function () { setReply(m); }));
         updThread(gid(m));
       }
       return li;
@@ -3955,7 +3935,7 @@
       }, function (e) { fillBusy = false; if (live()) toast('이전 글을 불러오지 못했습니다: ' + roomErr(e), 'err'); });
     }
     function advanceRead() {
-      if (stopped || document.visibilityState !== 'visible') return;
+      if (stopped || !isMember() || document.visibilityState !== 'visible') return; // 참여하지 않은 방은 읽음 커서를 올리지 않는다
       var sq = R.tailSeq; // 폴링이 이어 받은 지점, 틈이 있으면 가장 낮은 틈 아래까지만
       R.gaps.forEach(function (g) { if (g.low < sq) sq = g.low; });
       if (!sq || sq <= R.posted) return;
@@ -3965,10 +3945,10 @@
     function loadInfo() {
       return api('GET', '/rooms/' + pathId(slug)).then(function (d) {
         if (!live() || stopped) return;
-        var r = rNorm(d); r.slug = r.slug || slug; r.member = true;
-        var wasArch = archived();
+        var r = rNorm(d); r.slug = r.slug || slug;
+        var wasRO = readOnly();
         R.info = r; R.people = rPeople(d); R.sessions = rSessions(d);
-        if (!wasArch && archived() && R.msgs.length) renderAll(); // 보관되면 글마다 붙은 답장 버튼을 거둔다
+        if (wasRO !== readOnly() && R.msgs.length) renderAll(); // 보관되거나 참여 상태가 바뀌면 글마다 붙은 답장 버튼을 맞춘다
         if (d && d.last_read_seq !== undefined) R.readSeq = Number(d.last_read_seq) || 0;
         paintHead(); paintSide(); paintComposerState();
       });
@@ -3978,7 +3958,7 @@
       clear(wrap);
       var nf = e instanceof ApiError && (e.status === 404 || e.status === 403);
       add(wrap, h('div', { class: 'bt-rtl' }, h('div', { class: 'bt-rgone' }, [
-        emptyState(nf ? '방을 찾을 수 없습니다' : '방을 열지 못했습니다', nf ? '비공개이거나 참여하지 않은 방이면 보이지 않습니다. 공개 방은 방 목록에서 참여할 수 있습니다.' : roomErr(e)),
+        emptyState(nf ? '방을 찾을 수 없습니다' : '방을 열지 못했습니다', nf ? '비공개 방이거나 없는 방이면 참여자가 아닌 사람에게는 보이지 않습니다. 공개 방은 방 목록에서 둘러보고 참여할 수 있습니다.' : roomErr(e)),
         btn('방 목록으로', 'go', function () { go('#/rooms'); })
       ])));
       clear(head); add(head, h('h1', { text: '방' }));
@@ -4005,7 +3985,7 @@
     var headSig = '';
     function paintHead() {
       var r = R.info;
-      var sig = [r ? r.visibility + '|' + r.topic : '', archived(), R.side].join('~');
+      var sig = [r ? r.visibility + '|' + r.topic : '', archived(), isMember(), R.side].join('~');
       if (sig === headSig) return;
       headSig = sig;
       clear(head);
@@ -4023,7 +4003,7 @@
       var rm = null;
       if (isOwner() && !self && !archived()) {
         rm = btn('내보내기', 'danger sm', function () {
-          confirmDialog({ title: m.person + ' 님을 내보낼까요?', body: '이 방의 글을 더 이상 볼 수 없게 됩니다. 비공개 방이면 다시 초대받아야 들어올 수 있습니다.', ok: '내보내기', danger: true }).then(function (yes) {
+          confirmDialog({ title: m.person + ' 님을 내보낼까요?', body: (R.info && R.info.visibility === 'public') ? '내보내면 글쓰기와 언급 알림을 받지 못합니다(공개 방이라 기록은 계속 읽을 수 있습니다).' : '이 방의 글을 더 이상 볼 수 없게 됩니다. 다시 초대받아야 들어올 수 있습니다.', ok: '내보내기', danger: true }).then(function (yes) {
             if (!yes || !live()) return;
             api('POST', '/rooms/' + pathId(slug) + '/members/' + pathId(m.person) + '/remove', {}).then(function () { toast(m.person + ' 님을 내보냈습니다.'); loadInfo(); },
               function (e) { toast('내보내기 실패: ' + roomErr(e), 'err'); });
@@ -4063,7 +4043,7 @@
         add(tView, [
           h('div', { class: 'bt-rside__h' }, [h('h2', { text: '스레드' }), h('span', { class: 'bt-sp' }), btn('닫기', 'ghost sm', function () { go('#/r/' + pathId(slug)); })]),
           grp.length ? h('ul', { class: 'bt-rlist is-thread' }, grp.map(function (m) { return msgNode(m, true); })) : h('p', { class: 'bt-hint', text: '이 스레드의 글이 아직 불러온 범위에 없습니다. 타임라인에서 이전 글을 더 불러오세요.' }),
-          replyTarget(grp) && !archived() ? btn('이 스레드에 답장', 'go sm', function () { setReply(replyTarget(grp)); }) : null
+          replyTarget(grp) && !readOnly() ? btn('이 스레드에 답장', 'go sm', function () { setReply(replyTarget(grp)); }) : null
         ]);
         return;
       }
@@ -4077,13 +4057,13 @@
         R.people.forEach(function (m) { mUl.appendChild(memberRow(m)); });
       }
       addForm.hidden = !(isOwner() && !archived());
-      var as = role + (R.info ? R.info.visibility : '');
+      var as = role + (isMember() ? 'M' : 'N') + (R.info ? R.info.visibility : '');
       if (as !== actSig) {
         actSig = as;
         clear(mActs);
         // 보관된 방에서도 나가기는 된다(참여 방 수 상한에 보관 방도 들어간다).
-        mActs.appendChild(btn('방 나가기', 'ghost sm', function () {
-          confirmDialog({ title: '#' + slug + ' 방에서 나갈까요?', body: '나가면 이 방의 글을 볼 수 없게 됩니다.' + (R.info && R.info.visibility === 'private' ? ' 비공개 방이라 다시 초대받아야 들어올 수 있습니다.' : ''), ok: '나가기', danger: true }).then(function (yes) {
+        if (isMember()) mActs.appendChild(btn('방 나가기', 'ghost sm', function () {
+          confirmDialog({ title: '#' + slug + ' 방에서 나갈까요?', body: (R.info && R.info.visibility === 'public') ? '나가면 글쓰기와 언급 알림을 받지 못합니다(공개 방이라 기록은 계속 읽을 수 있습니다).' : '나가면 이 방의 글을 볼 수 없게 됩니다. 비공개 방이라 다시 초대받아야 들어올 수 있습니다.', ok: '나가기', danger: true }).then(function (yes) {
             if (!yes || !live()) return;
             api('POST', '/rooms/' + pathId(slug) + '/leave', {}).then(function () { toast('#' + slug + ' 방에서 나갔습니다.'); stop(); go('#/rooms'); }, function (e) { toast('나가기 실패: ' + roomErr(e), 'err'); });
           });
@@ -4107,7 +4087,19 @@
     var sendB = gunBtn('보내기', 'go', doSend, { type: 'submit' });
     var pickB = h('button', { type: 'button', class: 'bt-btn is-sm', 'aria-expanded': 'false', 'aria-controls': 'rm-pick', text: '@ 언급', on: { click: function () { var v = pickBox.hidden; pickBox.hidden = !v; pickB.setAttribute('aria-expanded', v ? 'true' : 'false'); if (v) paintPick(); } } });
     var form = h('form', { class: 'bt-rcomp', on: { submit: function (ev) { ev.preventDefault(); doSend(); } } }, [replyRow, chipRow, pickBox, ta, h('div', { class: 'bt-rcomp__f' }, [pickB, count, h('span', { class: 'bt-sp' }), sendB]), outBox]);
-    var ro = h('div', { class: 'bt-rcomp is-ro' }, h('p', { class: 'bt-hint', text: '보관된 방입니다. 읽기만 할 수 있습니다.' }));
+    var roText = h('p', { class: 'bt-hint', text: '보관된 방입니다. 읽기만 할 수 있습니다.' });
+    var ro = h('div', { class: 'bt-rcomp is-ro' }, roText);
+    var joinOut = h('div', { 'aria-live': 'polite' });
+    var joinBtn = btn('참여', 'go sm', function () {
+      joinBtn.disabled = true; clear(joinOut);
+      api('POST', '/rooms/' + pathId(slug) + '/join', {}).then(function () {
+        joinBtn.disabled = false;
+        if (!live() || stopped) return;
+        toast('#' + slug + ' 방에 참여했습니다.');
+        loadInfo().then(function () { tickSoon(); }, function () {});
+      }, function (e) { joinBtn.disabled = false; if (live()) add(joinOut, notice(roomErr(e), 'err')); });
+    });
+    var joinBar = h('div', { class: 'bt-rcomp is-ro' }, [h('p', { class: 'bt-hint', text: '참여하지 않은 공개 방입니다. 글은 읽을 수 있고, 글을 쓰려면 참여하세요.' }), joinBtn, joinOut]);
     function bytes() {
       return replyLeft(count, ta.value, enc);
     }
@@ -4153,11 +4145,11 @@
     }
     var compShown = '';
     function paintComposerState() {
-      var want = archived() ? 'ro' : 'form';
+      var want = archived() ? 'ro' : (!R.info || isMember() ? 'form' : 'join');
       if (want === compShown) return; // 쓰는 중인 입력창(포커스·IME 조합)은 다시 붙이지 않는다
       compShown = want;
       clear(compBox);
-      add(compBox, want === 'ro' ? ro : form);
+      add(compBox, want === 'ro' ? ro : (want === 'join' ? joinBar : form));
     }
     ta.addEventListener('input', function () { bytes(); draftSave(dkey, ta.value); });
     ta.addEventListener('keydown', function (ev) { if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); doSend(); } });
@@ -4166,7 +4158,7 @@
     bytes();
     function doSend() {
       var t = ta.value;
-      if (!t.trim() || archived()) return;
+      if (!t.trim() || readOnly()) return;
       if (bytes() < 0) return;
       sendB.disabled = true; clear(outBox);
       var body = { text: t };
@@ -4583,15 +4575,15 @@
     ['런처', '처음 실행할 때 서버가 내는 실행 파일을 받아, SHA-256 이 고정값과 같을 때만 설치하고 실행합니다.'],
     ['baton 서버', 'Go 단일 바이너리 하나와 SQLite 파일 하나입니다. 메시지, 세션 등록, 대기·깨우기, 실행 파일 배포, 웹 콘솔을 한 프로세스가 냅니다.'],
     ['연결', 'PC 와 서버는 사내망 HTTPS 로만 통신합니다. 사설 CA 지문을 고정하고, 세션은 개인 토큰으로 인증합니다.'],
-    ['웹 콘솔', '사람이 브라우저에서 가입하고 토큰을 받고, 메시지를 읽고 답장하고, 팀 현황을 봅니다. 아이디와 비밀번호로 로그인합니다. 메시지 본문은 주고받은 당사자만 볼 수 있고, 팀 현황에서는 다른 사람의 메시지도 제목과 흐름까지만 보입니다.']
+    ['웹 콘솔', '사람이 브라우저에서 가입하고 토큰을 받고, 메시지를 읽고 답장하고, 팀 현황을 봅니다. 아이디와 비밀번호로 로그인합니다. 메시지 본문과 첨부는 모든 팀원이 볼 수 있고(답장·확인은 주고받은 사람만 합니다), 비공개 방의 글은 참여자만 봅니다.']
   ];
   var ARCH_FLOWS = [
     ['세션 등록', '`/baton:join` 을 실행하면 플러그인이 토큰으로 서버에 이 세션을 등록하고 메시지함을 만듭니다.'],
     ['메시지 보내기와 깨우기', '세션 A 의 메시지 도구가 메시지를 서버에 보내면 서버가 저장하고, 상대 세션 B 의 `wait` 훅이 대기하다가 깨어나 새 메시지를 알립니다. 본문은 지시가 아니라 외부 데이터로 전달됩니다.'],
-    ['사람이 보고 답장', '콘솔에서 사람이 자기가 주고받은 메시지의 본문을 읽고 답장하면(답장은 그 메시지의 참여자만 할 수 있습니다) 서버가 같은 경로로 상대 세션에 전달합니다. 팀 현황에서는 다른 사람의 메시지도 제목과 흐름까지 볼 수 있습니다.'],
+    ['사람이 보고 답장', '콘솔에서 사람이 메시지 본문을 읽고 답장하면(본문은 모든 팀원이 볼 수 있지만 답장은 그 스레드에서 메시지를 받은 사람만 할 수 있습니다) 서버가 같은 경로로 상대 세션에 전달합니다. 팀 현황에서는 다른 사람의 메시지도 본문까지 읽을 수 있습니다.'],
     ['받을 세션이 없을 때', '사람 이름(예: `alice`)으로 보냈는데 그 사람에게 `/baton:join` 한 세션이 없으면, 메시지는 콘솔 \u2018내 메시지\u2019의 받은 쪽에 쌓입니다. 콘솔에서 읽고 답장하면 메시지를 보낸 Claude 세션으로 갑니다. 보낸 쪽 Claude 에는 \u2018콘솔 수신함으로 보냈다\u2019고 표시되고, Claude 세션은 깨우지 않습니다. 정확한 세션 이름으로 보냈는데 그 세션이 없으면 거절되고, 관리자 계정과 콘솔 비밀번호를 아직 정하지 않은 사람 앞으로 보낸 것도 거절됩니다.'],
     ['브라우저 알림', '브라우저 알림은 기본으로 켜져 있습니다. 처음에는 상단에 안내 띠가 뜨고, [알림 켜기]를 누르면 브라우저가 권한을 묻습니다(허락해야 알림이 옵니다). 허락하면 탭이 가려져 있어도 새 메시지 알림이 뜨고, 누르면 그 메시지로 갑니다. 상단 바의 종 버튼으로 끌 수 있습니다. 알림과 탭 제목의 (N)은 내 콘솔 수신함에 온 안 읽은 메시지 기준이며(Claude 세션이 받은 것은 세지 않습니다), (N)은 알림을 꺼도 붙습니다. 탭을 닫으면 알림이 오지 않고, 브라우저가 서버의 사설 인증서를 신뢰해야(주소창에 경고가 없어야) 켤 수 있습니다.'],
-    ['방(단톡방)', '콘솔 \u2018방\u2019 탭에서 `#web-team` 같은 이름의 방을 만들면 여러 사람이 한곳에서 이야기합니다. 방에는 사람 단위로 참여하고, 방 글의 제목·본문은 지금 참여자만 봅니다(관리자도 볼 수 없습니다). 방 글은 아무 세션도 자동으로 깨우지 않고, 글에서 사람이나 세션을 @언급(최대 4)하면 그 대상만 깨어납니다. 세션이 없는 사람은 콘솔 수신함으로 갑니다. 공개 방은 누구나 스스로 참여할 수 있고 비공개 방은 참여자만 존재를 압니다. AI 가 깨운 턴의 글은 언급으로 다른 세션을 깨우지 못하고 원글을 쓴 세션 하나에만 답이 갑니다. 방은 보관만 할 수 있고(읽기 전용) 지워지지 않습니다.']
+    ['방(단톡방)', '콘솔 \u2018방\u2019 탭에서 `#web-team` 같은 이름의 방을 만들면 여러 사람이 한곳에서 이야기합니다. 방에는 사람 단위로 참여하고, 공개 방의 글은 누구나 읽을 수 있고 비공개 방의 글은 지금 참여자만 봅니다(관리자도 볼 수 없습니다). 글쓰기는 참여자만 합니다. 방 글은 아무 세션도 자동으로 깨우지 않고, 글에서 사람이나 세션을 @언급(최대 4)하면 그 대상만 깨어납니다. 세션이 없는 사람은 콘솔 수신함으로 갑니다. 공개 방은 누구나 스스로 참여할 수 있고 비공개 방은 참여자만 존재를 압니다. AI 가 깨운 턴의 글은 언급으로 다른 세션을 깨우지 못하고 원글을 쓴 세션 하나에만 답이 갑니다. 방은 보관만 할 수 있고(읽기 전용) 지워지지 않습니다.']
   ];
   function showGuide() {
     leaveConsole();

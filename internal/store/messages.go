@@ -597,3 +597,17 @@ func (t *Tx) DeadLetterFor(name, reason, why, cause string) (int, error) {
 	}
 	return len(ids), nil
 }
+
+// CanView 는 세션 name 이 그 메시지를 읽을 수 있는지 알려 준다(읽기 가시성, 부작용 없음). 쓰기 판정에는 CanRead 를 쓴다.
+// 방 글(방 system 글 포함)은 공개 방이면 누구나, 비공개 방이면 현재 참여자만 읽는다. room_id=0 인 system 글은 수신자만,
+// 그 밖의 메시지는 로그인한 팀원 전원이 읽는다.
+func (t *Tx) CanView(m Message, name string) bool {
+	switch {
+	case m.RoomID != 0:
+		ok, err := t.RoomReadable(m.RoomID, personOf(name))
+		return err == nil && ok
+	case m.Kind == KindSystem:
+		return t.CanRead(m, name)
+	}
+	return true
+}

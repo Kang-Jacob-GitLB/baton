@@ -75,8 +75,8 @@ func TestThreadSummariesCost(t *testing.T) {
 	}
 }
 
-// 스레드 참여자여도 마지막 글이 남끼리 주고받은 것이면 본문(preview 원료)이 비고 LastParty 가 false 다.
-func TestThreadSummaryLastNotParty(t *testing.T) {
+// 스레드 참여자여도 마지막 글이 남끼리 주고받은 것이면 team 목록에서 본문(preview 원료)은 공개다(본문 전원 공개). mine 은 당사자 글만 센다.
+func TestThreadSummaryLastNotPartyPublic(t *testing.T) {
 	d, _ := openTemp(t)
 	err := d.Update(func(tx *Tx) error {
 		for _, p := range []string{"frank", "grace", "carol"} {
@@ -102,7 +102,7 @@ func TestThreadSummaryLastNotParty(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(out) != 1 || out[0].Count != 2 || out[0].Last.ID != "M2" || out[0].LastParty || out[0].Last.Text != "" {
+		if len(out) != 1 || out[0].Count != 2 || out[0].Last.ID != "M2" || out[0].Last.Text != "남끼리 본문" {
 			t.Fatalf("team 마지막 글 = %+v", out[0])
 		}
 		return nil

@@ -637,7 +637,7 @@ func TestAckThreadInbox(t *testing.T) {
 	if rec["delivered_at"] == "" || rec["acked_at"] == "" {
 		t.Fatalf("recipients = %v", rec)
 	}
-	if r := e.do("GET", "/v1/threads/"+tid, o.tok, o.key, nil); r.status != 403 {
+	if r := e.do("GET", "/v1/threads/"+tid, o.tok, o.key, nil); r.status != 200 { // 본문 전원 공개: 읽기는 열려 있다
 		t.Fatalf("외부인 thread = %d", r.status)
 	}
 	if r := e.do("GET", "/v1/threads/zzz", a.tok, a.key, nil); r.status != 404 {
@@ -791,8 +791,11 @@ func TestGetMessageAndThreadShape(t *testing.T) {
 	if hb() != 1 {
 		t.Fatal("GET 이 delivered_at 을 기록함")
 	}
-	if r := e.do("GET", "/v1/messages/"+id, o.tok, o.key, nil); r.status != 404 {
-		t.Fatalf("외부인 = %d", r.status)
+	if r := e.do("GET", "/v1/messages/"+id, o.tok, o.key, nil); r.status != 200 || r.body["text"] != "본문" { // 본문 전원 공개
+		t.Fatalf("외부인 = %d %v", r.status, r.body)
+	}
+	if hb() != 1 {
+		t.Fatal("외부인의 GET 이 수신 상태를 바꿈")
 	}
 	if r := e.do("GET", "/v1/messages/nope", a.tok, a.key, nil); r.status != 404 {
 		t.Fatalf("없는 id = %d", r.status)

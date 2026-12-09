@@ -338,7 +338,8 @@ func (g *heavyGate) release(person string) {
 	g.mu.Unlock()
 }
 
-// handleConsoleEnvelope 는 당사자가 아니어도 봉투(본문 text 제외)를 준다. 읽음 표시도 감사도 남기지 않는다.
+// handleConsoleEnvelope 는 봉투(본문 text 제외)를 준다. 읽음 표시도 감사도 남기지 않는 부작용 없는 조회라 폴링에 쓴다.
+// 볼 수 없는 메시지(남의 system 글·비공개 방 비참여)는 없는 것으로 친다.
 func (s *Server) handleConsoleEnvelope(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	var item consoleEnvelope
 	found := false
@@ -346,9 +347,6 @@ func (s *Server) handleConsoleEnvelope(w http.ResponseWriter, r *http.Request, c
 		e, ok, err := tx.EnvelopeByID(r.PathValue("id"), c.person)
 		if err != nil || !ok {
 			return err
-		}
-		if e.Kind == store.KindSystem && !e.Party { // team 목록이 system 을 빼는 정책과 일치: 수신자가 아니면 없는 것으로 본다
-			return nil
 		}
 		found, item = true, envelopeOf(e, tx.Now())
 		return nil
@@ -363,12 +361,16 @@ func (s *Server) handleConsoleEnvelope(w http.ResponseWriter, r *http.Request, c
 	}
 }
 
-// handleConsoleMessage 는 당사자에게만 본문을 준다. 수신자라면 읽음을 기록한다.
+// handleConsoleMessage 는 볼 수 있는 메시지의 본문·첨부를 준다(본문 전원 공개). 남의 system 글·비공개 방 비참여·없는 id 는 404 다.
+// 당사자(수신자)가 열었을 때만 읽음을 기록하고 감사를 남긴다. 비당사자의 열람은 읽음·배달·wake·감사 어느 것도 바꾸지 않는다.
 func (s *Server) handleConsoleMessage(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	id := r.PathValue("id")
 	var item any
 	var aerr *apiError
 	err := s.db.Update(func(tx *store.Tx) error {
+		if aerr = adminNoMail(tx, c.person); aerr != nil {
+			return nil
+		}
 		e, ok, err := tx.EnvelopeByID(id, c.person)
 		if err != nil {
 			return err
@@ -378,7 +380,7 @@ func (s *Server) handleConsoleMessage(w http.ResponseWriter, r *http.Request, c 
 			return nil
 		}
 		if !e.Party {
-			aerr = errf(http.StatusForbidden, "not_party", "발신자나 수신자만 볼 수 있다")
+			item = consoleItem(e, tx.Now())
 			return nil
 		}
 		n := 0 // 내가 보낸 메시지는 수신자이기도 해도 읽음으로 표시하지 않는다(보낸 사람 본인의 열람은 수신 확인이 아니다)
@@ -408,25 +410,22 @@ func (s *Server) handleConsoleMessage(w http.ResponseWriter, r *http.Request, c 
 	}
 }
 
+// handleConsoleThread 는 스레드의 볼 수 있는 글을 본문 포함으로 준다(참여 여부와 무관, 부작용 없음). 볼 수 있는 글이 하나도 없으면 404 다
+// (남의 system 글만 든 스레드·비공개 방 비참여 포함). 읽음 처리는 참여자만 하는 별도 호출(POST /threads/{tid}/read)이다.
 func (s *Server) handleConsoleThread(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	tid := r.PathValue("tid")
 	var items []any
 	var aerr *apiError
 	err := s.db.View(func(tx *store.Tx) error {
+		if aerr = adminNoMail(tx, c.person); aerr != nil {
+			return nil
+		}
 		es, err := tx.ThreadEnvelopes(tid, c.person)
 		if err != nil {
 			return err
 		}
 		if len(es) == 0 {
 			aerr = errf(http.StatusNotFound, "not_found", "없는 스레드")
-			return nil
-		}
-		part, err := tx.PersonParticipates(tid, c.person)
-		if err != nil {
-			return err
-		}
-		if !part {
-			aerr = errf(http.StatusForbidden, "not_participant", "스레드 참여자만 볼 수 있다")
 			return nil
 		}
 		items = make([]any, 0, len(es))

@@ -76,7 +76,7 @@ func TestConsoleThreadSummaries(t *testing.T) {
 	if n := len(threadsOf(w.get(w.cs["grace"], "/console/api/mine/threads?box=in"))); n != 1 {
 		t.Errorf("grace in = %d", n)
 	}
-	// 비당사자 frank 의 팀 목록: 제목·참여자는 보이고 미리보기 키는 없다(본문도 없다).
+	// 비당사자 frank 의 팀 목록: 제목·참여자·미리보기가 모두 보인다(본문 전원 공개). 방 글·첨부는 없다.
 	tr := w.get(w.cs["frank"], "/console/api/team/threads")
 	if tr.status != 200 || len(threadsOf(tr)) != 2 {
 		t.Fatalf("team = %d %s", tr.status, tr.raw)
@@ -84,15 +84,15 @@ func TestConsoleThreadSummaries(t *testing.T) {
 	for _, x := range threadsOf(tr) {
 		l := x["last"].(map[string]any)
 		if x["thread_id"] == m3.body["thread_id"] {
-			if _, has := l["preview"]; has || x["subject"] != "비밀 주제" || x["unread"] != float64(0) {
+			if l["preview"] != "비밀 본문" || x["subject"] != "비밀 주제" || x["unread"] != float64(0) {
 				t.Errorf("비당사자 항목 = %v", x)
 			}
 		} else if l["preview"] == nil {
 			t.Errorf("당사자 항목에 미리보기가 없다: %v", x)
 		}
 	}
-	if bytes.Contains(tr.raw, []byte("비밀 본문")) || bytes.Contains(tr.raw, []byte("방 글입니다")) || bytes.Contains(tr.raw, []byte("attachments")) {
-		t.Errorf("team 응답에 본문·방 글·첨부가 있다: %s", tr.raw)
+	if bytes.Contains(tr.raw, []byte("방 글입니다")) || bytes.Contains(tr.raw, []byte("attachments")) {
+		t.Errorf("team 응답에 방 글·첨부가 있다: %s", tr.raw)
 	}
 	// person 필터·q 필터.
 	if n := len(threadsOf(w.get(w.cs["frank"], "/console/api/team/threads?person=carol"))); n != 1 {

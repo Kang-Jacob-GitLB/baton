@@ -21,7 +21,7 @@ type threadLastJSON struct {
 	Kind        string   `json:"kind"`
 	AckRequired bool     `json:"ack_required"`
 	State       string   `json:"state"`
-	Preview     *string  `json:"preview,omitempty"` // 마지막 글의 당사자에게만(비당사자 응답에는 키가 없다)
+	Preview     *string  `json:"preview"` // 마지막 글 본문 앞부분(본문 전원 공개)
 }
 
 type threadSummaryJSON struct {
@@ -58,13 +58,21 @@ func threadsParams(w http.ResponseWriter, r *http.Request) (before int64, limit 
 func (s *Server) writeThreads(w http.ResponseWriter, c *reqCtx, mine bool, box, filter, q string, before int64, limit int) {
 	var sums []store.ThreadSummary
 	var now = s.db.Now()
+	var aerr *apiError
 	err := s.db.View(func(tx *store.Tx) (err error) {
 		now = tx.Now()
+		if aerr = adminNoMail(tx, c.person); aerr != nil { // 관리자 계정은 본문(미리보기)을 볼 수 없다
+			return nil
+		}
 		sums, err = tx.ThreadSummaries(c.person, mine, box, filter, q, before, limit+1)
 		return
 	})
 	if err != nil {
 		internalErr(w, s.cfg.Logger, err)
+		return
+	}
+	if aerr != nil {
+		writeErr(w, aerr)
 		return
 	}
 	next := int64(0)
@@ -80,10 +88,8 @@ func (s *Server) writeThreads(w http.ResponseWriter, c *reqCtx, mine bool, box, 
 		}
 		l := threadLastJSON{ID: t.Last.ID, Seq: t.Last.Seq, From: fromJSON{t.Last.FromPerson, t.Last.FromSession},
 			CreatedAt: fmtTime(t.Last.CreatedAt), Kind: t.Last.Kind, AckRequired: t.Last.AckRequired, State: messageState(states)}
-		if t.LastParty {
-			p := previewOf(t.Last.Text)
-			l.Preview = &p
-		}
+		p := previewOf(t.Last.Text)
+		l.Preview = &p
 		parts := t.Participants
 		if parts == nil {
 			parts = []string{}
@@ -107,7 +113,7 @@ func (s *Server) handleConsoleMineThreads(w http.ResponseWriter, r *http.Request
 	s.writeThreads(w, c, true, box, "", "", before, limit)
 }
 
-// handleConsoleTeamThreads 는 GET /console/api/team/threads?person=&q= 이다. 팀 목록과 같은 가시 범위(제목·참여자는 공개, 미리보기는 당사자만).
+// handleConsoleTeamThreads 는 GET /console/api/team/threads?person=&q= 이다. 팀 목록과 같은 가시 범위(제목·참여자는 공개, 미리보기 포함 본문 전원 공개).
 func (s *Server) handleConsoleTeamThreads(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	before, limit, ok := threadsParams(w, r)
 	if !ok {

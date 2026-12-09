@@ -397,6 +397,15 @@ func TestRoomsUI(t *testing.T) {
 			t.Errorf("방 화면에 %q 가 없다", want)
 		}
 	}
+	// 참여하지 않은 공개 방은 읽기 전용: 읽음 커서를 올리지 않고 [참여] 버튼을 둔다.
+	for _, want := range []string{"function isMember()", "function readOnly()", "!isMember() || document.visibilityState", "want = archived() ? 'ro' : (!R.info || isMember() ? 'form' : 'join')", "'/join', {}", "'둘러보기'", "if (isMember()) mActs.appendChild(btn('방 나가기'", "(isMember() ? 'M' : 'N')", "!R.info || isMember() ? 'form' : 'join'", "기록은 계속 읽을 수 있습니다"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("방 화면에 %q 가 없다(비참여 읽기 전용)", want)
+		}
+	}
+	if strings.Contains(js, "r.member = true") {
+		t.Error("방 정보가 참여 여부를 true 로 고정한다(비참여 공개 방 읽기 전용이 깨진다)")
+	}
 	i := strings.Index(js, "function adminRoomsSection(")
 	if i < 0 {
 		t.Fatal("adminRoomsSection 을 찾지 못했다")
@@ -432,10 +441,16 @@ func TestThreadGroupedLists(t *testing.T) {
 	for _, want := range []string{
 		"function matchThread(", "function fetchPage(", "function rowSig(", "'/team/threads'", "'/mine/threads'", "'&box=' + key",
 		"'#/t/' + pathId(t.thread_id)", "'#/mine/all'", "['all', '전체'", "mdPlain(l.preview", "'메시지 ' + t.count",
-		"'/threads/' + pathId(tid) + '/read'", "markReads(msgs)", "function lisKeep(", "function threadView(", "function selectThread(", "function refreshThread(", "(key === 'team' ? '#/team/t/' : '#/mine/' + key + '/t/')", "seg[2] === 't' && seg[3]", "bt-det__back", "'bt-rto'", "'이 글에 답장'", "'console.read_thread'", "msgIdInView(m.id, m.thread_id)", "l.ack_required", "'#/team/' + pathId(l.id)", "'/reply'", "S.back",
+		"'/threads/' + pathId(tid) + '/read'", "markReads(msgs)", "function lisKeep(", "function threadView(", "function selectThread(", "function refreshThread(", "(key === 'team' ? '#/team/t/' : '#/mine/' + key + '/t/')", "seg[2] === 't' && seg[3]", "bt-det__back", "'bt-rto'", "'이 글에 답장'", "'console.read_thread'", "msgIdInView(m.id, m.thread_id)", "l.ack_required", "'/reply'", "S.back",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js 에 %q 가 없다(대화 단위 목록)", want)
+		}
+	}
+	// 본문은 팀원 전원에게 공개: 비당사자 대체 경로(봉투 상세·not_party)가 없어야 한다.
+	for _, bad := range []string{"not_party", "본문은 당사자", "당사자가 아니어서", "party === false", "mode === 'np'", "'np'"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("app.js 에 %q 가 남아 있다(본문 전원 공개)", bad)
 		}
 	}
 	// 줄마다 스레드를 따로 받는 보강 호출이나 클라이언트 묶기는 쓰지 않는다.
@@ -468,7 +483,7 @@ func TestAttachmentChips(t *testing.T) {
 	css := readAsset(t, "app.css")
 	for _, want := range []string{
 		"function attachChips(", "function fmtBytes(", "'/console/api/attachments/' + pathId(a.id)", "download: name", "'bt-att is-expired'",
-		"attachChips(m.attachments)", "party ? attachChips(m.attachments)", "m.room ? '#/r/' + pathId(m.room)",
+		"attachChips(m.attachments)", "m.room ? '#/r/' + pathId(m.room)",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js 에 %q 가 없다(첨부 칩)", want)

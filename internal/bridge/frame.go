@@ -71,7 +71,7 @@ func (s Sender) String() string {
 	return s.Person
 }
 
-// field 는 헤더에 들어가는 값에서 공백·개행·표식 문자를 제거한다(서버 값이지만 방어한다).
+// field 는 헤더에 들어가는 값의 개행을 공백으로, `<`·`>` 를 `‹`·`›` 로 바꾼다(서버 값이지만 방어한다).
 func field(s string) string {
 	r := strings.NewReplacer("\n", " ", "\r", " ", "<", "‹", ">", "›")
 	return r.Replace(s)
@@ -89,6 +89,9 @@ func renderBlock(nonce string, m Message) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "<<<BATON-DATA nonce=%s id=%s from=%s(서버확인) kind=%s thread=%s ack_required=%s",
 		nonce, field(m.ID), field(m.From.String()), field(m.Kind), field(m.ThreadID), yesNo(m.AckRequired))
+	if m.Room == "" && len(m.To) > 0 {
+		sb.WriteString(" to=" + renderTo(m.To))
+	}
 	if m.Room != "" {
 		fmt.Fprintf(&sb, " room=#%s", field(strings.TrimPrefix(m.Room, "#")))
 		if m.Seq > 0 {
@@ -107,6 +110,26 @@ func renderBlock(nonce string, m Message) string {
 	}
 	fmt.Fprintf(&sb, "<<<END BATON-DATA nonce=%s>>>", nonce)
 	return sb.String()
+}
+
+// maxHeaderTo 는 블록 머리에 적는 수신자 수의 상한이다.
+const maxHeaderTo = 8
+
+// renderTo 는 서버가 확인한 수신자를 머리에 넣을 한 토막으로 만든다. 메시지는 팀원 전원에게 공개되므로
+// 읽는 쪽이 자기가 수신자인지 알 수 있어야 한다. 이름은 서버가 검증한 형식(사람·호스트·프로젝트·세션 번호)이라 안전하고, 그래도 field() 로 한 번 더 무해화한다. 상한을 넘으면 "+N" 으로 줄인다.
+func renderTo(to []string) string {
+	n := len(to)
+	if n > maxHeaderTo {
+		n = maxHeaderTo
+	}
+	parts := make([]string, 0, n+1)
+	for _, t := range to[:n] {
+		parts = append(parts, field(t))
+	}
+	if extra := len(to) - n; extra > 0 {
+		parts = append(parts, fmt.Sprintf("+%d", extra))
+	}
+	return strings.Join(parts, ",")
 }
 
 // neutralizeAttachLines 는 본문 줄 머리의 `[첨부` 를 무해화한다. 본문에 첨부 줄을 흉내 내 써 넣어도 진짜 줄(nonce 포함)로 읽히지 않게 한다.

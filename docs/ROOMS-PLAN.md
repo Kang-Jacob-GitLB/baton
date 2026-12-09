@@ -9,7 +9,7 @@
 | 참여 단위 | **사람**. 방 명단은 사람 id 로 기록한다. Claude 세션은 방 글을 자동으로 받지 않는다 |
 | 세션이 받는 길 | **@언급**(최대 4)으로 기존 수신 행이 생겨 깨어난다. 또는 `room_history` 도구로 직접 읽는다 |
 | 공개 범위 기본값 | **공개 방**: 이름·주제·참여자 명단은 전원에게 보이고 스스로 들어갈 수 있다. 비공개 방은 참여자 외에는 존재도 모른다(404) |
-| 글 열람 | 공개·비공개 모두 방 글의 제목·본문은 **현재 참여자만** 본다. 팀 현황·요약·KPI·변경 커서에서 방 글을 뺀다 |
+| 글 열람 | 2026-12-09 결정: 공개 방 글은 팀원 누구나, 비공개 방 글은 **현재 참여자만** 읽는다(처음 설계는 공개·비공개 모두 참여자만이었다). 글쓰기·`/read`·언급은 참여자만 한다. 팀 현황·요약·KPI·변경 커서에서 방 글을 뺀다 |
 | 기록 | 나중에 들어온 사람도 방 기록 전체를 본다 |
 | 관리 | 누구나(비관리자·활성) **콘솔에서** 만든다. 만든 사람이 owner. owner 가 추가·내보내기·보관, 공개 방은 스스로 참여, 본인은 나가기. MCP 도구로는 관리하지 못한다(메시지 속 지시로 명단이 바뀌는 길을 막는다) |
 | 관리자 id | 지금처럼 메시지를 쓰지 않는다. 관리 화면에서 방 목록(이름·참여자 수·owner·마지막 활동)을 보고 보관·owner 지정·내보내기만 한다. 제목·본문은 보지 않는다 |
@@ -50,7 +50,7 @@
 
 ## 5. 접근 판정
 
-방 글 접근은 수신 행이 아니라 **현재 참여 여부**로 판정한다. store 에 헬퍼 하나를 두고 `CanRead`·`IsParticipant`·`PersonIsParty`·`PersonParticipates`·envelopes Party·Team/My/Thread 봉투·`ChangeCursor`·`SummaryRows`·`MessageRecvRows`·`handleThread`·`handleGetMessage`·reply_to 참여 검사가 모두 그 헬퍼를 쓴다. 비참여자·나간 사람·퇴사자·관리자 접근 시험을 엔드포인트 전부에 둔다(응답에 `text` 키가 없어야 한다).
+방 글 접근은 수신 행이 아니라 **현재 참여 여부**로 판정한다(2026-12-09 이후 읽기는 공개 방이면 비참여자도 허용하고, 아래 헬퍼는 쓰기 판정에 쓴다. 읽기 경로는 공개 방 여부를 함께 본다). store 에 헬퍼 하나를 두고 `CanRead`·`IsParticipant`·`PersonIsParty`·`PersonParticipates`·envelopes Party·Team/My/Thread 봉투·`ChangeCursor`·`SummaryRows`·`MessageRecvRows`·`handleThread`·`handleGetMessage`·reply_to 참여 검사가 모두 그 헬퍼를 쓴다. 비참여자·나간 사람·퇴사자·관리자 접근 시험을 엔드포인트 전부에 둔다(비공개 방은 응답에 본문이 없어야 한다).
 
 나가기·내보내기는 참여 행을 지우고 그 사람의 미배달 방 행을 반송 없이 DLQ(`left_room`)로 옮긴다. 퇴사(`DisablePerson`)는 모든 방에서 내보낸다(재활성화해도 되살리지 않음).
 
@@ -62,7 +62,7 @@
 - `/v1/rooms*` 의 오류는 항상 JSON(`{"error":"room_not_found",...}`)이다. 브리지는 JSON 이 아닌 404 를 "방 기능을 모르는 옛 서버"로 판정한다.
 - `GET /v1/rooms` — 내 방 + 들어갈 수 있는 공개 방 `{"rooms":[{"slug","topic","visibility","member":bool,"members":N,"last_post_at"}]}`
 - `GET /v1/rooms/{slug}` — 방 정보·명단은 공개 방이면 비참여자도 본다(비공개 방의 비참여자는 404). 언급 가능한 살아 있는 세션(`mentionable_sessions`)은 참여자에게만
-- `GET /v1/rooms/{slug}/messages?before=<seq>&limit=<=100` — 참여자만, 부작용 없음
+- `GET /v1/rooms/{slug}/messages?before=<seq>&limit=<=100` — 공개 방은 누구나·비공개 방은 참여자만(2026-12-09 결정), 부작용 없음
 - 등록·heartbeat 요청에 `features:["rooms"]`(옛 서버는 무시).
 
 **`/console/api`**(consoleAuth·CSRF)
