@@ -273,7 +273,7 @@ func (s *Server) handleConsoleRoom(w http.ResponseWriter, r *http.Request, c *re
 	})
 }
 
-// handleConsoleRoomMessages 는 GET /console/api/rooms/{slug}/messages?before=&limit= 다. 참여자만, 부작용 없음(읽음 커서는 /read 로 옮긴다).
+// handleConsoleRoomMessages 는 GET /console/api/rooms/{slug}/messages?before=&limit= 다. 공개 방은 누구나, 비공개 방은 참여자만(비참여자는 404), 부작용 없음(읽음 커서는 /read 로 옮긴다).
 // 한 쪽은 seq 오름차순이고 next_before 는 더 오래된 글이 남았을 때 이 쪽의 가장 작은 seq 다(없으면 0).
 func (s *Server) handleConsoleRoomMessages(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	before, limit, ok := roomPageParams(w, r)
@@ -284,9 +284,6 @@ func (s *Server) handleConsoleRoomMessages(w http.ResponseWriter, r *http.Reques
 		room, aerr := roomFromPath(r, tx, c.person)
 		if aerr != nil {
 			return nil, aerr, nil
-		}
-		if _, aerr, err := requireMember(tx, room, c.person); aerr != nil || err != nil {
-			return nil, aerr, err
 		}
 		var legacy *store.Session // /v1 세션이면 files 를 모르는 플러그인에게 첨부 안내 한 줄을 붙인다
 		if !c.console {
@@ -328,7 +325,7 @@ func roomPage(tx *store.Tx, room store.Room, before int64, limit int, legacy *st
 	for i := range ms {
 		ptrs[i] = &ms[i]
 	}
-	if err := tx.FillAttachments(ptrs); err != nil { // 호출자가 참여자임을 확인했다
+	if err := tx.FillAttachments(ptrs); err != nil { // roomFromPath 가 비공개 방 비참여자를 404 로 걸렀고 공개 방은 누구나 읽는다
 		return nil, nil, err
 	}
 	out := make([]roomMsgJSON, 0, len(ms))

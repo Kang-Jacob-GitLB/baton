@@ -202,8 +202,9 @@ func TestRoomLeaveDLQAndAccess(t *testing.T) {
 		if es, _ := tx.MyEnvelopes("grace", false, 0, 10); len(es) != 0 {
 			t.Errorf("나간 사람의 받은 봉투 = %v", es)
 		}
-		if es, _ := tx.ThreadEnvelopes(m.ThreadID, "grace"); len(es) != 0 {
-			t.Errorf("나간 사람의 스레드 = %v", es)
+		// 공개 방이므로 나간 뒤에도 읽을 수는 있지만 당사자는 아니다(Party=false).
+		if es, _ := tx.ThreadEnvelopes(m.ThreadID, "grace"); len(es) != 1 || es[0].Party || es[0].Text == "" {
+			t.Errorf("나간 사람의 공개 방 스레드 = %v", es)
 		}
 		if ok, _ := tx.PersonParticipates(m.ThreadID, "grace"); ok {
 			t.Error("나간 사람이 스레드 참여자다")

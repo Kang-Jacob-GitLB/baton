@@ -421,7 +421,7 @@ func TestAttachVisibilityAndDownloadMatrix(t *testing.T) {
 	for label, c := range map[string]struct {
 		s  sess
 		st int
-	}{"발신 세션": {fs, 200}, "수신 세션": {gs, 200}, "발신자의 다른 세션": {fs2, 404}, "비당사자": {cs, 404}} {
+	}{"발신 세션": {fs, 200}, "수신 세션": {gs, 200}, "발신자의 다른 세션": {fs2, 200}, "비당사자": {cs, 200}} {
 		st, h, body := w.download(c.s, id)
 		if st != c.st {
 			t.Errorf("연결됨 %s = %d (기대 %d)", label, st, c.st)
@@ -454,8 +454,8 @@ func TestAttachVisibilityAndDownloadMatrix(t *testing.T) {
 	if st, _, body := w.rawReq("GET", "/v1/attachments/"+id, gs, nil, map[string]string{"Range": "bytes=0-2"}); st != 206 || len(body) != 3 {
 		t.Errorf("Range = %d %q", st, body)
 	}
-	// 읽기 응답: 수신자·발신자는 attachments 를 받고 비당사자 스레드 조회·메시지 조회에는 없다.
-	for label, s := range map[string]sess{"수신": gs, "발신": fs} {
+	// 읽기 응답: 본문 전원 공개라 비당사자도 attachments 를 받는다.
+	for label, s := range map[string]sess{"수신": gs, "발신": fs, "비당사자": cs} {
 		st, _, b := w.rawReq("GET", "/v1/messages/"+mid, s, nil, nil)
 		got := jsonBody(b)
 		at, _ := got["attachments"].([]any)
@@ -466,10 +466,7 @@ func TestAttachVisibilityAndDownloadMatrix(t *testing.T) {
 	if in := w.inbox(gs); len(in) != 1 || in[0].(map[string]any)["attachments"] == nil {
 		t.Errorf("inbox = %v", in)
 	}
-	if st, _, b := w.rawReq("GET", "/v1/messages/"+mid, cs, nil, nil); st != 404 || strings.Contains(string(b), "attachments") {
-		t.Errorf("비당사자 get = %d %s", st, b)
-	}
-	if st, _, b := w.rawReq("GET", "/v1/threads/"+m.body["thread_id"].(string), cs, nil, nil); st == 200 || strings.Contains(string(b), "secret") {
+	if st, _, b := w.rawReq("GET", "/v1/threads/"+m.body["thread_id"].(string), cs, nil, nil); st != 200 || !strings.Contains(string(b), "secret plan.txt") {
 		t.Errorf("비당사자 thread = %d %s", st, b)
 	}
 	th := w.do("GET", "/v1/threads/"+m.body["thread_id"].(string), gs.tok, gs.key, nil)
@@ -477,9 +474,9 @@ func TestAttachVisibilityAndDownloadMatrix(t *testing.T) {
 		t.Errorf("당사자 thread = %d %v", th.status, th.body)
 	}
 
-	// 콘솔: 당사자는 메타를 받고, 비당사자 봉투·팀 목록에는 이름·개수가 없다.
+	// 콘솔: 비당사자도 단건·스레드에서 메타를 받고, 봉투(envelopes)·목록(team 등)에는 이름·개수가 없다.
 	gcs, ccs, fcs := w.cs["grace"], w.cs["carol"], w.cs["frank"]
-	for label, cs := range map[string]csess{"수신자": gcs, "발신자": fcs} {
+	for label, cs := range map[string]csess{"수신자": gcs, "발신자": fcs, "비당사자": ccs} {
 		r := w.get(cs, "/console/api/messages/"+mid)
 		at, _ := r.body["attachments"].([]any)
 		if r.status != 200 || len(at) != 1 || at[0].(map[string]any)["id"] != id {
@@ -493,9 +490,6 @@ func TestAttachVisibilityAndDownloadMatrix(t *testing.T) {
 		if r := w.get(ccs, path); bytes.Contains(r.raw, []byte("secret plan")) || bytes.Contains(r.raw, []byte(`"attachments"`)) {
 			t.Errorf("비당사자 %s 에 첨부 메타가 있다: %s", path, r.raw)
 		}
-	}
-	if r := w.get(ccs, "/console/api/messages/"+mid); r.status != 403 || bytes.Contains(r.raw, []byte("secret")) {
-		t.Errorf("비당사자 상세 = %d %s", r.status, r.raw)
 	}
 }
 
@@ -517,7 +511,7 @@ func TestAttachConsoleDownload(t *testing.T) {
 	if r := get(w.cs["frank"], nil); r.status != 200 {
 		t.Errorf("발신자 = %d", r.status)
 	}
-	if r := get(w.cs["carol"], nil); r.status != 404 {
+	if r := get(w.cs["carol"], nil); r.status != 200 || string(r.raw) != "hello" { // 본문 전원 공개
 		t.Errorf("비당사자 = %d %s", r.status, r.raw)
 	}
 	if r := w.c(creq{method: "GET", path: path}); r.status != 401 {
@@ -544,11 +538,30 @@ func TestAttachConsoleDownload(t *testing.T) {
 	}
 }
 
-// 방 글의 첨부: 현재 참여자만 받고, 나가면 못 받는다.
+// 방 글의 첨부: 공개 방은 비참여자·나간 사람도 받고, 비공개 방은 현재 참여자만 받는다(나가면 못 받는다).
 func TestAttachRoomAccess(t *testing.T) {
+	t.Run("public", func(t *testing.T) { attachRoomAccess(t, "public") })
+	t.Run("private", func(t *testing.T) { attachRoomAccess(t, "private") })
+}
+
+func attachRoomAccess(t *testing.T, vis string) {
 	w := newRoomWorld(t)
-	w.mk("frank", "web", "public")
-	w.join("grace", "web")
+	other := 200 // 비참여자·나간 사람의 기대 상태
+	if vis == "private" {
+		other = 404
+	}
+	w.mk("frank", "web", vis)
+	if vis == "public" {
+		w.join("grace", "web")
+	} else if err := w.db.Update(func(tx *store.Tx) error {
+		room, ok, err := tx.RoomBySlug("web")
+		if err != nil || !ok {
+			return fmt.Errorf("방 없음 %v", err)
+		}
+		return tx.AddRoomMember(room.ID, "grace", store.RoleMember)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	fs, gs := w.feat("frank"), w.feat("grace")
 	cs := w.register(w.tok["carol"], "c1", "pc", "x")
 	id := w.mustUp(fs, "room.txt", []byte("room-content"))
@@ -559,8 +572,8 @@ func TestAttachRoomAccess(t *testing.T) {
 	if st, _, b := w.download(gs, id); st != 200 || string(b) != "room-content" {
 		t.Errorf("참여자 세션 = %d", st)
 	}
-	if st, _, _ := w.download(cs, id); st != 404 {
-		t.Errorf("비참여자 세션 = %d", st)
+	if st, _, _ := w.download(cs, id); st != other {
+		t.Errorf("비참여자 세션 = %d (기대 %d)", st, other)
 	}
 	hist := w.get(w.cs["grace"], "/console/api/rooms/web/messages")
 	if !bytes.Contains(hist.raw, []byte(`"name":"room.txt"`)) {
@@ -576,19 +589,24 @@ func TestAttachRoomAccess(t *testing.T) {
 	if r := w.c(creq{method: "GET", path: "/console/api/attachments/" + id, cookie: w.cs["grace"].cookie}); r.status != 200 {
 		t.Errorf("참여자 콘솔 = %d", r.status)
 	}
-	if r := w.c(creq{method: "GET", path: "/console/api/attachments/" + id, cookie: w.cs["carol"].cookie}); r.status != 404 {
-		t.Errorf("비참여자 콘솔 = %d", r.status)
+	if r := w.c(creq{method: "GET", path: "/console/api/attachments/" + id, cookie: w.cs["carol"].cookie}); r.status != other {
+		t.Errorf("비참여자 콘솔 = %d (기대 %d)", r.status, other)
 	}
-	if r := w.get(w.cs["carol"], "/console/api/rooms/web/messages"); r.status != 403 || bytes.Contains(r.raw, []byte("room.txt")) {
-		t.Errorf("비참여자 기록 = %d %s", r.status, r.raw)
+	// 기록: 공개 방은 비참여자에게 200(첨부 메타 포함), 비공개 방은 존재를 숨겨 404.
+	r2 := w.get(w.cs["carol"], "/console/api/rooms/web/messages")
+	if vis == "public" && (r2.status != 200 || !bytes.Contains(r2.raw, []byte("room.txt"))) {
+		t.Errorf("공개 방 비참여자 기록 = %d %s", r2.status, r2.raw)
 	}
-	// 나가면 받을 수 없다.
+	if vis == "private" && (r2.status != 404 || bytes.Contains(r2.raw, []byte("room.txt"))) {
+		t.Errorf("비공개 방 비참여자 기록 = %d %s", r2.status, r2.raw)
+	}
+	// 나가면 비공개 방 첨부는 받을 수 없다(공개 방은 계속 읽을 수 있다).
 	w.post(w.cs["grace"], "/console/api/rooms/web/leave", map[string]any{})
-	if st, _, _ := w.download(gs, id); st != 404 {
-		t.Errorf("나간 사람 세션 = %d", st)
+	if st, _, _ := w.download(gs, id); st != other {
+		t.Errorf("나간 사람 세션 = %d (기대 %d)", st, other)
 	}
-	if r := w.c(creq{method: "GET", path: "/console/api/attachments/" + id, cookie: w.cs["grace"].cookie}); r.status != 404 {
-		t.Errorf("나간 사람 콘솔 = %d", r.status)
+	if r := w.c(creq{method: "GET", path: "/console/api/attachments/" + id, cookie: w.cs["grace"].cookie}); r.status != other {
+		t.Errorf("나간 사람 콘솔 = %d (기대 %d)", r.status, other)
 	}
 	// 퇴사자: 토큰이 회수돼 세션 API 가 막힌다.
 	w.apost(w.ac, "/console/api/admin/persons/frank/disable", map[string]any{"confirm": "frank"})
@@ -647,8 +665,8 @@ func TestAttachSweepAndRetention(t *testing.T) {
 	if st != 410 || jsonBody(b)["error"] != "attachment_expired" {
 		t.Errorf("만료 내려받기 = %d %s", st, b)
 	}
-	// 비당사자는 만료 여부도 모른다.
-	if st, _, _ := w.download(w.register(w.tok["carol"], "c1", "pc", "x"), id); st != 404 {
+	// 본문 전원 공개라 비당사자도 만료 여부를 안다.
+	if st, _, _ := w.download(w.register(w.tok["carol"], "c1", "pc", "x"), id); st != 410 {
 		t.Errorf("비당사자 만료 = %d", st)
 	}
 	got := w.do("GET", "/v1/messages/"+m.body["id"].(string), gs.tok, gs.key, nil)

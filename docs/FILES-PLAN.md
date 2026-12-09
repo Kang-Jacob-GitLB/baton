@@ -17,7 +17,7 @@
 | 허용 형식 | 텍스트·코드(txt, md, log, csv, json, yaml, toml, diff, patch, 주요 소스·스크립트 확장자), 이미지(png, jpg, gif), pdf, 압축(zip, tar, tar.gz, tgz, gz) |
 | 거부 형식 | svg, html, 실행 파일(exe, dll, msi 등), 오피스 문서, 그 밖의 허용 목록 밖 |
 | 관리자 | 관리자 API·화면에 첨부 경로가 없다. 감사에는 크기와 종류만 남기고 이름·sha 는 남기지 않는다. 예외: 발송 감사(`send`)의 detail 에 첨부 개수·합계 바이트·종류(`attachments:{count,bytes,kinds}`)가 남고 관리자가 감사 로그에서 볼 수 있다(이름·sha·메타는 아님) |
-| 비당사자 | 팀 현황·요약·스레드 비당사자 항목·콘솔 봉투에 첨부 메타(이름·크기·개수)를 넣지 않는다 |
+| 비당사자 | 팀 현황·요약·콘솔 봉투 같은 목록에는 첨부 메타(이름·크기·개수)를 넣지 않는다. 2026-12-09 결정으로 메시지 상세·스레드에서는 비당사자도 첨부 메타를 보고 내려받는다 |
 
 압축 파일은 서버·브리지 모두 **풀지 않는다**. 그래서 압축 스트림을 담는 형식 전체(zip·gz·tgz·tar 안의 파일, pdf 의 FlateDecode 스트림, png 의 zTXt·iTXt 청크 등)에서는 토큰이 DLP 의 바이트 검사에 걸리지 않는다(남는 위험으로 문서화). 이미지는 픽셀 2천5백만, GIF 는 프레임 300개 상한을 둔다. 메시지 턴(`mail_turn`)에서는 첨부를 보낼 수 없다(403 `mail_turn_attach`). dedup 일치 재요청은 첨부 id 와 무관하게 기존 메시지로 200 이고 응답에 원래 첨부 메타를 싣는다(브리지는 재시도마다 새로 올리므로 새 미연결 첨부는 지운다). `--files-dir=off` 이면 파일 전송이 꺼지고 API 는 404 `files_disabled` 다. 형식 판정은 확장자 + `http.DetectContentType`(zip·gzip 매직) 일치로 한다.
 
@@ -30,9 +30,9 @@
   - 이름은 `neutralize`·제어 문자 제거를 거쳐 저장.
   - 201 `{id,name,size,sha256,type,expires_at}`.
 - `POST /v1/messages` 의 `attachments:[id…]`(최대 4): 수신자 해석 뒤 저장 전에 검사. 미연결·같은 사람·같은 세션·만료 전이 아니면 모두 같은 400 `invalid_attachment`. 같은 트랜잭션에서 `message_id` 를 단다(`WHERE message_id=''`, 행 수 불일치면 롤백).
-- 읽기(`msgJSON`: get·inbox·thread 당사자·방 기록): `attachments:[{id,name,size,type,sha256,expired}]`. 비당사자 응답에는 키 자체가 없다.
-- `GET /v1/attachments/{id}`: 미연결이면 올린 세션만. 연결됐으면 `CanRead`(방 글은 현재 참여자). 그 밖은 404. `http.ServeContent`(Range), 헤더 `Content-Type: application/octet-stream`, `Content-Disposition`(ASCII 이름은 `attachment; filename=…`, 그 밖은 `filename*=utf-8''…`), `nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cross-Origin-Resource-Policy: same-origin`, `Cache-Control: private, no-store`, ETag.
-- 콘솔 `GET /console/api/attachments/{id}`: 권한 `PersonIsParty`(방 글은 현재 참여자). `<a download>` 로 쓰므로 CSRF 헤더를 면제하고, 대신 `Sec-Fetch-Site` 가 있으면 `same-origin`·`none` 만 받는다. 관리자 계정은 거부.
+- 읽기(`msgJSON`: get·inbox·thread 당사자·방 기록): `attachments:[{id,name,size,type,sha256,expired}]`. 메시지를 볼 수 있는 쪽(2026-12-09 이후 팀원 전원)에는 나가고, 목록 응답에는 키 자체가 없다.
+- `GET /v1/attachments/{id}`: 미연결이면 올린 세션만. 연결됐으면 메시지를 볼 수 있는 세션(2026-12-09 이후 `CanView`: 방 글은 공개 방이면 누구나·비공개 방은 현재 참여자, system 은 수신자). 그 밖은 404. `http.ServeContent`(Range), 헤더 `Content-Type: application/octet-stream`, `Content-Disposition`(ASCII 이름은 `attachment; filename=…`, 그 밖은 `filename*=utf-8''…`), `nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, `Cross-Origin-Resource-Policy: same-origin`, `Cache-Control: private, no-store`, ETag.
+- 콘솔 `GET /console/api/attachments/{id}`: 권한 `PersonCanView`(2026-12-09 이후 당사자가 아니어도 된다. 방 글은 공개 방이면 누구나·비공개 방은 현재 참여자, system 은 수신자). `<a download>` 로 쓰므로 CSRF 헤더를 면제하고, 대신 `Sec-Fetch-Site` 가 있으면 `same-origin`·`none` 만 받는다. 관리자 계정은 거부.
 - 세션 기능 표시 `features:["rooms","files"]`. `files` 를 알리지 않은 세션이 첨부 달린 메시지를 받으면 `text` 끝에 고정 안내 한 줄("[baton] 이 메시지에 첨부 N개가 있다. 플러그인을 업데이트해야 받을 수 있다").
 
 ## 3. Claude 쪽(브리지·훅)
@@ -44,7 +44,7 @@
 
 ## 4. 콘솔(1단계)
 
-당사자 메시지 상세·스레드·방 타임라인에 첨부 칩(이름 textContent, 크기, 내려받기 링크, 만료 표시). 올리기·미리보기는 하지 않는다.
+메시지 상세·스레드·방 타임라인에 첨부 칩(이름 textContent, 크기, 내려받기 링크, 만료 표시). 올리기·미리보기는 하지 않는다.
 
 ## 5. 하위 호환·되돌림
 

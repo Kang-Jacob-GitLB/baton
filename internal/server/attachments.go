@@ -502,7 +502,7 @@ func writeFileSync(final string, data []byte) error {
 	return nil
 }
 
-// handleDownload 는 GET /v1/attachments/{id} 다. 미연결이면 올린 세션만, 연결됐으면 메시지를 읽을 수 있는 세션만 받는다.
+// handleDownload 는 GET /v1/attachments/{id} 다. 미연결이면 올린 세션만, 연결됐으면 메시지를 볼 수 있는 세션(본문 전원 공개 규칙, CanView)이 받는다.
 // 그 밖은 404(존재를 숨긴다).
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	if s.filesDisabled(w) {
@@ -525,7 +525,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, c *reqCt
 		if err != nil || !ok {
 			return err
 		}
-		allowed = tx.CanRead(m, c.sess.Name)
+		allowed = tx.CanView(m, c.sess.Name)
 		return nil
 	})
 	if err != nil {
@@ -540,7 +540,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, c *reqCt
 }
 
 // handleConsoleAttachment 는 GET /console/api/attachments/{id} 다. `<a download>` 로 쓰므로 CSRF 헤더는 면제하고
-// 대신 Sec-Fetch-Site 가 있으면 same-origin·none 만 받는다. 당사자(방 글은 현재 참여자)만 받고 관리자 계정은 거부한다.
+// 대신 Sec-Fetch-Site 가 있으면 same-origin·none 만 받는다. 메시지를 볼 수 있는 사람(PersonCanView)이 받고 관리자 계정은 거부한다.
 func (s *Server) handleConsoleAttachment(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	if s.filesDisabled(w) {
 		return
@@ -562,7 +562,7 @@ func (s *Server) handleConsoleAttachment(w http.ResponseWriter, r *http.Request,
 		if err != nil || !ok || a.MessageID == "" { // 미연결 업로드는 올린 세션 것이라 콘솔에는 없다
 			return err
 		}
-		allowed, err = tx.PersonIsParty(a.MessageID, c.person)
+		allowed, err = tx.PersonCanView(a.MessageID, c.person)
 		return err
 	})
 	if err != nil {

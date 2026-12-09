@@ -100,8 +100,8 @@ func TestSendDLPInviteCode(t *testing.T) {
 	}
 }
 
-// S6: /v1/threads 는 남끼리 주고받은 메시지의 본문을 참여자에게도 주지 않는다.
-func TestV1ThreadHidesTextOfOthersMessages(t *testing.T) {
+// S6: /v1/threads 는 남끼리 주고받은 메시지의 본문도 참여자에게 준다(본문 전원 공개).
+func TestV1ThreadShowsTextOfOthersMessages(t *testing.T) {
 	e := newEnv(t, time.Second, time.Millisecond)
 	jt, mt, ct := e.person("frank"), e.person("grace"), e.person("carol")
 	a := e.register(jt, "j1", "mbp", "api")
@@ -124,7 +124,7 @@ func TestV1ThreadHidesTextOfOthersMessages(t *testing.T) {
 		}
 		return out
 	}
-	if got := texts(c); len(got) != 2 || got[0] != "셋이서" || got[1] != "" {
+	if got := texts(c); len(got) != 2 || got[0] != "셋이서" || got[1] != "둘만 대화" {
 		t.Fatalf("carol = %q", got)
 	}
 	if got := texts(a); len(got) != 2 || got[1] != "둘만 대화" {

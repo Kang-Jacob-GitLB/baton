@@ -97,11 +97,11 @@ type consoleEnvelope struct {
 	Room         string             `json:"room,omitempty"` // 방 글이면 슬러그
 }
 
-// consoleMessage 는 봉투에 본문 하나를 더한 것이다. 당사자 경로에서만 만든다.
+// consoleMessage 는 봉투에 본문 하나를 더한 것이다. 본문 조회 경로(단건·스레드)에서만 만든다(목록은 봉투만).
 type consoleMessage struct {
 	consoleEnvelope
 	Text        string       `json:"text"`
-	Attachments []attachJSON `json:"attachments,omitempty"` // 당사자에게만(비당사자 봉투에는 키가 없다)
+	Attachments []attachJSON `json:"attachments,omitempty"`
 }
 
 func envelopeOf(e store.Envelope, now time.Time) consoleEnvelope {
@@ -126,11 +126,7 @@ func envelopeOf(e store.Envelope, now time.Time) consoleEnvelope {
 	return out
 }
 
-// consoleItem 은 당사자면 본문 포함 Message, 아니면 Envelope 를 돌려준다.
+// consoleItem 은 본문·첨부를 포함한 Message 를 돌려준다(볼 수 있는 메시지는 당사자가 아니어도 본문이 나간다. party 필드는 당사자 여부일 뿐이다).
 func consoleItem(e store.Envelope, now time.Time) any {
-	env := envelopeOf(e, now)
-	if e.Party {
-		return consoleMessage{env, e.Text, attachJSONs(e.Attachments, now)}
-	}
-	return env
+	return consoleMessage{envelopeOf(e, now), e.Text, attachJSONs(e.Attachments, now)}
 }

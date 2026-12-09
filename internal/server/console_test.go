@@ -590,12 +590,13 @@ func consoleTrio(t *testing.T) (e *env, a, b sess, jc, mc, cc csess) {
 	return
 }
 
-func TestConsoleNotPartyForbiddenAndNoTextKey(t *testing.T) {
+// 본문 전원 공개: 비당사자도 단건·스레드에서 본문을 받는다(party=false). 목록(team·mine)에는 여전히 text 키가 없다.
+func TestConsoleNonPartyReadsBody(t *testing.T) {
 	e, a, b, jc, mc, cc := consoleTrio(t)
 	r := e.send(a, map[string]any{"to": []string{b.name}, "text": "비밀 본문", "subject": "제목"})
 	id, tid := r.body["id"].(string), r.body["thread_id"].(string)
 
-	if x := e.get(cc, "/console/api/messages/"+id); x.status != 403 || x.body["error"] != "not_party" || bytes.Contains(x.raw, []byte("text")) && hasTextKey(x.body) {
+	if x := e.get(cc, "/console/api/messages/"+id); x.status != 200 || x.body["text"] != "비밀 본문" || x.body["party"] != false {
 		t.Fatalf("비당사자 = %d %s", x.status, x.raw)
 	}
 	if x := e.get(cc, "/console/api/messages/nope"); x.status != 404 {
@@ -607,7 +608,7 @@ func TestConsoleNotPartyForbiddenAndNoTextKey(t *testing.T) {
 			t.Fatalf("%s 당사자 = %d %s", c.person, x.status, x.raw)
 		}
 	}
-	// team·mine·비당사자 thread 에는 text 키가 없다.
+	// team·mine 목록에는 text 키가 없다.
 	for _, p := range []string{"/console/api/team", "/console/api/mine?box=in", "/console/api/mine?box=out", "/console/api/team?person=frank"} {
 		for _, c := range []csess{jc, mc, cc} {
 			x := e.get(c, p)
@@ -616,10 +617,10 @@ func TestConsoleNotPartyForbiddenAndNoTextKey(t *testing.T) {
 			}
 		}
 	}
-	if x := e.get(cc, "/console/api/threads/"+tid); x.status != 403 || x.body["error"] != "not_participant" || hasTextKey(x.body) {
+	if x := e.get(cc, "/console/api/threads/"+tid); x.status != 200 || !bytes.Contains(x.raw, []byte("비밀 본문")) {
 		t.Fatalf("비참여 thread = %d %s", x.status, x.raw)
 	}
-	// 3인 스레드: carol 이 참여한 뒤 frank<->grace 사이 메시지는 carol 에게 봉투만.
+	// 3인 스레드: carol 이 참여한 뒤 frank<->grace 사이 메시지도 carol 에게 본문까지 나가되 party=false 다.
 	e.send(a, map[string]any{"to": []string{"carol.x"}}) // 404 여도 무방(저장 안 됨)
 	cs := e.register(e.mustToken("carol"), "k1", "pc", "x")
 	e.send(a, map[string]any{"to": []string{b.name, cs.name}, "text": "셋이서", "subject": "3인"})
@@ -641,8 +642,8 @@ func TestConsoleNotPartyForbiddenAndNoTextKey(t *testing.T) {
 	if len(msgs) != 2 || msgs[0].(map[string]any)["text"] != "셋이서2" || msgs[1].(map[string]any)["party"] != false {
 		t.Fatalf("thread 항목 = %s", x.raw)
 	}
-	if _, has := msgs[1].(map[string]any)["text"]; has || bytes.Contains(x.raw, []byte("둘만 대화")) {
-		t.Fatalf("비당사자 메시지에 본문: %s", x.raw)
+	if msgs[1].(map[string]any)["text"] != "둘만 대화" {
+		t.Fatalf("비당사자 메시지 본문 = %s", x.raw)
 	}
 }
 

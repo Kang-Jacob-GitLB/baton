@@ -195,23 +195,15 @@ func TestLiveRoomFlow(t *testing.T) {
 		t.Fatalf("page2: isError=%v\n%s", isErr, page2)
 	}
 
-	// 비참여자는 방 기록을 읽지 못한다. 공개 방은 not_member, 비공개 방은 존재도 모른다(room_not_found).
-	// 공개 방 상세(rooms)는 존재를 숨기지 않으므로 본문·언급 가능 세션이 새지 않는지만 본다.
+	// 공개 방 기록은 비참여자도 읽는다(전원 공개). 공개 방 상세(rooms)는 본문·언급 가능 세션을 싣지 않는다.
 	if out, _ := call(t, db, dref, "rooms", map[string]any{"room": "web"}); strings.Contains(out, "배포 봐 줘") || strings.Contains(out, "ws01") {
 		t.Fatalf("비참여자 rooms 상세 누출:\n%s", out)
 	}
-	for _, tc := range []struct {
-		tool string
-		args map[string]any
-	}{
-		{"room_history", map[string]any{"room": "web"}},
-	} {
-		out, isErr := call(t, db, dref, tc.tool, tc.args)
-		// 공개 방은 존재가 보이므로 403 not_member 다(비공개 방만 404 room_not_found).
-		if !isErr || !strings.Contains(out, "not_member") || strings.Contains(out, "배포 봐 줘") {
-			t.Fatalf("%s 비참여자: isError=%v\n%s", tc.tool, isErr, out)
-		}
+	out, isErr = call(t, db, dref, "room_history", map[string]any{"room": "web"})
+	if isErr || !strings.Contains(out, "room=#web") || !strings.Contains(out, "배포 봐 줘") {
+		t.Fatalf("공개 방 비참여자 room_history: isError=%v\n%s", isErr, out)
 	}
+	// 비공개 방은 비참여자에게 존재도 숨긴다(room_not_found).
 	w.privateRoom("secret", "frank")
 	for _, tool := range []string{"room_history", "rooms"} {
 		out, isErr := call(t, db, dref, tool, map[string]any{"room": "secret"})
@@ -282,9 +274,14 @@ func TestLiveAttachmentFlow(t *testing.T) {
 		t.Fatalf("캐시 없는 저장 내용: %v %q", err, b)
 	}
 
-	// 당사자가 아닌 세션은 그 첨부를 받을 수 없다(서버가 거부한다).
-	if out, isErr := call(t, db, dref, "attachment_save", map[string]any{"id": id[1]}); !isErr {
-		t.Fatalf("비당사자 저장 허용: %s", out)
+	// 당사자가 아닌 세션도 첨부를 받을 수 있다(본문·첨부 전원 공개).
+	saved, isErr = call(t, db, dref, "attachment_save", map[string]any{"id": id[1]})
+	dpath := filepath.Join(db.cfg.DataDir, "received", id[1], "report.md")
+	if isErr || !strings.Contains(saved, dpath) {
+		t.Fatalf("비당사자 저장: isError=%v\n%s", isErr, saved)
+	}
+	if b, err := os.ReadFile(dpath); err != nil || string(b) != content {
+		t.Fatalf("비당사자 저장 내용: %v %q", err, b)
 	}
 	// 허용 목록 밖 형식은 서버가 거부하고, 옛 서버 문구로 오판하지 않는다.
 	if err := os.WriteFile(filepath.Join(cwd, "tool.exe"), []byte("MZ"), 0o644); err != nil {

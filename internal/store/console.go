@@ -479,7 +479,7 @@ func (t *Tx) AckByPerson(id, person string) (found, recipient, updated bool, err
 	return true, true, m > 0, nil
 }
 
-// PersonIsParty 는 사람이 그 메시지의 발신자이거나 수신자인지 알려 준다.
+// PersonIsParty 는 사람이 그 메시지의 발신자이거나 수신자인지 알려 준다(쓰기·상태 변경 판정용. 읽기 가시성은 PersonCanView).
 // 방 글이면 수신 행이 아니라 현재 방 참여 여부로 판정한다(나간 사람·퇴사자는 당사자가 아니다).
 func (t *Tx) PersonIsParty(id, person string) (bool, error) {
 	if room, err := t.MessageRoom(id); err != nil {
@@ -492,6 +492,26 @@ func (t *Tx) PersonIsParty(id, person string) (bool, error) {
 		(SELECT COUNT(*) FROM messages WHERE id=? AND from_person=? AND from_sid>0) +
 		(SELECT COUNT(*) FROM recipients WHERE message_id=? AND person=?)`, id, person, id, person).Scan(&n)
 	return n > 0, err
+}
+
+// PersonCanView 는 사람이 그 메시지를 읽을 수 있는지 알려 준다(콘솔 첨부 내려받기용 읽기 가시성, 부작용 없음).
+// CanView 와 같은 규칙이다: 방 글은 공개 방이거나 현재 참여자, room_id=0 system 글은 수신자만, 그 밖은 전원. 없는 메시지는 false 다.
+func (t *Tx) PersonCanView(id, person string) (bool, error) {
+	var room int64
+	var kind string
+	err := t.tx.QueryRow(`SELECT room_id, kind FROM messages WHERE id=?`, id).Scan(&room, &kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	switch {
+	case err != nil:
+		return false, err
+	case room != 0:
+		return t.RoomReadable(room, person)
+	case kind == KindSystem:
+		return t.PersonIsParty(id, person)
+	}
+	return true, nil
 }
 
 // PersonParticipates 는 사람이 스레드에 사람 단위로 참여했는지(발신했거나 수신자였는지) 알려 준다. system 발신은 제외한다.
@@ -512,11 +532,11 @@ func (t *Tx) PersonParticipates(threadID, person string) (bool, error) {
 
 // ---- 봉투 조회(콘솔 목록) ----
 
-// Envelope 는 메시지 봉투 + 수신자별 상태다. Text 는 당사자에게만 채워진다(목록 조회는 본문을 읽지 않는다).
+// Envelope 는 메시지 봉투 + 수신자별 상태다. Text 는 본문 조회(EnvelopeByID·ThreadEnvelopes)에서만 채워진다(목록 조회는 본문을 읽지 않는다).
 type Envelope struct {
 	Message
 	Recipients   []RecipientState
-	Party        bool // 조회한 사람이 당사자인가
+	Party        bool // 조회한 사람이 당사자인가(발신·수신 사람, 방 글은 현재 참여자). 본문 공개 여부와는 무관하다
 	ThreadHop    int
 	ThreadFrozen bool
 }
@@ -527,7 +547,7 @@ const envCols = `m.seq, m.id, m.thread_id, m.reply_to, m.from_person, m.from_ses
 
 const envFrom = ` FROM messages m LEFT JOIN threads th ON th.thread_id=m.thread_id LEFT JOIN rooms ro ON ro.id=m.room_id `
 
-// envelopes 는 where 절(m 별칭)로 봉투를 읽는다. text 가 true 면 당사자 메시지의 본문을 채운다.
+// envelopes 는 where 절(m 별칭)로 봉투를 읽는다. text 가 true 면 본문과 첨부 메타를 채운다.
 func (t *Tx) envelopes(person string, text bool, where, order string, args ...any) ([]Envelope, error) {
 	cols := envCols
 	if text {
@@ -556,17 +576,22 @@ func (t *Tx) envelopes(person string, text bool, where, order string, args ...an
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// 접근 판정의 한 지점: 방 글은 현재 참여자에게만 나간다. 참여자가 아니면 봉투도 없는 것으로 친다(비공개 방은 존재도 모른다).
+	// 읽기 가시성의 한 지점(CanView 와 같은 규칙): 방 글은 공개 방이거나 현재 참여자만, room_id=0 system 글은 수신자만.
+	// 볼 수 없는 봉투는 없는 것으로 친다(비공개 방은 존재도 모른다). 본문은 당사자가 아니어도 나간다.
+	readable := map[int64]bool{}
 	member := map[int64]bool{}
 	kept := out[:0]
 	for _, e := range out {
 		if e.RoomID != 0 {
-			ok, seen := member[e.RoomID]
+			ok, seen := readable[e.RoomID]
 			if !seen {
-				if ok, err = t.IsRoomMember(e.RoomID, person); err != nil {
+				if ok, err = t.RoomReadable(e.RoomID, person); err != nil {
 					return nil, err
 				}
-				member[e.RoomID] = ok
+				readable[e.RoomID] = ok
+				if member[e.RoomID], err = t.IsRoomMember(e.RoomID, person); err != nil {
+					return nil, err
+				}
 			}
 			if !ok {
 				continue
@@ -575,6 +600,7 @@ func (t *Tx) envelopes(person string, text bool, where, order string, args ...an
 		kept = append(kept, e)
 	}
 	out = kept
+	kept = out[:0]
 	for i := range out {
 		e := &out[i]
 		if e.Recipients, err = t.Recipients(e.ID); err != nil {
@@ -583,25 +609,26 @@ func (t *Tx) envelopes(person string, text bool, where, order string, args ...an
 		for _, r := range e.Recipients {
 			e.To = append(e.To, r.Session)
 		}
-		e.Party = e.FromPerson == person && e.FromSID > 0
-		for _, r := range e.Recipients {
-			if r.Person == person {
-				e.Party = true
-			}
-		}
 		if e.RoomID != 0 {
-			e.Party = true // 위에서 걸러서 여기 남은 방 글은 모두 현재 참여자의 것이다
-		}
-		if !e.Party {
-			e.Text = "" // 당사자가 아니면 본문을 절대 내보내지 않는다
-		}
-	}
-	if text { // 첨부 메타도 당사자에게만 준다(비당사자 봉투에는 이름·크기·개수를 넣지 않는다)
-		var ptrs []*Message
-		for i := range out {
-			if out[i].Party {
-				ptrs = append(ptrs, &out[i].Message)
+			e.Party = member[e.RoomID] // 당사자 여부는 현재 방 참여 여부다(공개 방 비참여자는 읽기만 한다)
+		} else {
+			e.Party = e.FromPerson == person && e.FromSID > 0
+			for _, r := range e.Recipients {
+				if r.Person == person {
+					e.Party = true
+				}
 			}
+			if e.Kind == KindSystem && !e.Party {
+				continue // 남의 system 글은 수신자만 본다(토큰 앞부분·IP 등이 들어 있다)
+			}
+		}
+		kept = append(kept, *e)
+	}
+	out = kept
+	if text { // 첨부 메타는 볼 수 있는 봉투 전부에 채운다
+		ptrs := make([]*Message, len(out))
+		for i := range out {
+			ptrs[i] = &out[i].Message
 		}
 		if err := t.FillAttachments(ptrs); err != nil {
 			return nil, err
@@ -651,7 +678,7 @@ func (t *Tx) MyEnvelopes(person string, out bool, before int64, limit int) ([]En
 	return t.envelopes(person, false, where, `ORDER BY m.seq DESC LIMIT ?`, args...)
 }
 
-// EnvelopeByID 는 한 메시지를 본문 포함으로 읽는다(본문은 당사자에게만 남는다).
+// EnvelopeByID 는 한 메시지를 본문 포함으로 읽는다. 볼 수 없는 메시지(남의 system 글·비공개 방 비참여)는 ok=false 다.
 func (t *Tx) EnvelopeByID(id, person string) (Envelope, bool, error) {
 	es, err := t.envelopes(person, true, `WHERE m.id=?`, ``, id)
 	if err != nil || len(es) == 0 {
@@ -660,7 +687,7 @@ func (t *Tx) EnvelopeByID(id, person string) (Envelope, bool, error) {
 	return es[0], true, nil
 }
 
-// ThreadEnvelopes 는 스레드의 봉투를 seq 오름차순으로 돌려준다. 본문은 당사자인 메시지에만 있다.
+// ThreadEnvelopes 는 스레드의 봉투를 seq 오름차순으로 돌려준다. 볼 수 없는 글(남의 system 글·비공개 방 비참여)은 빠진다.
 func (t *Tx) ThreadEnvelopes(threadID, person string) ([]Envelope, error) {
 	return t.envelopes(person, true, `WHERE m.thread_id=?`, `ORDER BY m.seq`, threadID)
 }

@@ -594,3 +594,45 @@ func TestToolListHasJoinLeave(t *testing.T) {
 		t.Fatalf("join·leave 가 목록에 없다: %v", names)
 	}
 }
+
+// 서버가 확인한 수신자는 nonce 블록 머리 안에 무해화해 넣고, 8명을 넘으면 +N 으로 줄인다. 방 글에는 쓰지 않는다.
+func TestBlockHeaderRecipients(t *testing.T) {
+	m := Message{ID: "M1", ThreadID: "T1", From: Sender{Session: "grace.ws01.web#1"}, Kind: "info", Text: "t",
+		To: []string{"alice.mbp.api#1", "bob>x\n<y"}}
+	out := renderFrame("get", "alice.mbp.api#1", []Message{m})
+	nonce := regexp.MustCompile(`nonce=([0-9a-f]{24})`).FindStringSubmatch(out)[1]
+	head := "<<<BATON-DATA nonce=" + nonce + " id=M1 from=grace.ws01.web#1(서버확인) kind=info thread=T1 ack_required=no to=alice.mbp.api#1,bob›x ‹y>>>"
+	if !strings.Contains(out, head) {
+		t.Fatalf("머리 불일치:\n%s", out)
+	}
+	many := make([]string, 10)
+	for i := range many {
+		many[i] = "p" + string(rune('0'+i)) + ".h.x#1"
+	}
+	m.To = many
+	out = renderFrame("get", "x", []Message{m})
+	if !strings.Contains(out, " to=p0.h.x#1,p1.h.x#1,p2.h.x#1,p3.h.x#1,p4.h.x#1,p5.h.x#1,p6.h.x#1,p7.h.x#1,+2>>>") {
+		t.Fatalf("+N 불일치:\n%s", out)
+	}
+	m.Room, m.To = "#web", []string{"a.b.c#1"}
+	if out = renderFrame("get", "x", []Message{m}); strings.Contains(out, " to=") {
+		t.Fatalf("방 글에 to= 가 있다:\n%s", out)
+	}
+}
+
+// 읽기는 전원 공개지만 답장은 스레드 참여자만 할 수 있다. 일반 메시지 답장이 invalid_reply_to 로 거부되면 새 메시지로 보내라고 안내한다.
+func TestReplyNonParticipantHint(t *testing.T) {
+	s := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			json.NewEncoder(w).Encode(map[string]any{"id": "M1", "thread_id": "T1", "from": map[string]string{"person": "grace", "session": "grace.ws01.web#1"},
+				"kind": "info", "subject": "s", "text": "x"})
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"invalid_reply_to","message":"x"}`))
+	})
+	out, isErr := callText(t, s, "reply", `{"session_ref":"`+sid+`","id":"M1","text":"답"}`)
+	if !isErr || !strings.Contains(out, "invalid_reply_to") || !strings.Contains(out, "참여자만 할 수 있다") || !strings.Contains(out, "send") {
+		t.Fatalf("isError=%v %s", isErr, out)
+	}
+}

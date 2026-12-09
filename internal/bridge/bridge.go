@@ -493,6 +493,11 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 			if errors.As(err, &ae) && ae.Code == "invalid_reply_to" {
 				err = &hintErr{err, "원글이 방 글이라 같은 방(#방이름)에 올려야 한다. 방 글을 가리킨 일반 답장은 받지 않는다."}
 			}
+		} else if err != nil {
+			var ae *client.APIError
+			if errors.As(err, &ae) && ae.Code == "invalid_reply_to" {
+				err = &hintErr{err, "메시지 읽기는 팀원 전원에게 공개지만 답장은 그 스레드의 참여자만 할 수 있다. 새 메시지(send)로 보내라."}
+			}
 		}
 		return out, err
 	case "attachment_save":

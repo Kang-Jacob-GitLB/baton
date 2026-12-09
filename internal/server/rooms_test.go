@@ -355,13 +355,34 @@ func TestRoomPostingAndHistory(t *testing.T) {
 	}
 }
 
-// 비참여자·나간 사람·퇴사자·관리자는 방 글의 본문을 어떤 엔드포인트로도 얻지 못한다(봉투도 보이지 않는다).
+// addMember 는 비공개 방에도 참여자를 넣는다(초대 흐름이 없어 저장소에 직접 넣는다).
+func (w *roomWorld) addMember(who, slug string) {
+	w.t.Helper()
+	err := w.db.Update(func(tx *store.Tx) error {
+		room, ok, err := tx.RoomBySlug(slug)
+		if err != nil || !ok {
+			return fmt.Errorf("방 없음 %s %v", slug, err)
+		}
+		return tx.AddRoomMember(room.ID, who, store.RoleMember)
+	})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// 비공개 방: 비참여자·나간 사람·퇴사자·관리자는 방 글의 본문을 어떤 엔드포인트로도 얻지 못한다(봉투도 보이지 않는다).
+// 공개 방: 비참여자·나간 사람도 읽기는 되지만(party=false) 쓰기·답장·ack 는 거부된다. 퇴사자·관리자는 어느 쪽이든 막힌다.
 func TestRoomAccessDenied(t *testing.T) {
+	t.Run("private", func(t *testing.T) { roomAccessDenied(t, "private") })
+	t.Run("public", func(t *testing.T) { roomAccessDenied(t, "public") })
+}
+
+func roomAccessDenied(t *testing.T, vis string) {
 	w := newRoomWorld(t)
-	w.mk("frank", "web", "public")
-	w.join("grace", "web")
-	w.join("dave", "web")
-	w.join("erin", "web")
+	w.mk("frank", "web", vis)
+	for _, p := range []string{"grace", "dave", "erin"} {
+		w.addMember(p, "web")
+	}
 	const secret = "SECRET-ROOM-TEXT"
 	root := w.say("frank", "web", secret+"-1", "")
 	id, tid := root.body["id"].(string), root.body["thread_id"].(string)
@@ -402,16 +423,36 @@ func TestRoomAccessDenied(t *testing.T) {
 			t.Errorf("%s 응답에 text 키가 있다: %s", name, r.raw)
 		}
 	}
+	// read 는 읽기 경로의 기대다: 비공개 방은 404(존재 숨김), 공개 방은 200 이고 본문이 보인다.
+	read := func(name string, r cresp) {
+		t.Helper()
+		if vis == "public" {
+			if r.status != 200 || !bytes.Contains(r.raw, []byte("SECRET")) {
+				t.Errorf("%s = %d %s (공개 방 읽기)", name, r.status, r.raw)
+			}
+			return
+		}
+		deny(name, r, 404)
+	}
 	for _, who := range []string{"carol", "dave"} { // 비참여자, 나간 사람: 콘솔 세션은 살아 있다
 		c := w.cs[who]
-		deny(who+" message", w.get(c, "/console/api/messages/"+id), 404)
-		deny(who+" envelope", w.get(c, "/console/api/envelopes/"+id), 404)
-		deny(who+" thread", w.get(c, "/console/api/threads/"+tid), 404)
+		read(who+" message", w.get(c, "/console/api/messages/"+id))
+		if vis == "public" { // envelope 은 본문 없는 봉투다
+			if x := w.get(c, "/console/api/envelopes/"+id); x.status != 200 || x.body["party"] != false {
+				t.Errorf("%s envelope = %d %s", who, x.status, x.raw)
+			}
+		} else {
+			deny(who+" envelope", w.get(c, "/console/api/envelopes/"+id), 404)
+		}
+		read(who+" thread", w.get(c, "/console/api/threads/"+tid))
 		deny(who+" reply", w.post(c, "/console/api/messages/"+id+"/reply", map[string]any{"text": "x"}), 403, 404)
 		deny(who+" ack", w.post(c, "/console/api/messages/"+id+"/ack", map[string]any{}), 403, 404)
-		deny(who+" room messages", w.get(c, "/console/api/rooms/web/messages"), 403)
-		deny(who+" room post", w.say(who, "web", "x", ""), 403)
-		deny(who+" room reply", w.say(who, "web", "x", id), 403)
+		read(who+" room messages", w.get(c, "/console/api/rooms/web/messages"))
+		deny(who+" room post", w.say(who, "web", "x", ""), 403, 404)
+		deny(who+" room reply", w.say(who, "web", "x", id), 403, 404)
+		if r := w.post(c, "/console/api/rooms/web/read", map[string]any{"seq": 1}); r.status != 403 && r.status != 404 {
+			t.Errorf("%s room read = %d %s", who, r.status, r.raw)
+		}
 		for _, p := range []string{"/console/api/team", "/console/api/mine?box=in", "/console/api/mine?box=out", "/console/api/team?person=frank", "/console/api/team/summary", "/console/api/team/kpi"} {
 			deny(who+" "+p, w.get(c, p), 200)
 			if x := w.get(c, p); bytes.Contains(x.raw, []byte(id)) {
@@ -446,16 +487,20 @@ func TestRoomAccessDenied(t *testing.T) {
 
 	// 세션 API(/v1): 비참여자의 세션.
 	for name, s := range map[string]sess{"carol": carolSess, "dave": daveSess} {
-		r := w.do("GET", "/v1/messages/"+id, s.tok, s.key, nil)
-		if r.status != 404 || mapHas(r.body, "SECRET") {
-			t.Errorf("%s v1 message = %d %v", name, r.status, r.body)
+		for _, p := range []string{"/v1/messages/" + id, "/v1/threads/" + tid} {
+			r := w.do("GET", p, s.tok, s.key, nil)
+			if vis == "public" && (r.status != 200 || !mapHas(r.body, "SECRET")) {
+				t.Errorf("%s v1 %s = %d %v (공개 방 읽기)", name, p, r.status, r.body)
+			}
+			if vis == "private" && (r.status != 404 || mapHas(r.body, "SECRET")) {
+				t.Errorf("%s v1 %s = %d %v", name, p, r.status, r.body)
+			}
 		}
-		r = w.do("GET", "/v1/threads/"+tid, s.tok, s.key, nil)
-		if r.status != 404 || mapHas(r.body, "SECRET") {
-			t.Errorf("%s v1 thread = %d %v", name, r.status, r.body)
+		r := w.send(s, map[string]any{"to": []string{"#web"}, "kind": "reply", "reply_to": id})
+		if vis == "public" && (r.status != 403 || r.body["error"] != "not_member") {
+			t.Errorf("%s v1 reply = %d %v", name, r.status, r.body)
 		}
-		r = w.send(s, map[string]any{"to": []string{"#web"}, "kind": "reply", "reply_to": id})
-		if r.status != 403 || r.body["error"] != "not_member" {
+		if vis == "private" && r.status != 403 && r.status != 404 {
 			t.Errorf("%s v1 reply = %d %v", name, r.status, r.body)
 		}
 	}

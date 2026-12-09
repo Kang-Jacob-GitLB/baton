@@ -1064,14 +1064,14 @@ func detailOf(tx *store.Tx, m store.Message) (detailJSON, error) {
 	return d, err
 }
 
-// handleGetMessage 는 발신·수신 세션만 볼 수 있고 delivered_at 을 기록하지 않는다. 그 밖은 404.
+// handleGetMessage 는 볼 수 있는 메시지를 준다(본문 전원 공개: 남의 system 글·비공개 방 비참여만 404). delivered_at 을 기록하지 않는다.
 func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request, c *reqCtx) {
 	id := r.PathValue("id")
 	var out detailJSON
 	found := false
 	err := s.db.View(func(tx *store.Tx) error {
 		m, ok, err := tx.MessageByID(id)
-		if err != nil || !ok || !tx.CanRead(m, c.sess.Name) {
+		if err != nil || !ok || !tx.CanView(m, c.sess.Name) {
 			return err
 		}
 		found = true
@@ -1105,32 +1105,22 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request, c *reqCtx)
 			aerr = errf(http.StatusNotFound, "not_found", "없는 스레드")
 			return nil
 		}
-		part, err := tx.IsParticipant(tid, c.sess.Name)
-		if err != nil {
-			return err
-		}
-		if !part {
-			if ms[0].RoomID != 0 { // 방 스레드는 비참여자에게 존재를 숨긴다
-				aerr = errf(http.StatusNotFound, "not_found", "없는 스레드")
-				return nil
-			}
-			aerr = errf(http.StatusForbidden, "forbidden", "스레드 참여자만 볼 수 있다")
-			return nil
-		}
 		for _, m := range ms {
-			if !tx.CanRead(m, c.sess.Name) {
-				m.Text = "" // 같은 스레드의 남끼리 주고받은 메시지는 본문을 주지 않는다(봉투만, 첨부 메타도 없다)
-			} else {
-				if err := tx.FillAttachments([]*store.Message{&m}); err != nil {
-					return err
-				}
-				legacyFilesNote(c.sess, &m)
+			if !tx.CanView(m, c.sess.Name) {
+				continue // 남의 system 글·비공개 방 글은 스레드에서 뺀다
 			}
+			if err := tx.FillAttachments([]*store.Message{&m}); err != nil {
+				return err
+			}
+			legacyFilesNote(c.sess, &m)
 			d, err := detailOf(tx, m)
 			if err != nil {
 				return err
 			}
 			out = append(out, d)
+		}
+		if len(out) == 0 { // 볼 수 있는 글이 없으면 스레드가 없는 것으로 친다(존재를 숨긴다)
+			aerr = errf(http.StatusNotFound, "not_found", "없는 스레드")
 		}
 		return nil
 	})

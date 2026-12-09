@@ -218,7 +218,7 @@ func TestRoomWakeBudget(t *testing.T) {
 	}
 }
 
-// /v1/rooms* 는 세션 인증으로 참여자에게만 기록을 준다.
+// /v1/rooms* 는 세션 인증으로 공개 방은 누구에게나, 비공개 방은 참여자에게만 기록을 준다.
 func TestRoomV1Endpoints(t *testing.T) {
 	w := newRoomWorld(t)
 	w.mk("frank", "web", "public")
@@ -236,8 +236,8 @@ func TestRoomV1Endpoints(t *testing.T) {
 	if h.status != 200 || len(h.body["messages"].([]any)) != 1 {
 		t.Fatalf("grace 기록 = %d %v", h.status, h.body)
 	}
-	// 비참여자: 공개 방은 403, 비공개 방은 404, 어느 쪽에도 본문 없음.
-	if r := w.do("GET", "/v1/rooms/web/messages", cs.tok, cs.key, nil); r.status != 403 || hasTextKey(r.body) {
+	// 비참여자: 공개 방은 읽기 200(본문 공개), 비공개 방은 404 이고 본문이 없다.
+	if r := w.do("GET", "/v1/rooms/web/messages", cs.tok, cs.key, nil); r.status != 200 || !mapHas(r.body, "안녕") {
 		t.Errorf("carol 공개 방 기록 = %d %v", r.status, r.body)
 	}
 	if r := w.do("GET", "/v1/rooms/secret", cs.tok, cs.key, nil); r.status != 404 {

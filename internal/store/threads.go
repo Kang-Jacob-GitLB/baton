@@ -10,9 +10,8 @@ type ThreadSummary struct {
 	Count        int
 	Unread       int
 	Frozen       bool
-	Last         Message          // Text 는 당사자 글일 때만 채운다
+	Last         Message          // 마지막 글(본문 포함)
 	LastRecv     []RecipientState // 마지막 글의 수신 행
-	LastParty    bool             // 조회한 사람이 마지막 글의 당사자인가
 }
 
 // threadDriveMax 는 mine 목록이 내 글 후보 집합(IN)으로 시작하는 상한이다. 넘으면 seq 내림차순 훑기로 한다.
@@ -169,21 +168,10 @@ func (t *Tx) ThreadSummaries(person string, mine bool, box, filter, q string, be
 		r.DeliveredAt, r.ReadAt, r.AckedAt = fromTS(d), fromTS(rd), fromTS(a)
 		i := byID[id]
 		out[i].LastRecv = append(out[i].LastRecv, r)
-		if r.Person == person {
-			out[i].LastParty = true
-		}
 	}
 	rrows.Close()
 	if err := rrows.Err(); err != nil {
 		return nil, err
-	}
-	for i := range out {
-		if out[i].Last.FromPerson == person && out[i].Last.FromSID > 0 {
-			out[i].LastParty = true
-		}
-		if !out[i].LastParty {
-			out[i].Last.Text = "" // 당사자가 아닌 글의 본문은 절대 내보내지 않는다
-		}
 	}
 
 	// 원글 제목과 참여 사람(발신·수신 사람 id, system 발신 제외).
