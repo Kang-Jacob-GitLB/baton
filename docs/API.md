@@ -354,8 +354,9 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 | 경로 | 응답 |
 |---|---|
 | `GET /console` | 308 → `/console/` |
-| `GET /console/`, `GET /console/invite`, `GET /console/reset`, `GET /console/guide`(로그인 없이 보는 구조 안내) | `index.html` (`text/html; charset=utf-8`) |
+| `GET /console/`, `GET /console/invite`, `GET /console/reset`, `GET /console/guide`(로그인 없이 보는 구조 안내), `GET /console/releases`(로그인 없이 보는 플러그인 버전별 릴리스 노트) | `index.html` (`text/html; charset=utf-8`) |
 | `GET /console/static/app.js`, `app.css` | `text/javascript; charset=utf-8`, `text/css; charset=utf-8` |
+| `GET /console/static/releases.json` | `application/json; charset=utf-8`. 릴리스 노트 데이터 `{"releases":[{"version","date","title","items":[{"kind":"new\|change\|fix","text"}]}]}`, 최신 버전이 먼저. 콘솔은 첫 버전을 브라우저 `localStorage`(`baton.releases.seen`)의 마지막으로 본 버전과 비교해 더 새로우면 릴리스 노트 링크에 점을 단다 |
 | `GET /console/static/fonts/<이름>.woff2` (`barlow-condensed-700`·`-800`, `noto-sans-kr-400`·`-500`·`-700`) | `font/woff2`. 서브셋 글꼴(SIL OFL 1.1, 출처·라이선스·범위는 `internal/console/static/fonts/README.md`) |
 | 그 밖의 `/console/**` (허용 목록 밖, 디렉터리 포함) | 404 `not_found` |
 

@@ -1,9 +1,12 @@
 package console
 
 import (
+	"encoding/json"
 	"io/fs"
+	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -17,7 +20,7 @@ func readAsset(t *testing.T, name string) string {
 	return string(b)
 }
 
-// app.js 는 DOM 을 textContent 로만 만든다. localStorage 는 알림 켬 표시(notifyWanted/notifyRemember, 값 "1" 하나) 한 곳에만 허용한다.
+// app.js 는 DOM 을 textContent 로만 만든다. localStorage 는 알림 켬 표시(notifyWanted/notifyRemember, 값 "1" 하나)와 릴리스 노트 마지막 확인 버전(seenGet/seenSet, 키 baton.releases.seen)에만 허용한다.
 // sessionStorage 는 답장 초안(draft*) 한 곳에만 허용한다.
 func TestAppJSForbiddenPatterns(t *testing.T) {
 	js := readAsset(t, "app.js")
@@ -25,10 +28,10 @@ func TestAppJSForbiddenPatterns(t *testing.T) {
 	if found := re.FindAllString(js, -1); len(found) > 0 {
 		t.Errorf("app.js 에 금지 패턴: %v", found)
 	}
-	okLS := regexp.MustCompile(`^\s*function notify(Wanted|Remember|Deferred|Defer)\(`)
+	okLS := regexp.MustCompile(`^\s*function (notify(Wanted|Remember|Deferred|Defer)|seen(Get|Set))\(`)
 	for _, line := range strings.Split(js, "\n") {
 		if strings.Contains(line, "localStorage") && !okLS.MatchString(line) {
-			t.Errorf("localStorage 는 알림 표시 헬퍼(notifyWanted·Remember·Deferred·Defer)에서만 쓴다: %q", strings.TrimSpace(line))
+			t.Errorf("localStorage 는 알림 표시 헬퍼(notifyWanted·Remember·Deferred·Defer, 릴리스 노트 seenGet·seenSet)에서만 쓴다: %q", strings.TrimSpace(line))
 		}
 	}
 	// sessionStorage 는 답장 초안 헬퍼(draftSave/draftLoad/draftClearAll/draftPurgeOthers) 안에서만, 토큰·비밀번호는 절대 넣지 않는다.
@@ -478,6 +481,18 @@ func TestMarkdownParserNode(t *testing.T) {
 	}
 }
 
+// 릴리스 노트 버전 비교(cmpVer)를 node 로 확인한다. 숫자 단위 비교이고 빈 값·손상 값은 0 으로 본다.
+func TestCmpVerNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node 가 없다")
+	}
+	out, err := exec.Command(node, "testdata/verharness.js", "static/app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("cmpVer 시험 실패: %v\n%s", err, out)
+	}
+}
+
 func TestAttachmentChips(t *testing.T) {
 	js := readAsset(t, "app.js")
 	css := readAsset(t, "app.css")
@@ -502,6 +517,66 @@ func TestAttachmentChips(t *testing.T) {
 	for _, want := range []string{".bt-att ", ".bt-att.is-expired", ".bt-atts "} {
 		if !strings.Contains(css, want) {
 			t.Errorf("app.css 에 %q 가 없다", want)
+		}
+	}
+}
+
+// 릴리스 노트(releases.json)는 최신 버전이 먼저이고, 첫 버전이 플러그인 매니페스트의 version 과 같아야 한다.
+// 플러그인 버전을 올리면서 릴리스 노트를 빠뜨리지 않게 한다.
+func TestReleasesMatchPluginVersion(t *testing.T) {
+	var rel struct {
+		Releases []struct {
+			Version string `json:"version"`
+			Date    string `json:"date"`
+			Title   string `json:"title"`
+			Items   []struct {
+				Kind string `json:"kind"`
+				Text string `json:"text"`
+			} `json:"items"`
+		} `json:"releases"`
+	}
+	if err := json.Unmarshal([]byte(readAsset(t, "releases.json")), &rel); err != nil {
+		t.Fatalf("releases.json 해석 실패: %v", err)
+	}
+	if len(rel.Releases) == 0 {
+		t.Fatal("releases.json 이 비어 있다")
+	}
+	b, err := os.ReadFile("../../plugin/baton/.claude-plugin/plugin.json")
+	if err != nil {
+		t.Fatalf("plugin.json 읽기 실패: %v", err)
+	}
+	var pl struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(b, &pl); err != nil {
+		t.Fatalf("plugin.json 해석 실패: %v", err)
+	}
+	if got := rel.Releases[0].Version; got != pl.Version {
+		t.Fatalf("releases.json 첫 버전 %q 이 plugin.json version %q 과 다르다 — 릴리스 노트를 추가하라", got, pl.Version)
+	}
+	ver := regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	date := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	num := func(v string) [3]int {
+		var n [3]int
+		for i, p := range strings.Split(v, ".") {
+			n[i], _ = strconv.Atoi(p)
+		}
+		return n
+	}
+	for i, r := range rel.Releases {
+		if !ver.MatchString(r.Version) || !date.MatchString(r.Date) || r.Title == "" || len(r.Items) == 0 {
+			t.Errorf("%d번째 항목(%q)의 version·date·title·items 가 형식에 맞지 않다", i, r.Version)
+		}
+		for _, it := range r.Items {
+			if (it.Kind != "new" && it.Kind != "change" && it.Kind != "fix") || it.Text == "" {
+				t.Errorf("%s: kind %q 또는 빈 text", r.Version, it.Kind)
+			}
+		}
+		if i > 0 {
+			a, b := num(rel.Releases[i-1].Version), num(r.Version)
+			if !(a[0] > b[0] || a[0] == b[0] && (a[1] > b[1] || a[1] == b[1] && a[2] > b[2])) {
+				t.Errorf("버전 순서: %s 다음에 %s (최신 버전이 먼저여야 한다)", rel.Releases[i-1].Version, r.Version)
+			}
 		}
 	}
 }

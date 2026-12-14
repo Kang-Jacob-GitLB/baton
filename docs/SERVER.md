@@ -51,7 +51,7 @@ baton serve --db ~/baton/data/mail.db --tls-dir ~/baton/tls \
 - 기본 `--listen` 은 `127.0.0.1:7443` 이라 LAN 에 열려면 명시해야 한다. 루프백이 아니면 경고 로그가 나온다.
 - 첨부 파일(파일 전송): 내용은 DB 가 아니라 `--files-dir`(기본 `--db` 옆 `files/`, 0700)에 `files/<id>` 로 저장되고 메타는 `attachments` 표(v9)에 있다. `--files-max` 는 서버 전체 보관 상한(바이트, 기본 4GiB), `--files-retention` 은 메시지에 단 첨부의 보존 기간(기본 30일, 지나면 내용만 지우고 행은 남아 내려받기가 410 이 된다). 미연결 업로드는 1시간 뒤 지운다. **백업은 `mail.db` 와 `files/` 를 같은 시점에 함께 뜬다**(`.backup` 으로 DB 를 뜨고 `files/` 를 복사). DB 만 복원하면 내용이 없는 첨부 행이 410 으로 답하고, 파일만 남으면 행 없는 고아로 보고 1시간 뒤 스윕이 지운다. 스윕은 기존 주기(Sweep)에 얹혀 돈다: 한 번에 최대 500건만 처리하고(나머지는 다음 주기), 행 없는 고아·`.tmp` 파일 정리는 1시간에 한 번 쓰기 트랜잭션 밖에서 한다. 내용을 지운 행(`purged_at`)은 메시지가 남는 동안 유지한다(메시지는 지워지지 않으므로 사실상 계속 남는다). `--files-max` 는 0 이하이면 기동 오류이고, `--files-dir off` 는 파일 전송을 끈다.
 - `--dist-dir` 아래에는 `<version>/baton-{linux,darwin}-{amd64,arm64}`, `baton-windows-amd64.exe` 를 둔다. 여러 버전을 동시에 둘 수 있다. 업로드와 공개 저장소 push 의 순서는 [DIST.md](DIST.md) 11.3절이다.
-- 팀원에게는 초대 링크, `server_url`, `ca_sha256` 을 DM 으로 전달한다. 서버의 `/console/guide` 에는 로그인 없이 보는 구조 안내 페이지(baton 이 무엇이고 어떻게 동작하는지)가 있다.
+- 팀원에게는 초대 링크, `server_url`, `ca_sha256` 을 DM 으로 전달한다. 서버의 `/console/guide` 에는 로그인 없이 보는 구조 안내 페이지(baton 이 무엇이고 어떻게 동작하는지)가, `/console/releases` 에는 플러그인 버전별 릴리스 노트가 있다.
 
 ## 5. 상주
 

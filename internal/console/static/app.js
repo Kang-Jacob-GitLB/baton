@@ -10,11 +10,15 @@
   var IS_INVITE = /\/invite\/?$/.test(location.pathname);
   var IS_RESET = /\/reset\/?$/.test(location.pathname);
   var IS_GUIDE = /\/guide\/?$/.test(location.pathname);
+  var IS_RELEASES = /\/releases\/?$/.test(location.pathname);
   var REPO_URL = 'https://github.com/Kang-Jacob-GitLB/baton'; // 공개 소스 저장소. 외부 링크 href 는 이 상수만 쓴다
   var GUIDE_URL = '/console/guide'; // 사용 안내(로그인 없이 열린다). 링크 href 는 이 상수만 쓴다
-  // 지금 그려진 화면 종류: 'console' | 'guide' | 'invite' | 'reset'. 구조 안내·초대·재설정은 로그인 없이 도는 단독 화면이다.
+  var RELEASES_URL = '/console/releases'; // 릴리스 노트(로그인 없이 열린다)
+  var RELEASES_JSON = '/console/static/releases.json';
+  var SEEN_KEY = 'baton.releases.seen'; // 마지막으로 본 릴리스 노트의 최신 버전(브라우저 저장소)
+  // 지금 그려진 화면 종류: 'console' | 'guide' | 'releases' | 'invite' | 'reset'. 구조 안내·릴리스 노트·초대·재설정은 로그인 없이 도는 단독 화면이다.
   // 화면 이동은 history.pushState/popstate 로 같은 페이지 안에서 한다(새 탭을 열지 않는다).
-  var CUR = IS_GUIDE ? 'guide' : IS_INVITE ? 'invite' : IS_RESET ? 'reset' : 'console';
+  var CUR = IS_GUIDE ? 'guide' : IS_RELEASES ? 'releases' : IS_INVITE ? 'invite' : IS_RESET ? 'reset' : 'console';
   // 초대·재설정 링크의 코드는 주소에서 지우므로, 구조 안내를 다녀와도 같은 링크를 쓸 수 있게 이 변수(메모리)에만 들고 있는다.
   var LINK = { kind: '', code: '' };
   var CONSOLE_ROOT = '/console/';
@@ -694,6 +698,7 @@
     search: ['M16.5 16.5L21 21', 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z'],
     inbox: ['M3 13l3-8h12l3 8', 'M3 13v6h18v-6h-5l-1 2h-6l-1-2z'],
     dot: ['M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z'],
+    flag: ['M5 21V4', 'M5 4h12l-2.5 4 2.5 4H5'],
     book: ['M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z', 'M5 17a3 3 0 0 1 3-3h11'],
     shield: ['M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z'],
     bell: ['M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z', 'M10 21.5h4'],
@@ -1047,7 +1052,7 @@
         h('p', { text: '같은 사내망의 팀원들이 각자 쓰는 Claude Code 세션끼리 메시지를 주고받게 해 주는 도구입니다.' }),
         h('p', { text: '세션이 쉬고 있어도 새 메시지가 오면 깨워서 알려 주고, 사람은 이 웹 콘솔에서 같은 메시지를 읽고 답장합니다.' }),
         flow,
-        h('div', { class: 'bt-intro__link' }, [guideLink('bt-link', '구조 안내 보기')])
+        h('div', { class: 'bt-intro__link' }, [guideLink('bt-link', '구조 안내 보기'), ' · ', releasesLink('bt-link', '릴리스 노트', null, true)])
       ])
     ]);
   }
@@ -1557,6 +1562,7 @@
       S.adm ? iconBtn('shield', '관리 종료', doAdminLogout) : null,
       S.person ? (NW.btn = iconBtn('belloff', '알림 켜기', notifyToggle)) : null,
       guideLink('bt-btn is-icon', svg('book'), { 'aria-label': '구조 안내', title: '구조 안내' }),
+      releasesLink('bt-btn is-icon', svg('flag'), { 'aria-label': '릴리스 노트', title: '릴리스 노트' }, true),
       S.person ? iconBtn('logout', '로그아웃', doLogout) : null
     ]);
     add(TOP, [
@@ -1679,7 +1685,7 @@
       msg ? notice(msg, info ? null : 'warn') : null,
       form,
       h('p', { class: 'bt-hint', text: '비밀번호를 잊었으면 관리자에게 재설정 링크를 요청하세요.' }),
-      h('div', { class: 'bt-bib__foot' }, [svg('shield'), btn('관리자 로그인', 'link', function () { go('#/admin'); }), h('span', { class: 'bt-sp' }), svg('book'), guideLink('bt-link', '구조 안내')])
+      h('div', { class: 'bt-bib__foot' }, [svg('shield'), btn('관리자 로그인', 'link', function () { go('#/admin'); }), h('span', { class: 'bt-sp' }), svg('book'), guideLink('bt-link', '구조 안내'), svg('flag'), releasesLink('bt-link', '릴리스 노트', null, true)])
     ], { sub: ['팀 콘솔', 'RELAY'] }));
     f1.input.focus();
   }
@@ -4320,7 +4326,7 @@
   window.addEventListener('hashchange', function () { if (CUR === 'console' && Date.now() - lastSwitch > 100) route(); });
   function pageOf() {
     var p = location.pathname;
-    return /\/guide\/?$/.test(p) ? 'guide' : /\/invite\/?$/.test(p) ? 'invite' : /\/reset\/?$/.test(p) ? 'reset' : 'console';
+    return /\/guide\/?$/.test(p) ? 'guide' : /\/releases\/?$/.test(p) ? 'releases' : /\/invite\/?$/.test(p) ? 'invite' : /\/reset\/?$/.test(p) ? 'reset' : 'console';
   }
   // 뒤로·앞으로 가기: 주소의 경로가 가리키는 화면으로 다시 그린다(콘솔은 메모리의 로그인 상태 그대로).
   window.addEventListener('popstate', function () {
@@ -4329,6 +4335,7 @@
     if (p === CUR) return; // 콘솔 안의 #/ 이동은 hashchange 가 맡는다
     lastSwitch = Date.now();
     if (p === 'guide') showGuide();
+    else if (p === 'releases') showReleases();
     else if (p === 'invite') { leaveConsole(); CUR = 'invite'; bannerEnsure(); showInvite(); }
     else if (p === 'reset') { leaveConsole(); CUR = 'reset'; bannerEnsure(); showReset(); }
     else returnConsole();
@@ -4341,29 +4348,96 @@
     if (!S.person && !/^#\/admin/.test(location.hash)) { mount(null); TOP.hidden = true; boot(); return; } // 로그인 상태를 /me 로 다시 확인한다
     route();
   }
-  // 구조 안내로 간다: 같은 탭, 기록 한 칸 추가. 토큰이 떠 있는 화면이면 한 번 확인한다(돌아오면 토큰은 다시 볼 수 없다).
-  function openGuide() {
+  // 구조 안내·릴리스 노트로 간다: 같은 탭, 기록 한 칸 추가. 토큰이 떠 있는 화면이면 한 번 확인한다(돌아오면 토큰은 다시 볼 수 없다).
+  function openPage(name, url, to, icon, show) {
     var asks = [];
-    if (S.secretLive) asks.push({ title: '구조 안내로 이동할까요?', body: '이 화면의 토큰·초대 링크는 다시 볼 수 없습니다. 구조 안내로 이동하면 사라집니다.', ok: '이동', icon: 'book' });
-    if (S.split && S.split.dirty && S.split.dirty()) asks.push({ title: '작성 중인 답장이 있습니다', body: '구조 안내로 이동하면 사라집니다. 이동할까요?', ok: '이동', icon: 'book' });
+    if (S.secretLive) asks.push({ title: to + ' 이동할까요?', body: '이 화면의 토큰·초대 링크는 다시 볼 수 없습니다. ' + to + ' 이동하면 사라집니다.', ok: '이동', icon: icon });
+    if (S.split && S.split.dirty && S.split.dirty()) asks.push({ title: '작성 중인 답장이 있습니다', body: to + ' 이동하면 사라집니다. 이동할까요?', ok: '이동', icon: icon });
     var page = CUR;
     function next(i) {
       if (i < asks.length) { confirmDialog(asks[i]).then(function (yes) { if (yes) next(i + 1); }); return; }
-      if (CUR !== page || CUR === 'guide') return; // 확인하는 사이 화면이 바뀌었으면 이동하지 않는다
-      history.pushState({ baton: 'guide' }, '', GUIDE_URL);
+      if (CUR !== page || CUR === name) return; // 확인하는 사이 화면이 바뀌었으면 이동하지 않는다
+      history.pushState({ baton: name }, '', url);
       lastSwitch = Date.now();
-      showGuide();
+      show();
     }
     next(0);
   }
-  // 구조 안내 링크(href 는 그대로 두어 가운데 클릭·Ctrl+클릭은 브라우저가 처리한다)
-  function guideLink(cls, kids, attrs) {
-    var o = { class: cls, href: GUIDE_URL, on: { click: function (ev) {
+  // 페이지 링크(href 는 그대로 두어 가운데 클릭·Ctrl+클릭은 브라우저가 처리한다)
+  function pageLink(url, open, cls, kids, attrs) {
+    var o = { class: cls, href: url, on: { click: function (ev) {
       if (ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
-      ev.preventDefault(); openGuide();
+      ev.preventDefault(); open();
     } } };
     if (attrs) Object.keys(attrs).forEach(function (k) { o[k] = attrs[k]; });
     return h('a', o, kids);
+  }
+  function openGuide() { openPage('guide', GUIDE_URL, '구조 안내로', 'book', showGuide); }
+  function guideLink(cls, kids, attrs) { return pageLink(GUIDE_URL, openGuide, cls, kids, attrs); }
+  function openReleases() { openPage('releases', RELEASES_URL, '릴리스 노트로', 'flag', showReleases); }
+  // 릴리스 노트 링크. 새 버전이 있으면 작은 점이 붙는다(dot=true 인 링크만).
+  function releasesLink(cls, kids, attrs, dot) {
+    var list = Array.isArray(kids) ? kids.slice() : [kids];
+    if (dot) list.push(h('span', { class: 'bt-newdot', 'aria-hidden': 'true' }));
+    var o = {};
+    if (attrs) Object.keys(attrs).forEach(function (k) { o[k] = attrs[k]; });
+    if (dot && o['aria-label']) { o['data-rel-label'] = o['aria-label']; o['aria-label'] = relLabel(o['aria-label']); o.title = o['aria-label']; }
+    return pageLink(RELEASES_URL, openReleases, cls + (dot ? ' has-dot' : ''), list, o);
+  }
+
+  // ---- 릴리스 노트 새 버전 표시 -------------------------------------------
+  // releases.json 은 콘솔을 열 때 한 번만 읽는다(자동 갱신 루프에 넣지 않는다). 저장소 접근이 막혀도 조용히 넘어간다.
+  var REL = { p: null, list: null, unseen: false };
+  function seenGet() { try { return localStorage.getItem(SEEN_KEY) || ''; } catch (e) { return ''; } }
+  function seenSet(v) { try { localStorage.setItem(SEEN_KEY, v); } catch (e) { /* 무시 */ } }
+  // ==== ver:begin ====
+  function verParts(v) { return String(v || '').replace(/^v/i, '').split('.').map(function (x) { return parseInt(x, 10) || 0; }); }
+  // 숫자 단위 비교(0.10.0 > 0.9.0). a 가 크면 1, 같으면 0, 작으면 -1.
+  function cmpVer(a, b) {
+    var x = verParts(a), y = verParts(b), n = Math.max(x.length, y.length);
+    for (var i = 0; i < n; i++) {
+      var d = (x[i] || 0) - (y[i] || 0);
+      if (d) return d > 0 ? 1 : -1;
+    }
+    return 0;
+  }
+  // ==== ver:end ====
+  function relLabel(base) { return base + (REL.unseen ? ' (새 버전 있음)' : ''); }
+  // 점 표시는 html 요소의 클래스 하나로 켜고 끈다(CSS 가 .bt-newdot 을 보이게 한다). 아이콘 링크의 이름도 함께 맞춘다.
+  function relPaint() {
+    document.documentElement.classList.toggle('has-new-release', REL.unseen);
+    Array.prototype.forEach.call(document.querySelectorAll('a[data-rel-label]'), function (a) {
+      var t = relLabel(a.getAttribute('data-rel-label'));
+      a.setAttribute('aria-label', t); a.setAttribute('title', t);
+    });
+  }
+  // 저장된 마지막 확인 버전과 목록의 최신 버전을 비교해 미확인 여부를 다시 계산한다.
+  function relRecalc() {
+    if (!REL.list || !REL.list.length) return;
+    var seen = seenGet();
+    REL.unseen = !seen || cmpVer(REL.list[0].version, seen) > 0;
+    relPaint();
+  }
+  // 다른 탭에서 릴리스 노트를 봤으면 이 탭의 점도 지운다.
+  window.addEventListener('storage', function (e) { if (e.key === SEEN_KEY) relRecalc(); });
+  // releases.json 을 읽는다(한 번만; 실패하면 reject 된 약속을 그대로 돌려준다).
+  function relLoad() {
+    if (REL.p) return REL.p;
+    REL.p = fetch(RELEASES_JSON, { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error('releases ' + r.status);
+      return r.json();
+    }).then(function (d) {
+      var list = d && Array.isArray(d.releases) ? d.releases.filter(function (r) { return r && typeof r.version === 'string'; }) : [];
+      REL.list = list;
+      relRecalc();
+      return list;
+    });
+    return REL.p;
+  }
+  function relMarkSeen() {
+    if (REL.list && REL.list.length) seenSet(REL.list[0].version);
+    REL.unseen = false;
+    relPaint();
   }
   window.addEventListener('pagehide', function () { runCleanup(); });
 
@@ -4611,7 +4685,7 @@
       h('p', { class: 'bt-hint bt-ghint', text: '그림이 넓어서 좁은 화면에서는 좌우로 밀어 볼 수 있습니다.' }),
       h('h2', { class: 'bt-gh', text: '블록별 역할' }), cards,
       h('h2', { class: 'bt-gh', text: '주요 흐름 (그림의 번호)' }), flows,
-      h('p', { class: 'bt-gsrc' }, ['소스와 문서: ', h('a', { class: 'bt-link', href: REPO_URL, target: '_blank', rel: 'noopener', text: REPO_URL })])
+      h('p', { class: 'bt-gsrc' }, [releasesLink('bt-link', '릴리스 노트 보기', null, true), h('br'), '소스와 문서: ', h('a', { class: 'bt-link', href: REPO_URL, target: '_blank', rel: 'noopener', text: REPO_URL })])
     ])]));
     window.scrollTo(0, 0);
     fetch('/console/api/info', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
@@ -4619,9 +4693,75 @@
     }).then(function (info) { if (info && info.version && verEl.isConnected) verEl.textContent = '서버 ' + info.version; }, function () {});
   }
 
+  // ---- (8) 릴리스 노트 (/console/releases, 로그인 없이) -----------------------------
+  var REL_KINDS = [['new', '새 기능', 'is-acked'], ['change', '바뀐 점', 'is-delivered'], ['fix', '고친 점', 'is-read']];
+  function relCard(r, current) {
+    var items = Array.isArray(r.items) ? r.items.filter(function (it) { return it && typeof it === 'object'; }) : [];
+    var groups = REL_KINDS.map(function (k, i) {
+      var its = items.filter(function (it) {
+        return it.kind === k[0] || (i === 1 && it.kind !== 'new' && it.kind !== 'fix'); // 모르는 종류는 '바뀐 점'으로
+      });
+      if (!its.length) return null;
+      return h('div', { class: 'bt-rel-group' }, [
+        h('span', { class: 'bt-badge ' + k[2], text: k[1] }),
+        h('ul', null, its.map(function (it) { return h('li', { text: String(it.text == null ? '' : it.text) }); }))
+      ]);
+    });
+    return h('section', { class: 'bt-card bt-rel-card' + (current ? ' is-current' : '') }, [
+      h('div', { class: 'bt-rel-head' }, [
+        h('h2', { class: 'bt-rel-ver', text: String(r.version) }),
+        current ? h('span', { class: 'bt-badge is-pending', text: '지금 서버 버전' }) : null,
+        r.date ? h('span', { class: 'bt-rel-date', text: String(r.date) }) : null
+      ]),
+      r.title ? h('p', { class: 'bt-rel-title', text: String(r.title) }) : null
+    ].concat(groups));
+  }
+  function showReleases() {
+    leaveConsole();
+    CUR = 'releases';
+    setTitle('baton 릴리스 노트');
+    TOP.hidden = true;
+    bannerEnsure();
+    var back = h('button', { type: 'button', class: 'bt-btn is-sm', on: { click: function () {
+      if (history.state && history.state.baton === 'releases') history.back(); else location.assign(CONSOLE_ROOT);
+    } } }, [svg('back'), '돌아가기']);
+    var head = h('header', { class: 'bt-ghead' }, [
+      h('a', { class: 'bt-brand', href: CONSOLE_ROOT, 'aria-label': 'baton 콘솔로' }, [logo(), h('b', { text: 'baton' }), h('small', { text: '릴리스 노트' })]),
+      h('span', { class: 'bt-ver' }), back
+    ]);
+    var body = h('div', { class: 'bt-rel-list', 'aria-busy': 'true' }, [h('p', { class: 'bt-hint', text: '불러오는 중…' })]);
+    mount(h('div', null, [head, h('div', { class: 'bt-strip', 'aria-hidden': 'true' }), h('main', { class: 'bt-page is-releases', id: 'r-main' }, [
+      h('div', { class: 'bt-ph' }, [h('h1', { text: '릴리스 노트' }), h('p', { text: '플러그인 버전별로 새로 생기거나 바뀐 내용입니다.' })]),
+      body
+    ])]));
+    window.scrollTo(0, 0);
+    var info = fetch('/console/api/info', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
+      return r.ok ? r.json() : {};
+    }).then(function (i) { return i && i.version ? String(i.version) : ''; }, function () { return ''; });
+    var page = CUR;
+    Promise.all([relLoad().then(function (l) { return l; }, function () { return null; }), info]).then(function (res) {
+      if (!body.isConnected || CUR !== page) return;
+      var list = res[0], cur = res[1].replace(/^v/i, '');
+      body.removeAttribute('aria-busy');
+      clear(body);
+      if (list === null) { add(body, emptyState('릴리스 노트를 불러오지 못했습니다', '잠시 뒤 페이지를 새로 고쳐 다시 시도하세요.')); return; }
+      if (!list.length) { add(body, emptyState('아직 릴리스 노트가 없습니다', '새 버전이 나오면 여기에 정리됩니다.')); return; }
+      var shown = 0;
+      list.forEach(function (r) {
+        if (!r || typeof r !== 'object' || typeof r.version !== 'string' || !r.version) return;
+        try { add(body, relCard(r, !!cur && r.version.replace(/^v/i, '') === cur)); shown++; } catch (e) { /* 깨진 항목은 건너뛴다 */ }
+      });
+      if (!shown) add(body, emptyState('아직 릴리스 노트가 없습니다', '새 버전이 나오면 여기에 정리됩니다.'));
+      relMarkSeen();
+    });
+  }
+
   // ---- 시작 ---------------------------------------------------------------
+  relLoad().then(null, function () {}); // 새 버전 점 표시용으로 한 번만 읽는다(실패해도 화면은 그대로)
   if (IS_GUIDE) {
     showGuide();
+  } else if (IS_RELEASES) {
+    showReleases();
   } else if (IS_INVITE) {
     showInvite();
   } else if (IS_RESET) {

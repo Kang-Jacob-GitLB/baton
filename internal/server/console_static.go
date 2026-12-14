@@ -24,11 +24,12 @@ func consoleHeaders(h http.Handler) http.Handler {
 
 // consoleAssets 는 허용 목록이다. 이 밖의 파일은 서빙하지 않는다(FileServer·디렉터리 목록 없음).
 var consoleAssets = map[string]string{
-	"index.html":  "text/html; charset=utf-8",
-	"app.js":      "text/javascript; charset=utf-8",
-	"app.css":     "text/css; charset=utf-8",
-	"icon.svg":    "image/svg+xml",
-	"icon-16.svg": "image/svg+xml",
+	"index.html":    "text/html; charset=utf-8",
+	"app.js":        "text/javascript; charset=utf-8",
+	"app.css":       "text/css; charset=utf-8",
+	"icon.svg":      "image/svg+xml",
+	"icon-16.svg":   "image/svg+xml",
+	"releases.json": "application/json; charset=utf-8",
 
 	"fonts/barlow-condensed-700.woff2": "font/woff2",
 	"fonts/barlow-condensed-800.woff2": "font/woff2",
@@ -63,9 +64,11 @@ func consoleStaticRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /console/{$}", consoleHeaders(serveConsoleAsset("index.html")))
 	mux.Handle("GET /console/invite", consoleHeaders(serveConsoleAsset("index.html")))
 	mux.Handle("GET /console/guide", consoleHeaders(serveConsoleAsset("index.html")))
+	mux.Handle("GET /console/releases", consoleHeaders(serveConsoleAsset("index.html")))
 	mux.Handle("GET /console/reset", consoleHeaders(serveConsoleAsset("index.html")))
 	mux.Handle("GET /console/static/app.js", consoleHeaders(serveConsoleAsset("app.js")))
 	mux.Handle("GET /console/static/app.css", consoleHeaders(serveConsoleAsset("app.css")))
+	mux.Handle("GET /console/static/releases.json", consoleHeaders(serveConsoleAsset("releases.json")))
 	mux.Handle("GET /console/static/icon.svg", consoleHeaders(serveConsoleAsset("icon.svg")))
 	mux.Handle("GET /console/static/icon-16.svg", consoleHeaders(serveConsoleAsset("icon-16.svg")))
 	for _, f := range []string{"barlow-condensed-700", "barlow-condensed-800", "noto-sans-kr-400", "noto-sans-kr-500", "noto-sans-kr-700"} {
