@@ -1897,7 +1897,7 @@
     var tabs = [];
     if (S.person) tabs.push(tab('팀 현황', '#/team', 'team'), tab('내 메시지', '#/mine/all', 'mine'), roomTab(tab('방', '#/rooms', 'rooms')));
     tabs.push(tab('관리', '#/admin', 'admin'));
-    if (S.person) tabs.push(tab('계정', '#/account', 'account'));
+    if (S.person) tabs.push(tab('계정', '#/account', 'account'), tab('설치 안내', '#/setup', 'setup'));
     // 바 버튼은 처음부터 아이콘만 쓰고 이름은 aria-label·title 로 준다(관리 칩이 붙어도 글자가 세로로 꺾이지 않는다).
     var me = h('div', { class: 'bt-me' }, [
       S.person ? h('span', { class: 'bt-who', title: S.person + ' 님으로 로그인' }, [avatar(S.person, 'sm'), h('span', { class: 'uid', text: S.person })]) : null,
@@ -2085,6 +2085,38 @@
       gp('등록을 풀려면 `/baton:leave` 를 실행합니다(이후 그 대화를 다시 열어도 등록되지 않습니다). 세션을 끝내면 서버의 등록은 끝나지만 기록은 남아, 그 대화를 다시 열면 다시 등록됩니다.')
     ];
   }
+  // 설치 값(서버 주소·CA 지문·마켓플레이스)을 받는다. 실패하면 빈 객체(화면은 현재 주소로 채운다).
+  function infoGet() {
+    return fetch('/console/api/info', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error('info');
+      return r.json();
+    }).then(null, function () { return {}; });
+  }
+  function setRow(label, hint, body) {
+    return h('div', { class: 'bt-setrow' }, [h('div', { class: 'bt-setrow__l' }, [h('code', { text: label }), h('span', { text: hint })]), body]);
+  }
+  // 플러그인 설치 단계(마켓플레이스 추가 → 설치 → 설정 3가지 → 재시작 → 세션 등록). 토큰 칸 내용(tokBody)은 부르는 쪽이 준다.
+  // 토큰 화면(tokenPanel)과 PC 연결 페이지(showSetup)가 함께 쓴다.
+  function installSteps(info, ca0, tokBody, tokHint) {
+    var server = info.server_url || location.origin;
+    var ca = info.ca_sha256 || ca0 || '';
+    var market = info.marketplace || MARKET_REPO, plugin = info.plugin || PLUGIN_REF;
+    var caBody = ca ? [codeBlock(ca, 'ca_sha256'), h('div', { class: 'bt-fpbox' }, [
+      h('strong', { text: '서버 인증서(CA) 지문 SHA-256 (4자리씩 끊어 본 모양)' }),
+      fpNode(ca),
+      h('p', { text: 'DM 으로 받은 값과 다르면 중단하고 관리자에게 알리세요. 이 토큰을 사용하지 마세요.' })
+    ])] : [notice('이 서버는 CA 지문을 내지 않습니다. 관리자에게 값을 문의하세요.', 'warn')];
+    return [
+      { t: '마켓플레이스 추가', k: [gp('Claude Code 입력창에서 실행합니다.'), codeBlock('/plugin marketplace add ' + market, '마켓플레이스 추가 명령')] },
+      { t: '플러그인 설치', k: [codeBlock('/plugin install ' + plugin, '설치 명령'), gp('설치 범위를 고르는 화면이 나오면 `Install for you (user scope)` 를 고르세요.')] },
+      { t: '설정 3가지 입력', k: [gp('설정 화면에서 ↑/↓ 로 칸을 옮겨 값을 입력하고, 마지막에 `Save` 를 누르세요. 세 값을 넣습니다.'),
+        setRow('server_url', '서버 주소', codeBlock(server, 'server_url')),
+        setRow('token', tokHint, tokBody),
+        setRow('ca_sha256', ca ? '64자 hex 전체' : '', caBody)] },
+      { t: 'Claude Code 재시작', k: restartSteps() },
+      { t: '메시지 받을 세션 등록', k: joinSteps() }
+    ];
+  }
   function tokenPanel(d, afterLabel, afterFn, firstLabel, note) {
     var st = stepper([firstLabel || '토큰 발급', '토큰 복사', '플러그인 설치', '세션 등록'], 2);
     var ta = h('textarea', { class: 'bt-input is-mono bt-token', readonly: true, rows: 1, 'aria-label': '발급된 토큰', spellcheck: 'false' });
@@ -2110,37 +2142,15 @@
     S.secretLive = true;
     var cleanup = function () { S.secretLive = false; ta.value = ''; d.token = ''; clear(ta); };
     var inst = h('div', null, h('p', { class: 'bt-hint', text: '설치 값을 불러오는 중…' }));
-    function setRow(label, hint, body) {
-      return h('div', { class: 'bt-setrow' }, [h('div', { class: 'bt-setrow__l' }, [h('code', { text: label }), h('span', { text: hint })]), body]);
-    }
     function fillInst(info) {
-      var server = info.server_url || location.origin;
-      var ca = info.ca_sha256 || d.ca_sha256 || '';
-      var market = info.marketplace || MARKET_REPO, plugin = info.plugin || PLUGIN_REF;
       var tokCopy = copyBtn(function () { return d.token || ''; }, null, 'token');
       tokCopy.addEventListener('click', function () { if (d.token) copied(); });
-      var caBody = ca ? [codeBlock(ca, 'ca_sha256'), h('div', { class: 'bt-fpbox' }, [
-        h('strong', { text: '서버 인증서(CA) 지문 SHA-256 (4자리씩 끊어 본 모양)' }),
-        fpNode(ca),
-        h('p', { text: 'DM 으로 받은 값과 다르면 중단하고 관리자에게 알리세요. 이 토큰을 사용하지 마세요.' })
-      ])] : [notice('이 서버는 CA 지문을 내지 않습니다. 관리자에게 값을 문의하세요.', 'warn')];
       clear(inst);
-      add(inst, gsteps([
-        { t: '마켓플레이스 추가', k: [gp('Claude Code 입력창에서 실행합니다.'), codeBlock('/plugin marketplace add ' + market, '마켓플레이스 추가 명령')] },
-        { t: '플러그인 설치', k: [codeBlock('/plugin install ' + plugin, '설치 명령'), gp('설치 범위를 고르는 화면이 나오면 `Install for you (user scope)` 를 고르세요.')] },
-        { t: '설정 3가지 입력', k: [gp('설정 화면에서 ↑/↓ 로 칸을 옮겨 값을 입력하고, 마지막에 `Save` 를 누르세요. 세 값을 넣습니다.'),
-          setRow('server_url', '서버 주소', codeBlock(server, 'server_url')),
-          setRow('token', '위 새 토큰 칸의 값', h('div', { class: 'bt-code' }, [h('code', { text: '(위 "새 토큰" 칸의 값)' }), tokCopy])),
-          setRow('ca_sha256', ca ? '64자 hex 전체' : '', caBody)] },
-        { t: 'Claude Code 재시작', k: restartSteps() },
-        { t: '메시지 받을 세션 등록', k: joinSteps() },
+      add(inst, gsteps(installSteps(info, d.ca_sha256, h('div', { class: 'bt-code' }, [h('code', { text: '(위 "새 토큰" 칸의 값)' }), tokCopy]), '위 새 토큰 칸의 값').concat([
         { t: '연결 확인', k: [codeBlock('/baton:doctor', '진단 명령'), gp('모든 항목이 통과하면 준비 끝입니다.')] }
-      ]));
+      ])));
     }
-    fetch('/console/api/info', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
-      if (!r.ok) throw new Error('info');
-      return r.json();
-    }).then(fillInst, function () { fillInst({}); });
+    infoGet().then(fillInst);
     var node = h('div', { class: 'bt-tokenpanel' }, [
       st.node,
       notice('이 토큰은 지금 한 번만 표시됩니다. 이 화면을 떠나면 다시 볼 수 없습니다.', 'warn'),
@@ -2948,7 +2958,7 @@
     splitEl = h('div', { class: 'bt-split' }, [h('div', { class: 'bt-pane bt-listpane' }, listBox), h('div', { class: 'bt-pane bt-detpane' }, det)]);
     mount(h('div', { class: 'bt-page is-team' }, [
       h('div', { class: 'bt-ph' }, [h('h1', { text: key === 'team' ? '팀 현황' : '내 메시지' }), h('p', { text: key === 'team' ? '팀 레인에서 오간 대화, 한 줄이 대화 하나' : '내가 주고받은 대화, 한 줄이 대화 하나' })]),
-      banner, kpiBox, key === 'team' ? sessBox : null, chips,
+      banner, key === 'team' ? setupBanner() : null, kpiBox, key === 'team' ? sessBox : null, chips,
       splitEl,
       h('p', { class: 'bt-hint is-note', text: '모든 팀원은 보낸·받은 세션, 종류, 제목, 시각, 전달 상태를 볼 수 있고, 본문과 첨부도 모든 팀원이 볼 수 있습니다(답장·확인은 주고받은 사람만 할 수 있습니다). 콘솔 답장은 사람이 직접 쓴 것으로 기록되어 AI 연속 건수를 0으로 되돌립니다.' })
     ]));
@@ -3195,7 +3205,7 @@
     var out = h('div', { 'aria-live': 'polite' });
     var body = h('div');
     var timer = null;
-    S.cleanup = function () { if (timer) clearInterval(timer); };
+    runCleanup(); // 이전 화면(예: 설치 안내의 토큰 표시)의 정리를 먼저 돌린다. 이 화면의 정리는 mount 뒤에 건다
     function stopTimer() { if (timer) { clearInterval(timer); timer = null; } }
     function frame(kids) {
       return h('section', { class: 'bt-ticket bt-pair' }, [
@@ -3303,6 +3313,188 @@
     S.cleanup = function () { stopTimer(); };
     var c0 = pairCodeFromHash();
     if (c0.length === 9) { add(body, h('p', { class: 'bt-hint', text: '조회 중' })); lookup(c0, null, true); } else showCodeForm(c0, null);
+  }
+
+  // ---- (5b) 설치 안내(플러그인 설치, #/setup. 승인 코드 화면 #/pair 의 'PC 연결'과 다르다) ------------------------------
+  // 가입만 하고 설치하지 않은 사람이 언제든 다시 여는 설치 안내. 이 페이지에서 이 PC용 토큰을 받고(추가 발급과 같은 API),
+  // 설치 단계를 따라 한 뒤 세션이 등록되면 10초 주기 확인으로 상태가 "연결됨"으로 바뀐다. 서버 API 는 기존 것만 쓴다.
+  // 연결 상태: 내 토큰 목록의 last_used_at 과 내 Claude 세션 수로 정한다.
+  //   linked: 세션 있음, idle: 쓰인 토큰은 있으나 세션 없음, wait: 토큰은 있으나 한 번도 안 쓰임, none: 토큰 없음
+  function setupStateOf(tokens, sessions) {
+    var mine = sessions.filter(function (r) { return r.person === S.person; });
+    var used = tokens.some(function (t) { return !!t.last_used_at; });
+    return { mine: mine, tokens: tokens, used: used, kind: mine.length ? 'linked' : used ? 'idle' : tokens.length ? 'wait' : 'none' };
+  }
+  function setupStateGet() {
+    return Promise.all([api('GET', '/tokens'), api('GET', '/team/sessions')]).then(function (a) {
+      return setupStateOf((a[0] && a[0].tokens) || [], (a[1] && a[1].sessions) || []);
+    });
+  }
+  // 관리자가 PC 를 연결하지 않은 사람에게 보내는 안내 메시지(재초대와 달리 비밀번호·토큰을 건드리지 않는다).
+  function setupDmText(id, ca) {
+    var lines = [
+      '👋 ' + id + ' 님, baton 가입은 끝났는데 아직 연결된 PC 가 없어요.',
+      '콘솔에 로그인한 뒤 아래 링크의 순서대로 따라 하면 돼요(토큰 받기 → 플러그인 설치 → 재시작 → /baton:join).',
+      location.origin + CONSOLE_ROOT + '#/setup',
+      '(비밀번호를 잊었으면 말씀해 주세요. 재설정 링크를 드릴게요. 재설정한 뒤 24시간 동안은 새 토큰을 받을 수 없어요.)'
+    ];
+    if (ca) lines.push('', '\uD83D\uDD12 설정의 ca_sha256 은 아래 값과 같아야 해요. 다르면 쓰지 말고 알려 주세요.', '`' + ca + '`');
+    return lines.join('\n');
+  }
+  var SETUP_LATER_MS = 7 * 24 * 3600 * 1000;
+  function setupLaterKey() { return 'baton.setup.later|' + (S.person || ''); }
+  function setupLaterOn() { try { var t = +localStorage.getItem(setupLaterKey()) || 0; return Date.now() - t < SETUP_LATER_MS; } catch (x) { return false; } }
+  function setupLaterSet() { try { localStorage.setItem(setupLaterKey(), String(Date.now())); } catch (x) { /* 무시 */ } }
+  // 팀 현황 맨 위 띠: 토큰이 한 번도 쓰이지 않았고 내 세션도 없으면 설치 안내로 이끈다. 상태를 받기 전에는 아무것도 그리지 않는다.
+  function setupBanner() {
+    var box = h('div', { class: 'bt-setupban-slot' });
+    if (!S.person || setupLaterOn()) return box;
+    setupStateGet().then(function (st) {
+      if (!box.isConnected || st.used || st.mine.length) return;
+      add(box, h('div', { class: 'bt-setupban', role: 'region', 'aria-label': '설치 안내' }, [
+        runnerFig(S.person, 'stand', 'is-ban'),
+        h('div', { class: 'bt-setupban__m' }, [
+          h('b', { text: '아직 연결된 PC가 없어요' }),
+          h('span', { text: '플러그인을 설치해야 내 세션이 트랙에서 달리고 메시지를 받을 수 있어요.' })
+        ]),
+        h('div', { class: 'bt-setupban__a' }, [
+          btn('설치 안내', 'go', function () { go('#/setup'); }),
+          btn('나중에', 'link sm', function () { setupLaterSet(); clear(box); })
+        ])
+      ]));
+    }, function () { /* 띠는 부가 정보라 실패를 알리지 않는다 */ });
+    return box;
+  }
+  function showSetup() {
+    renderTop('setup', null);
+    var tk = ++S.seq, lg = S.lgen || 0;
+    function live() { return tk === S.seq && lg === (S.lgen || 0); }
+    var timer = null, gen = 0, d = { token: '' }, ta = null;
+    // 상태 띠
+    var stBox = h('div', { class: 'bt-setupst', 'aria-live': 'polite' }, h('p', { class: 'bt-hint', text: '연결 상태를 확인하는 중' }));
+    var ckBox = h('div', { class: 'bt-setupck', 'aria-live': 'polite' });
+    var tokList = h('div', { 'aria-live': 'polite' }, h('p', { class: 'bt-hint', text: '불러오는 중' }));
+    var M = {
+      none: ['아직 이 계정에 연결된 PC가 없습니다', '아래 순서대로 하면 10분이면 끝납니다. 1단계에서 이 PC용 토큰부터 받으세요.', 'warn'],
+      wait: ['토큰을 받았습니다. 플러그인 설치를 마쳐 주세요', '받은 토큰이 아직 한 번도 쓰이지 않았습니다. 설치와 재시작을 마치면 자동으로 바뀝니다.', 'warn'],
+      idle: ['지금 연결된 세션이 없습니다', '이미 설치한 PC 가 있다면 그 PC 에서 Claude Code 를 열고 /baton:join 하세요. 아직 설치하지 않았거나 새 PC 라면 1단계부터 하세요.', 'warn'],
+      linked: ['연결됐습니다', '', 'ok']
+    };
+    function paint(st) {
+      var m = M[st.kind];
+      var sub = st.kind === 'linked' ? '지금 ' + st.mine.map(function (r) { return r.name; }).slice(0, 3).join(', ') + (st.mine.length > 3 ? ' 외 ' + (st.mine.length - 3) + '개' : '') + ' 세션이 연결돼 있습니다. 다른 PC 를 더 연결하려면 1단계부터 다시 하세요.' : m[1];
+      clear(stBox);
+      add(stBox, h('div', { class: 'bt-setupst__in is-' + m[2] }, [h('span', { class: 'bt-setupst__dot' }), h('div', null, [h('b', { text: m[0] }), h('span', { text: sub })])]));
+      clear(ckBox);
+      add(ckBox, h('div', { class: 'bt-setupck__in is-' + m[2] }, [h('span', { class: 'bt-setupst__dot' }),
+        h('span', { text: st.mine.length ? '연결 확인: ' + st.mine[0].name + (st.mine.length > 1 ? ' 외 ' + (st.mine.length - 1) + '개' : '') + ' 세션이 연결돼 있습니다.' : '기다리는 중: 이 계정의 Claude 세션이 아직 없습니다. 10초마다 다시 확인합니다.' })]));
+      clear(tokList);
+      if (!st.tokens.length) { add(tokList, h('p', { class: 'bt-hint', text: '아직 받은 토큰이 없습니다.' })); return; }
+      add(tokList, h('ul', { class: 'bt-setuptok' }, st.tokens.map(function (t) {
+        return h('li', null, [h('span', { class: 'bt-setupst__dot ' + (t.last_used_at ? 'is-ok' : 'is-warn') }), h('span', { class: 'bt-setuptok__l', text: t.label || '(라벨 없음)' }),
+          h('small', { text: t.last_used_at ? '마지막 사용 ' + fmtRel(t.last_used_at) : '아직 안 씀' })]);
+      })));
+    }
+    // 다시 시작(발급 직후)할 때 gen 을 올려, 응답을 기다리던 앞 고리는 타이머를 다시 걸지 않게 한다.
+    function poll() {
+      if (!live()) return;
+      clearTimeout(timer);
+      var g = ++gen;
+      setupStateGet().then(function (st) { if (live() && g === gen) paint(st); }, function (e) {
+        if (!live() || g !== gen) return;
+        clear(stBox); add(stBox, notice('연결 상태를 불러오지 못했습니다: ' + errText(e), 'err'));
+      }).then(function () { if (live() && g === gen) timer = setTimeout(poll, 10000); });
+    }
+    // 토큰을 보여 주는 동안 화면 안 단추로 떠나면 토큰이 사라지므로 먼저 묻는다(탭·외부 링크는 공용 확인을 따른다).
+    function leave(hash) {
+      if (!d.token) { go(hash); return; }
+      confirmDialog({ title: '받은 토큰이 사라집니다', body: '이 화면을 떠나면 방금 받은 토큰을 다시 볼 수 없습니다. 4단계 설정에 넣었는지 확인하세요.', ok: '이동' }).then(function (yes) { if (yes && live()) go(hash); });
+    }
+    // 1단계: 이 PC용 토큰 받기(추가 발급 API). 받은 토큰은 이 화면에서만 보이고, 떠나면 지운다.
+    var lab = field('sulab', 'PC 이름(라벨, 선택)', 'text', 'off', { maxlength: 40, placeholder: '예: 사무실 노트북', autocapitalize: 'none' });
+    var pw = field('supw', '현재 비밀번호', 'password', 'current-password');
+    var out = h('div');
+    var goT = btn('이 PC용 토큰 받기', 'go', issue, { type: 'submit' });
+    var form = h('form', { class: 'bt-setupform', on: { submit: function (ev) { ev.preventDefault(); issue(); } } }, [
+      h('div', { class: 'bt-two-f' }, [lab.nodes, pw.nodes]), out, h('div', { class: 'bt-acts' }, goT)
+    ]);
+    var tokStep = h('div', { class: 'bt-setuptokstep' }, form);
+    var tokRow = h('div', { class: 'bt-code' }, h('code', { text: '(1단계에서 받은 토큰)' }));
+    function issue() {
+      clear(out);
+      var p = pw.input.value, label = lab.input.value.trim();
+      if (!p) { add(out, notice('현재 비밀번호를 입력하세요.', 'err')); return; }
+      goT.disabled = true;
+      var body = { password: p };
+      if (label) body.label = label;
+      api('POST', '/tokens', body).then(function (r) {
+        if (!live()) return;
+        pw.input.value = ''; lab.input.value = '';
+        d.token = String(r.token || '').trim();
+        S.secretLive = true;
+        ta = h('textarea', { class: 'bt-input is-mono bt-token', readonly: true, rows: 2, 'aria-label': '발급된 토큰', spellcheck: 'false' });
+        ta.value = d.token;
+        clear(tokStep);
+        add(tokStep, h('div', { class: 'bt-setupnew' }, [
+          notice('새 토큰' + (r.label ? '(' + r.label + ')' : '') + '을 받았습니다. 이 화면을 떠나면 다시 볼 수 없습니다. 4단계 설정 화면의 token 칸에 붙여 넣고, Claude 대화창에는 붙여 넣지 마세요.', 'warn'),
+          ta,
+          h('div', { class: 'bt-acts' }, [copyBtn(function () { return d.token; }, ta, 'token'), btn('전체 선택', 'ghost sm', function () { ta.focus(); ta.select(); }), btn('확인했어요(토큰 지우기)', 'ghost sm', forget)])
+        ]));
+        clear(tokRow);
+        add(tokRow, [h('code', { text: '(1단계에서 받은 토큰)' }), copyBtn(function () { return d.token; }, null, 'token')]);
+        goT.disabled = false;
+        poll();
+      }, function (e) {
+        goT.disabled = false;
+        if (!live()) return;
+        var m = e.code === 'invalid_credentials' ? '현재 비밀번호가 맞지 않습니다.'
+          : e.code === 'too_many_tokens' ? '활성 토큰이 상한(5개)에 닿았습니다. 계정 화면에서 쓰지 않는 PC 의 토큰을 회수한 뒤 다시 받으세요.'
+          : e.status === 429 ? '토큰 발급 시도가 너무 많습니다(시간당 3회). 잠시 후 다시 시도하세요.'
+          : errText(e);
+        add(out, notice(m, 'err'));
+      });
+    }
+    function wipe() { S.secretLive = false; d.token = ''; if (ta) { ta.value = ''; ta = null; } }
+    function forget() {
+      wipe();
+      clear(out); clear(tokStep);
+      add(out, notice('토큰을 화면에서 지웠습니다. 다른 PC 용 토큰이 필요하면 다시 받으세요(받은 토큰은 계정 화면에서 회수할 수 있습니다).'));
+      add(tokStep, form);
+      clear(tokRow); add(tokRow, h('code', { text: '(1단계에서 받은 토큰)' }));
+    }
+    var steps = h('div', null, h('p', { class: 'bt-hint', text: '설치 값을 불러오는 중…' }));
+    infoGet().then(function (info) {
+      if (!live()) return;
+      clear(steps);
+      add(steps, gsteps([{ t: '이 PC용 토큰 받기', k: [gp('PC 마다 토큰이 하나씩 필요합니다(최대 5개). 비밀번호를 다시 확인하고 받습니다. 받은 토큰은 이 화면에서 한 번만 보입니다.'), tokStep] }]
+        .concat(installSteps(info, '', tokRow, '1단계에서 받은 토큰'))
+        .concat([{ t: '연결 확인', k: [gp('세션이 등록되면 이 페이지가 알아서 확인합니다. 문제가 있으면 진단 명령을 실행하세요.'), ckBox, codeBlock('/baton:doctor', '진단 명령')] }])));
+    });
+    var faq = [
+      ['설치 뒤 메시지 도구가 안 보여요', '재시작했는지 확인하세요. 그래도 없으면 /mcp 에서 plugin:baton:mail 을 다시 연결합니다.'],
+      ['ca_sha256 이 다르다고 나와요', '설정한 값이 관리자에게 받은 값과 같은지 보세요. 다르면 쓰지 말고 관리자에게 알리세요.'],
+      ['토큰이 최대 5개라고 나와요', '계정 화면에서 쓰지 않는 PC 의 토큰을 회수한 뒤 다시 받으세요.'],
+      ['토큰을 대화창에 붙여 넣었어요', '그 토큰은 노출된 것으로 보고 계정 화면에서 회수한 뒤, /baton:token 으로 새로 연결하세요.']
+    ];
+    mount(h('div', { class: 'bt-page bt-setup' }, [
+      h('div', { class: 'bt-ph' }, [h('h1', { text: '설치 안내' }), h('p', { text: 'Claude Code 에 baton 플러그인을 설치하고 이 계정에 연결합니다' })]),
+      stBox,
+      h('div', { class: 'bt-setup__grid' }, [
+        h('section', { class: 'bt-card bt-setup__main' }, steps),
+        h('aside', { class: 'bt-setup__side' }, [
+          h('section', { class: 'bt-card' }, [h('h2', { text: '내 PC 토큰' }), tokList,
+            h('p', { class: 'bt-hint', text: 'PC 마다 하나씩, 최대 5개. 쓰지 않는 PC 의 토큰은 계정 화면에서 회수합니다.' }),
+            h('div', { class: 'bt-acts' }, btn('계정 화면', 'ghost sm', function () { leave('#/account'); }))]),
+          h('section', { class: 'bt-card' }, [h('h2', { text: '이미 설치한 PC 라면' }),
+            gp('설치는 건너뛰고 Claude Code 에서 `/baton:token` 을 실행하세요. 화면에 나온 승인 코드를 콘솔에서 승인하면 토큰이 그 PC 에 바로 저장됩니다(토큰을 복사할 필요 없음).'),
+            codeBlock('/baton:token', '토큰 교체 명령'),
+            h('div', { class: 'bt-acts' }, btn('승인 코드 입력', 'go', function () { leave('#/pair'); }))]),
+          h('section', { class: 'bt-card' }, [h('h2', { text: '막혔을 때' }), h('dl', { class: 'bt-faq' }, faq.reduce(function (a, f) { return a.concat([h('dt', { text: f[0] }), h('dd', { text: f[1] })]); }, []))])
+        ])
+      ])
+    ]));
+    S.cleanup = function () { clearTimeout(timer); gen++; wipe(); };
+    poll();
   }
 
   // ---- (5) 계정·비밀번호·토큰 재발급 --------------------------------------
@@ -3891,6 +4083,17 @@
           });
         }, cli ? { disabled: true, title: '관리자 계정은 콘솔에서 할 수 없습니다(서버 CLI 로 하세요).' } : null)
         : btn('비활성화(퇴사)', 'danger sm wide', function () { openDisable(p); }, cli ? { disabled: true, title: '관리자 계정은 콘솔에서 할 수 없습니다(서버 CLI 로 하세요).' } : (self ? { disabled: true, title: '본인은 비활성화할 수 없습니다' } : null));
+      // 가입은 했지만 지금 연결된 세션이 없는 사람: 재초대 대신 PC 연결 페이지 안내 문구를 복사한다(비밀번호·토큰은 그대로).
+      var b6 = (!cli && !off && p.password_set === true && ses === 0) ? btn('설치 안내 메시지 복사', 'go sm wide', function () {
+        var text = '';
+        // CA 지문을 받은 뒤 복사한다(사람이 콘솔이 보여 주는 지문을 대역 밖 값과 맞춰 보게).
+        var cp = infoGet().then(function (info) {
+          text = setupDmText(p.id, info.ca_sha256 || '');
+          return (navigator.clipboard && navigator.clipboard.writeText) ? navigator.clipboard.writeText(text) : Promise.reject();
+        });
+        cp.then(function () { toast(p.id + ' 님에게 보낼 설치 안내 문구를 복사했습니다. DM 으로 붙여 넣으세요.'); },
+          function () { confirmDialog({ title: p.id + ' 님에게 보낼 설치 안내', body: text, ok: '닫기' }); });
+      }, { title: '연결된 세션이 없습니다. 재초대하지 말고 PC 연결 페이지 안내를 보내세요.' }) : null;
       var invTone = st === 'pending' ? 'warn' : (st === 'used' ? 'ok' : 'off');
       return h('article', { class: 'bt-member' + (off ? ' is-off' : '') }, [
         h('div', { class: 'bt-member__h' }, [
@@ -3903,7 +4106,7 @@
           pill('초대 ' + inv[0] + (inv[1] ? ' · ' + inv[1] : ''), invTone),
           p.password_set === undefined ? null : pill(p.password_set ? '비밀번호 설정됨' : '비밀번호 미설정', p.password_set ? 'ok' : 'warn')
         ]),
-        h('div', { class: 'bt-member__acts' }, off ? [b5] : [b1, b4, b2, b3, b5]),
+        h('div', { class: 'bt-member__acts' }, off ? [b5] : [b6, b1, b4, b2, b3, b5]),
         cli ? h('p', { class: 'bt-hint', text: '관리자 계정은 콘솔에서 관리하지 않습니다(서버 CLI).' }) : null
       ]);
     }
@@ -4836,6 +5039,7 @@
         break;
       case 'account': showAccount(); break;
       case 'pair': showPair(); break;
+      case 'setup': showSetup(); break;
       case 'team':
         if (a1 === 't' && seg[2]) openSplit('team', '', dec(seg[2])); else openSplit('team', a1);
         break;

@@ -1273,3 +1273,46 @@ html.has-new-release .bt-newdot { display: inline-block; }
 .bt-track .tk-bnc { fill: var(--route); stroke: var(--lane); stroke-width: 1.2; }
 .bt-track .tk-bnt { fill: var(--lane); font: 800 10px var(--font-num); }
 .bt-track .tk-ring { fill: none; stroke: var(--baton); stroke-width: 3; }
+
+/* ---- PC 연결(설치 안내, #/setup)·팀 현황 설치 띠 ---- */
+.bt-dialog p { white-space: pre-line; }
+.bt-setup .bt-ph { margin-bottom: 14px; }
+.bt-setupst { margin-bottom: 16px; }
+.bt-setupst__in, .bt-setupck__in { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--baton-b); background: var(--baton-t); color: var(--ink); }
+.bt-setupst__in > div { display: grid; gap: 2px; min-width: 0; }
+.bt-setupst__in b { font-size: 15px; }
+.bt-setupst__in span:not(.bt-setupst__dot) { font-size: 13px; color: var(--mute); overflow-wrap: anywhere; }
+.bt-setupst__in.is-ok, .bt-setupck__in.is-ok { border-color: var(--field-b); background: var(--field-t); }
+.bt-setupck__in { padding: 10px 14px; font-size: 13px; font-weight: 700; border-color: var(--rule); background: var(--soft); }
+.bt-setupst__dot { flex: none; width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; background: var(--baton); }
+.is-ok > .bt-setupst__dot, .bt-setupst__dot.is-ok { background: var(--field); }
+.bt-setupst__dot.is-warn { background: var(--baton); }
+.bt-setup__grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; align-items: start; }
+.bt-setup__side { display: grid; gap: 14px; }
+.bt-setup__side h2 { margin: 0 0 8px; font-size: 16px; }
+.bt-setup__side .bt-acts { margin-top: 10px; }
+.bt-setupform .bt-acts { margin-top: 8px; }
+.bt-setupnew { display: grid; gap: 8px; }
+.bt-setuptok { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 6px; }
+.bt-setuptok li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.bt-setuptok li .bt-setupst__dot { margin-top: 0; width: 8px; height: 8px; }
+.bt-setuptok__l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-setuptok small { color: var(--mute); }
+.bt-faq { margin: 0; display: grid; gap: 4px; }
+.bt-faq dt { font-size: 13px; font-weight: 700; padding-top: 8px; border-top: 1px solid var(--rule); }
+.bt-faq dt:first-child { border-top: 0; padding-top: 0; }
+.bt-faq dd { margin: 0; font-size: 12px; line-height: 1.55; color: var(--mute); }
+.bt-setupban-slot:empty { display: none; }
+.bt-setupban { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; padding: 12px 16px; border-radius: 14px; border: 1px solid var(--baton-b); background: var(--baton-t); }
+.bt-setupban .bt-fig.is-ban { width: 32px; height: 42px; }
+.bt-setupban__m { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.bt-setupban__m b { font-size: 14px; }
+.bt-setupban__m span { font-size: 13px; color: var(--mute); }
+.bt-setupban__a { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 960px) {
+  .bt-setup__grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .bt-setupban { flex-wrap: wrap; }
+  .bt-setupban__a { width: 100%; justify-content: flex-start; }
+}
