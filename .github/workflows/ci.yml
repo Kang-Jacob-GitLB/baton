@@ -1,0 +1,64 @@
+# PR 과 main 에서 도는 검사. main 보호 ruleset 이 아래 job 이름(go·scripts·reproducible)을 필수 검사로 요구한다.
+# 저장소 밖 거부 목록이 필요한 scripts/check-public.sh 는 여기서 돌리지 않는다(로컬에서 커밋 전에 돈다).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: ""
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: GOVERSION
+          cache: true
+      - name: build·vet
+        run: go build ./... && go vet ./...
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "gofmt 가 필요한 파일:"; echo "$out"; exit 1; fi
+      - name: test
+        run: go test -race ./...
+
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: 셸 준비
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq dash busybox strace
+      - name: test-launcher
+        run: scripts/test-launcher.sh
+      - name: test-check-public
+        run: scripts/test-check-public.sh
+
+  reproducible:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: GOVERSION
+          cache: false
+      - name: 본 바이너리 재현 빌드(dist.sha256)
+        run: scripts/build-dist.sh --verify
+      - name: 런처 재현 빌드(baton.exe·launcher.sha256)
+        run: GO="$(command -v go)" scripts/build-launcher.sh --verify
