@@ -359,6 +359,31 @@ var migrations = []string{
 	CREATE INDEX attachments_message ON attachments(message_id) WHERE message_id<>'';
 	CREATE INDEX attachments_person ON attachments(person);
 	CREATE INDEX attachments_expiry ON attachments(expires_at) WHERE purged_at=0;`,
+	// v10: 대용량 첨부(docs/FILES-PLAN.md 2단계). 추가만이라 옛 바이너리로 되돌릴 때는 uploads·upload_chunks 를 지우고
+	// schema_version 의 v10 행을 지운다(docs/SERVER.md). class 컬럼은 둬도 된다(옛 코드의 컬럼 목록이 명시적이다).
+	// 완성본은 attachments 에 class='large' 로 두고, 올리는 중인 상태는 uploads·upload_chunks 에 둔다(조각은 files/uploads/<id>.part).
+	`ALTER TABLE attachments ADD COLUMN class TEXT NOT NULL DEFAULT 'normal' CHECK(class IN ('normal','large'));
+	CREATE TABLE uploads(
+		id TEXT PRIMARY KEY,
+		person TEXT NOT NULL,
+		session_id INTEGER NOT NULL,
+		session_name TEXT NOT NULL,
+		name TEXT NOT NULL,
+		size INTEGER NOT NULL,
+		sha256 TEXT NOT NULL,
+		chunk_size INTEGER NOT NULL,
+		created INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL
+	);
+	CREATE INDEX uploads_person ON uploads(person);
+	CREATE INDEX uploads_expiry ON uploads(expires_at);
+	CREATE TABLE upload_chunks(
+		upload_id TEXT NOT NULL,
+		idx INTEGER NOT NULL,
+		size INTEGER NOT NULL,
+		sha256 TEXT NOT NULL,
+		PRIMARY KEY(upload_id, idx)
+	);`,
 }
 
 // SchemaVersion 은 현재 코드가 기대하는 스키마 버전이다.

@@ -9,7 +9,8 @@ import (
 
 // Features 는 이 클라이언트가 처리하는 서버 기능 목록이다. 등록·heartbeat 에 싣는다(옛 서버는 무시한다).
 // "rooms" 가 있어야 서버가 방 언급을 이 세션의 수신 행으로 만들고, "files" 가 있어야 첨부 달린 메시지를 안내 없이 준다.
-var Features = []string{"rooms", "files"}
+// "files-large" 가 있어야 대용량 첨부의 메타를 주고 내려받기를 허락한다(이어 올리기·이어 받기를 아는 클라이언트다).
+var Features = []string{"rooms", "files", "files-large"}
 
 // RegisterResult 는 /v1/sessions/register 응답에서 쓰는 필드다.
 type RegisterResult struct {

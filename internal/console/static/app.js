@@ -1403,7 +1403,14 @@
     n = Number(n) || 0;
     if (n < 1024) return n + ' B';
     if (n < 1048576) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
-    return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+    if (n < 1073741824) return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+    return (n / 1073741824).toFixed(n < 10737418240 ? 2 : 1) + ' GB';
+  }
+  // 대용량 태그 문구: 만료 시각이 응답에 있으면 날짜(월/일)까지 보여 주고, 없으면 '대용량' 만 둔다.
+  function largeTagText(exp) {
+    var d = exp ? new Date(exp) : null;
+    if (!d || isNaN(d.getTime())) return '대용량';
+    return '대용량 · ' + (d.getMonth() + 1) + '/' + d.getDate() + ' 까지';
   }
   function attachChips(list) {
     if (!Array.isArray(list) || !list.length) return null;
@@ -1412,9 +1419,11 @@
       if (!a || !a.id) return;
       var name = String(a.name || '(이름 없음)'), size = fmtBytes(a.size);
       var meta = h('small', { text: a.expired ? '만료' : size });
+      var kids = [h('b', { text: name }), meta];
+      if (a.class === 'large' && !a.expired) kids.push(h('span', { class: 'bt-att-tag', text: largeTagText(a.expires_at) }));
       var chip = a.expired
-        ? h('span', { class: 'bt-att is-expired', 'aria-disabled': 'true', title: '보존 기간이 지나 내용이 지워졌습니다' }, [h('b', { text: name }), meta])
-        : h('a', { class: 'bt-att', href: '/console/api/attachments/' + pathId(a.id), download: name, title: name + ' 내려받기', 'aria-label': name + ' 내려받기 (' + size + ')' }, [h('b', { text: name }), meta]);
+        ? h('span', { class: 'bt-att is-expired', 'aria-disabled': 'true', title: '보존 기간이 지나 내용이 지워졌습니다' }, kids)
+        : h('a', { class: 'bt-att', href: '/console/api/attachments/' + pathId(a.id), download: name, title: name + ' 내려받기', 'aria-label': name + ' 내려받기 (' + size + ')' }, kids);
       ul.appendChild(h('li', null, chip));
     });
     return ul.firstChild ? ul : null;

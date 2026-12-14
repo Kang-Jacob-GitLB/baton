@@ -12,6 +12,8 @@ import (
 const (
 	// AttachmentUnlinkedTTL 은 메시지에 달지 않은 업로드를 보관하는 시간이다.
 	AttachmentUnlinkedTTL = time.Hour
+	// LargeUnlinkedTTL 은 완료했지만 아직 메시지에 달지 않은 대용량 첨부를 보관하는 시간이다.
+	LargeUnlinkedTTL = 24 * time.Hour
 	// MaxMessageAttachments 는 메시지당 첨부 상한이다.
 	MaxMessageAttachments = 4
 )
@@ -38,33 +40,41 @@ type Attachment struct {
 	Created     time.Time
 	ExpiresAt   time.Time // 미연결이면 올린 뒤 1시간, 연결되면 보존 기간 끝
 	PurgedAt    time.Time // 0 이 아니면 내용을 지운 행이다
+	Class       string    // normal|large (빈 값은 normal 로 넣는다)
 }
+
+// 첨부 등급.
+const (
+	ClassNormal = "normal"
+	ClassLarge  = "large"
+)
 
 // Expired 는 내용을 더 받을 수 없는 첨부인지 알려 준다(내용을 지웠거나 기한이 지났다).
 func (a Attachment) Expired(now time.Time) bool {
 	return !a.PurgedAt.IsZero() || !a.ExpiresAt.After(now)
 }
 
-const attachCols = `id, person, session_id, session_name, name, size, sha256, type, kind, message_id, created, expires_at, purged_at`
+const attachCols = `id, person, session_id, session_name, name, size, sha256, type, kind, message_id, created, expires_at, purged_at, class`
 
 func scanAttachment(r rowScanner) (Attachment, error) {
 	var a Attachment
 	var cr, ex, pg int64
-	if err := r.Scan(&a.ID, &a.Person, &a.SessionID, &a.SessionName, &a.Name, &a.Size, &a.SHA256, &a.Type, &a.Kind, &a.MessageID, &cr, &ex, &pg); err != nil {
+	if err := r.Scan(&a.ID, &a.Person, &a.SessionID, &a.SessionName, &a.Name, &a.Size, &a.SHA256, &a.Type, &a.Kind, &a.MessageID, &cr, &ex, &pg, &a.Class); err != nil {
 		return Attachment{}, err
 	}
 	a.Created, a.ExpiresAt, a.PurgedAt = fromTS(cr), fromTS(ex), fromTS(pg)
 	return a, nil
 }
 
-// AttachmentUsage 는 사람과 서버 전체가 쓰는 첨부 바이트다(내용을 지우지 않은 행, 미연결 포함).
+// AttachmentUsage 는 사람과 서버 전체가 쓰는 일반 첨부 바이트다(내용을 지우지 않은 행, 미연결 포함). 대용량은 LargeUsage 가 따로 센다.
 func (t *Tx) AttachmentUsage(person string) (personBytes, totalBytes int64, err error) {
 	err = t.tx.QueryRow(`SELECT COALESCE(SUM(CASE WHEN person=? THEN size ELSE 0 END),0), COALESCE(SUM(size),0)
-		FROM attachments WHERE purged_at=0`, person).Scan(&personBytes, &totalBytes)
+		FROM attachments WHERE purged_at=0 AND class='normal'`, person).Scan(&personBytes, &totalBytes)
 	return
 }
 
-// InsertAttachment 는 업로드한 첨부의 메타를 넣는다. 사람 한도·서버 한도를 같은 트랜잭션에서 다시 확인한다(0 이면 한도 없음).
+// InsertAttachment 는 업로드한 일반 첨부의 메타를 넣는다. 사람 한도·서버 한도를 같은 트랜잭션에서 다시 확인한다(0 이면 한도 없음).
+// 대용량(Class=large)은 업로드 생성 때 쿼터를 예약했으므로 FinishUpload 가 넣는다.
 func (t *Tx) InsertAttachment(a Attachment, personMax, totalMax int64) error {
 	pb, tb, err := t.AttachmentUsage(a.Person)
 	if err != nil {
@@ -73,8 +83,15 @@ func (t *Tx) InsertAttachment(a Attachment, personMax, totalMax int64) error {
 	if (personMax > 0 && pb+a.Size > personMax) || (totalMax > 0 && tb+a.Size > totalMax) {
 		return ErrAttachmentQuota
 	}
-	_, err = t.tx.Exec(`INSERT INTO attachments(`+attachCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0)`,
-		a.ID, a.Person, a.SessionID, a.SessionName, a.Name, a.Size, a.SHA256, a.Type, a.Kind, a.MessageID, ts(a.Created), ts(a.ExpiresAt))
+	return t.insertAttachmentRow(a)
+}
+
+func (t *Tx) insertAttachmentRow(a Attachment) error {
+	if a.Class == "" {
+		a.Class = ClassNormal
+	}
+	_, err := t.tx.Exec(`INSERT INTO attachments(`+attachCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
+		a.ID, a.Person, a.SessionID, a.SessionName, a.Name, a.Size, a.SHA256, a.Type, a.Kind, a.MessageID, ts(a.Created), ts(a.ExpiresAt), a.Class)
 	return err
 }
 
@@ -108,11 +125,12 @@ func (t *Tx) LinkableAttachments(ids []string, person string, sessionID int64, n
 	return out, true, nil
 }
 
-// LinkAttachments 는 첨부를 메시지에 달고 보존 기한을 새로 정한다. 갱신된 행 수가 ids 와 다르면 ErrAttachmentLink 다(호출자가 롤백한다).
-func (t *Tx) LinkAttachments(ids []string, messageID, person string, sessionID int64, expires time.Time, now time.Time) error {
+// LinkAttachments 는 첨부를 메시지에 달고 보존 기한을 새로 정한다(일반은 expNormal, 대용량은 expLarge).
+// 갱신된 행 수가 ids 와 다르면 ErrAttachmentLink 다(호출자가 롤백한다).
+func (t *Tx) LinkAttachments(ids []string, messageID, person string, sessionID int64, expNormal, expLarge time.Time, now time.Time) error {
 	for _, id := range ids {
-		r, err := t.tx.Exec(`UPDATE attachments SET message_id=?, expires_at=? WHERE id=? AND message_id='' AND person=? AND session_id=? AND purged_at=0 AND expires_at>?`,
-			messageID, ts(expires), id, person, sessionID, ts(now))
+		r, err := t.tx.Exec(`UPDATE attachments SET message_id=?, expires_at=CASE class WHEN 'large' THEN ? ELSE ? END WHERE id=? AND message_id='' AND person=? AND session_id=? AND purged_at=0 AND expires_at>?`,
+			messageID, ts(expLarge), ts(expNormal), id, person, sessionID, ts(now))
 		if err != nil {
 			return err
 		}

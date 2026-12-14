@@ -1167,6 +1167,7 @@ a.bt-link { text-decoration: underline; }
 .bt-att { display: inline-flex; align-items: baseline; gap: 8px; max-width: 100%; padding: 6px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--ink); font-size: 13px; text-decoration: none; }
 .bt-att b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
 .bt-att small { flex: none; color: var(--mute); font-size: 12px; }
+.bt-att-tag { flex: none; padding: 1px 6px; border: 1px solid var(--rule); border-radius: 4px; background: var(--sand); color: var(--mute); font-size: 11px; }
 a.bt-att:hover { border-color: var(--route); }
 a.bt-att:focus-visible { outline: 2px solid var(--route); outline-offset: 2px; }
 .bt-att.is-expired { color: var(--mute); background: var(--sand); }

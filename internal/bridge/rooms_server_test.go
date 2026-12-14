@@ -93,9 +93,18 @@ func (w *liveWorld) privateRoom(slug, owner string) {
 // actor 는 한 사람의 세션 하나를 등록하고 그 세션용 브리지를 돌려준다. features=false 면 옛 플러그인처럼 features 를 보내지 않는다.
 func (w *liveWorld) actor(person, host string, features bool) (*Server, string) {
 	w.t.Helper()
-	body := map[string]any{"claude_session_id": "c-" + person, "host": host, "project_name": "web", "source": "startup"}
 	if features {
-		body["features"] = []string{"rooms", "files"}
+		return w.actorWith(person, host, []string{"rooms", "files"})
+	}
+	return w.actorWith(person, host, nil)
+}
+
+// actorWith 는 지정한 기능 표시로 세션을 등록한다. nil 이면 옛 플러그인처럼 features 를 보내지 않는다.
+func (w *liveWorld) actorWith(person, host string, features []string) (*Server, string) {
+	w.t.Helper()
+	body := map[string]any{"claude_session_id": "c-" + person, "host": host, "project_name": "web", "source": "startup"}
+	if features != nil {
+		body["features"] = features
 	}
 	b, _ := json.Marshal(body)
 	req, _ := http.NewRequest("POST", w.ts.URL+"/v1/sessions/register", bytes.NewReader(b))

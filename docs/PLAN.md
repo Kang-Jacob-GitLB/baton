@@ -306,7 +306,7 @@
 | `dedup_key` | (발신 사람, dedup_key)에 유니크 제약, 7일 보존. 중복이면 기존 id를 200으로 반환 [agent-mailbox-mcp 아이디어: 차용 후보(조사 메모), swarmail idempotency 7일: swarmail:src/server.ts:289] |
 | `origin`, `ai_hop`, `auto` | 서버가 계산한다(6.4절). 클라이언트는 턴 종류를 보내지 않는다. `origin` ∈ {`human`, `mail`}. `auto`: read 모드를 서버에 등록하고(`/baton:autoreply read`가 서버 세션 상태를 갱신), 서버가 `origin=mail` ∧ 세션 read 모드 on이면 true로 기록한다. 시간당 5건 상한도 서버가 이 값으로 집행한다. |
 | `body.subject` | 120자 이하 평문. 제어문자는 제거한다. |
-| `body.text` | 32 KiB 이하. 첨부는 MVP에서 제외 |
+| `body.text` | 32 KiB 이하. 첨부는 본문에 넣지 않고 별도 업로드 후 `attachments` 로 참조한다(5.12b절) |
 
 ### 5.5 세션 이름 규칙 `사람.호스트.프로젝트#n`
 
@@ -496,7 +496,9 @@ baton/                         # 공개 저장소 (Go 1 모듈)
 
 ### 5.12b 파일 전송 (서버)
 
-설계는 [FILES-PLAN.md](FILES-PLAN.md), 계약은 [API.md](API.md)(`/v1/attachments`). DB 연결이 하나라 BLOB 대신 디스크(`files/<id>`)에 두고 메타만 `attachments` 표(v9)에 둔다. 업로드는 본문을 메모리에 읽어(상한 10MiB) 형식 판정·DLP 를 마친 뒤 임시 파일 → fsync → rename → DB 행 순으로 저장하고 행 삽입이 실패하면 파일을 지운다. 첨부는 올린 **세션**에 묶인 미연결 상태로 시작해 발송 트랜잭션에서 메시지에 단다(행 수가 다르면 롤백). 접근은 메시지 접근 규칙을 따른다: `CanRead`(세션), `PersonIsParty`(콘솔, 방 글은 현재 참여자). 첨부 메타는 읽기 핸들러에서 채우고 목록 응답에는 키가 없다(처음 설계는 당사자일 때만 채웠고, 2026-12-09 결정 이후 메시지를 볼 수 있는 쪽 전원에게 나간다). DLP 는 본문과 같은 `dlpHit`(`internal/server/dlp.go`)를 공용으로 쓴다. 정리는 Sweep 이 하고(미연결 만료 행 삭제, 보존이 지난 첨부는 내용만 삭제, 행 없는 오래된 파일 삭제) 감사에는 크기·종류만 남긴다. 스키마는 v9(추가만, 되돌림은 [SERVER.md](SERVER.md)).
+설계는 [FILES-PLAN.md](FILES-PLAN.md), 계약은 [API.md](API.md)(`/v1/attachments`). DB 연결이 하나라 BLOB 대신 디스크(`files/<id>`)에 두고 메타만 `attachments` 표(v9)에 둔다. 일반 업로드(`POST /v1/attachments`)는 본문을 메모리에 읽어(상한 10MiB) 형식 판정·DLP 를 마친 뒤 임시 파일 → fsync → rename → DB 행 순으로 저장하고 행 삽입이 실패하면 파일을 지운다. 첨부는 올린 **세션**에 묶인 미연결 상태로 시작해 발송 트랜잭션에서 메시지에 단다(행 수가 다르면 롤백). 접근은 메시지 접근 규칙을 따른다: `CanRead`(세션), `PersonIsParty`(콘솔, 방 글은 현재 참여자). 첨부 메타는 읽기 핸들러에서 채우고 목록 응답에는 키가 없다(처음 설계는 당사자일 때만 채웠고, 2026-12-09 결정 이후 메시지를 볼 수 있는 쪽 전원에게 나간다). DLP 는 본문과 같은 `dlpHit`(`internal/server/dlp.go`)를 공용으로 쓴다. 정리는 Sweep 이 하고(미연결 만료 행 삭제, 보존이 지난 첨부는 내용만 삭제, 행 없는 오래된 파일 삭제) 감사에는 크기·종류만 남긴다. 스키마는 v9(추가만, 되돌림은 [SERVER.md](SERVER.md)).
+
+**2단계 대용량 첨부**: 10MiB 를 넘고 1GiB 이하인 파일은 메모리에 읽지 않고 서버가 정한 조각(8MiB)으로 나눠 `/v1/uploads*` 로 올린다(계약 [API.md](API.md), 설계 [FILES-PLAN.md](FILES-PLAN.md) 7절). 완성본은 같은 `attachments` 표에 `class='large'` 로 두고 올리는 중 상태만 `uploads`·`upload_chunks` 표와 `files/uploads/<id>.part` 에 둔다(스키마 v10, 추가만). 일반 첨부의 한도·보존(10MiB·30일)은 바뀌지 않는다. 구현됐고 서버·브리지 시험과 실제 서버를 묶은 e2e 시험(조각 8MiB 로 9MiB 파일, 예산 초과 뒤 이어 올리기, `files-large` 없는 세션)을 거쳤다. 운영 서버·실제 플러그인 조합과 콘솔 칩은 수동 확인 전이다.
 
 ### 5.13 팀 콘솔 (웹, 세션 없이 읽고 답하기)
 

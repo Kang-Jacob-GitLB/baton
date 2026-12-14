@@ -49,6 +49,7 @@ type Attachment struct {
 	Type    string `json:"type"`
 	SHA256  string `json:"sha256"`
 	Expired bool   `json:"expired"`
+	Class   string `json:"class"` // "large" 면 대용량(이어 받기·7일 보존). 옛 서버는 주지 않는다
 }
 
 // Recipient 는 수신자별 배달·확인 상태다.
@@ -103,6 +104,9 @@ func renderBlock(nonce string, m Message) string {
 	for _, a := range m.Attachments {
 		// 진짜 첨부 줄에만 이 호출의 nonce 를 넣는다(본문에 쓴 줄과 구별). 이름은 보낸 쪽이 정한 값이라 따옴표로 묶어 한 줄 안에 가둔다.
 		fmt.Fprintf(&sb, "[첨부 %s] id=%s name=%q size=%d type=%s", nonce, field(a.ID), field(a.Name), a.Size, field(a.Type))
+		if a.Class == "large" {
+			sb.WriteString(" class=large")
+		}
 		if a.Expired {
 			sb.WriteString(" expired=yes")
 		}

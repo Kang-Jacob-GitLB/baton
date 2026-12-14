@@ -193,6 +193,20 @@ func errText(err error) string {
 		case "cannot_reply_system":
 			out += "\n시스템 알림에는 답장할 수 없다. 필요하면 새 메시지로 보내라."
 		}
+		switch ae.Code {
+		case "executable_rejected":
+			out += "\n실행 파일(exe·dll·스크립트·앱 패키지 등)은 대용량 첨부로도 보낼 수 없다. 압축(zip·tar·gz)해서 보내라."
+		case "upgrade_required":
+			out += "\n대용량 첨부를 받으려면 baton 플러그인을 업데이트해야 한다."
+		case "upload_incomplete":
+			out += "\n올리다 만 조각이 있다. 같은 호출을 다시 하면 이어 올린다."
+		case "sha256_mismatch":
+			out += "\n올린 내용의 sha256 이 선언값과 다르다(올리는 도중 파일이 바뀌었을 수 있다). 파일을 고정한 뒤 다시 보내라."
+		case "too_many_uploads":
+			out += "\n올리는 중인 업로드가 너무 많다(최대 4개). 끝나기를 기다리거나 다른 업로드를 정리하라."
+		case "insufficient_storage":
+			out += "\n서버의 디스크 여유가 부족하다. 관리자에게 알려라."
+		}
 		var he *hintErr
 		if errors.As(err, &he) {
 			out += "\n" + he.hint
@@ -206,6 +220,10 @@ func errText(err error) string {
 	var ce *client.CertError
 	if errors.As(err, &ce) {
 		return ce.Error()
+	}
+	var pe *progressErr
+	if errors.As(err, &pe) { // 실패가 아니라 진행 보고다
+		return pe.Error()
 	}
 	return "baton 호출 실패: " + err.Error()
 }
@@ -434,7 +452,7 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 		if err := checkPostBody(body); err != nil {
 			return "", err
 		}
-		attIDs, err := s.attachFrom(ctx, cl, c)
+		attIDs, attDone, err := s.attachFrom(ctx, cl, c)
 		if err != nil {
 			return "", err
 		}
@@ -445,7 +463,7 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 		if err != nil && toRoom {
 			err = s.oldServerCheck(ctx, cl, key, err)
 		}
-		return out, err
+		return out, s.afterPost(err, attDone)
 	case "reply":
 		id, text := c.str("id"), c.str("text")
 		if id == "" || text == "" {
@@ -479,7 +497,7 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 		if err := checkPostBody(rbody); err != nil {
 			return "", err
 		}
-		attIDs, aerr := s.attachFrom(ctx, cl, c)
+		attIDs, attDone, aerr := s.attachFrom(ctx, cl, c)
 		if aerr != nil {
 			return "", aerr
 		}
@@ -487,6 +505,7 @@ func (s *Server) dispatch(ctx context.Context, cl *client.Client, name string, c
 			rbody["attachments"] = attIDs
 		}
 		out, err := s.post(ctx, cl, key, s.withMailTurn(c.sid, rbody))
+		err = s.afterPost(err, attDone)
 		if err != nil && room != "" {
 			err = s.oldServerCheck(ctx, cl, key, err)
 			var ae *client.APIError
@@ -830,19 +849,35 @@ func (s *Server) leave(c callCtx) map[string]any {
 	return textResult("baton 등록을 끝냈다. 이 세션은 더 이상 메시지를 받지 않는다.", false)
 }
 
+// afterPost 는 메시지 발송 결과에 따라 이어 올리기 상태를 정리한다. 성공하면 지운다. 서버가 첨부를 거절했으면(invalid_attachment:
+// 다른 세션이 가져갔거나 이미 연결·만료됨) 올려 둔 것이 쓸 수 없으니 상태도 지우고, 다시 호출하면 새로 올린다고 알린다.
+func (s *Server) afterPost(err error, done func(invalid bool)) error {
+	if err == nil {
+		done(false)
+		return nil
+	}
+	if apiCode(err) == "invalid_attachment" {
+		done(true)
+		return &hintErr{err, "올려 둔 첨부를 서버가 쓸 수 없다고 한다(만료됐거나 이미 연결됐거나 다른 세션이 가져갔다). 같은 호출을 다시 하면 새로 올린다."}
+	}
+	return err
+}
+
 // attachFrom 은 send·reply 의 attach 경로를 올리고 첨부 id 를 돌려준다. attach 가 없으면 아무것도 하지 않는다.
-func (s *Server) attachFrom(ctx context.Context, cl *client.Client, c callCtx) ([]string, error) {
+// done 은 메시지를 보낸 뒤에 부른다(대용량의 이어 올리기 상태를 지운다).
+func (s *Server) attachFrom(ctx context.Context, cl *client.Client, c callCtx) ([]string, func(bool), error) {
+	noop := func(bool) {}
 	var paths []string
 	if raw, ok := c.args["attach"]; ok {
 		if err := json.Unmarshal(raw, &paths); err != nil {
-			return nil, errors.New("attach 는 경로 문자열 배열이어야 한다")
+			return nil, noop, errors.New("attach 는 경로 문자열 배열이어야 한다")
 		}
 	}
 	if len(paths) == 0 {
-		return nil, nil
+		return nil, noop, nil
 	}
 	if s.inMailTurn(c.sid) { // 훅(fail-open)에만 기대지 않고 브리지에서도 막는다
-		return nil, errNoAttachInMailTurn
+		return nil, noop, errNoAttachInMailTurn
 	}
 	return s.uploadAttachments(ctx, cl, c, paths)
 }

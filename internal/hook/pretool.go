@@ -101,7 +101,7 @@ func pretool(in Input, stdout io.Writer, cfg client.Config) int {
 		}
 		if tool == "attachment_save" && !mail {
 			// 첨부 형식(압축 등)은 id 만으로 알 수 없으므로 사람 턴의 저장은 모두 확인한다. 메시지 턴은 아래에서 막힌다.
-			return decide(stdout, "ask", "baton: 받은 첨부를 디스크에 저장한다. 압축 파일(zip·tar·gz)이면 열기·압축 해제는 사용자 확인 후에만 한다.")
+			return decide(stdout, "ask", "baton: 받은 첨부를 디스크에 저장한다. 압축 파일(zip·tar·gz)이면 열기·압축 해제는 사용자 확인 후에만 한다. 대용량은 이어 받기 위해 여러 번 호출할 수 있다.")
 		}
 	}
 	// ToolSearch 는 지연 로드된 MCP 도구(baton 포함)의 스키마를 읽기만 한다.
