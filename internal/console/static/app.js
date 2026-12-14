@@ -1139,7 +1139,7 @@
     RN.busy = pr;
     return pr;
   }
-  function runnersReset() { S.runners = null; S.myRunner = null; RN.sig = ''; RN.at = 0; RN.busy = null; }
+  function runnersReset() { S.runners = null; S.myRunner = null; RN.sig = ''; RN.at = 0; RN.busy = null; relayReset(); }
   // 받침이 있으면 a, 없으면 b(으로/로·은/는·을/를). 으로/로 는 ㄹ 받침을 받침 없음으로 본다.
   function josa(w, a, b) {
     var c = String(w || '').charCodeAt(String(w || '').length - 1) - 0xAC00;
@@ -1418,6 +1418,7 @@
       init.body = JSON.stringify(body || {});
     }
     return fetch('/console/api' + path, init).then(function (res) {
+      if (opt.onDate) opt.onDate(res.headers.get('Date'));
       return res.text().then(function (txt) {
         var data = null;
         if (txt) { try { data = JSON.parse(txt); } catch (x) { data = null; } }
@@ -1502,7 +1503,7 @@
   // onReady 는 기준 커서를 처음 받은 직후(받지 못했어도 첫 시도가 끝난 직후) 한 번 불린다 — 화면 데이터는 그 뒤에 받아야 그 사이의 변경을 놓치지 않는다.
   function pollStart(tk, onChange, onReady) {
     pollStop();
-    var cursor = null, fails = 0, busy = false, gap = false, readied = false;
+    var cursor = null, fails = 0, busy = false, gap = false, readied = false, tickAt = 0;
     P.tk = tk;
     function alive() { return P.tk === tk && tk === S.seq && !!S.person; }
     function ready() {
@@ -1519,6 +1520,7 @@
     function fin(ok) {
       busy = false;
       if (!alive()) return;
+      if (ok) relayPollDone(tickAt); // 바통 릴레이의 이탈 표시(복귀 뒤 첫 폴링 1회만 정적)를 끈다
       fails = ok ? 0 : Math.min(fails + 1, 6);
       sched();
     }
@@ -1526,7 +1528,7 @@
       P.t = null;
       if (!alive()) { pollStop(); return; }
       if (document.visibilityState !== 'visible' || busy) return;
-      busy = true;
+      busy = true; tickAt = Date.now();
       api('GET', '/changes').then(function (d) {
         if (!alive()) { busy = false; return; }
         var c = d && typeof d.cursor === 'string' ? d.cursor : null;
@@ -2561,7 +2563,7 @@
       if (had && li.firstChild) li.firstChild.focus();
     }
     function refresh() {
-      var sp = key === 'team' ? loadSess() : Promise.resolve();
+      var sp = key === 'team' ? Promise.all([loadSess(), relayLoad()]) : Promise.resolve();
       if (loading) { sp.then(null, function () {}); pendingRefresh = true; return Promise.resolve(false); }
       var my = lseq, rs = ++rseq;
       var fState = S.f.state, fQ = S.f.q, fPerson = S.f.person;
@@ -2573,7 +2575,7 @@
         mergeFresh((d && d.threads) || [], d && d.next_before ? d.next_before : null);
         return refreshDetail().then(refreshThread).then(function () { return loadKpi(true); }).then(function () { return true; });
       }).then(function (r) { rbusy = false; return r; }, function (e) { rbusy = false; throw e; });
-      return Promise.all([sp, main]).then(function (a) { return a[1]; });
+      return Promise.all([sp, main]).then(function (a) { return key === 'team' && a[0][1] === false ? false : a[1]; }); // 바통 데이터를 못 받았으면 커서를 확정하지 않는다(다음 주기에 재시도)
     }
     function mergeFresh(list, nextBefore) {
       list = list.filter(function (t) { return t && t.thread_id && matchThread(t); });
@@ -2950,7 +2952,7 @@
       splitEl,
       h('p', { class: 'bt-hint is-note', text: '모든 팀원은 보낸·받은 세션, 종류, 제목, 시각, 전달 상태를 볼 수 있고, 본문과 첨부도 모든 팀원이 볼 수 있습니다(답장·확인은 주고받은 사람만 할 수 있습니다). 콘솔 답장은 사람이 직접 쓴 것으로 기록되어 AI 연속 건수를 0으로 되돌립니다.' })
     ]));
-    S.cleanup = function () { dropThread(); };
+    S.cleanup = function () { dropThread(); relayLeave(); };
     S.split = { key: key, reload: reload, dirty: function () { return composerDirty(curForm) || !!(thr && thr.dirty()); }, select: function (id, tid) {
       want = id || ''; wantTid = tid || '';
       if (!started) splitEl.classList.toggle('has-sel', !!(want || wantTid));
@@ -2963,7 +2965,7 @@
     pollStart(tk, refresh, function () {
       if (!live()) return;
       started = true;
-      if (key === 'team') loadSessQuiet();
+      if (key === 'team') { relayEnter(); loadSessQuiet(); relayLoad(); }
       // 목록 로드가 끝난 뒤에 선택·KPI 를 받는다(무거운 요청 동시 1건). 그 사이 라우트가 바뀌었으면 현재 라우트(want) 기준.
       afterLoad = function () {
         if (!live()) return;
@@ -4991,9 +4993,9 @@
     if (sec < 86400) return Math.floor(sec / 3600) + '시간 전';
     return Math.floor(sec / 86400) + '일 전';
   }
-  // 상태 말: 메시지 대기 연결됨→바통 대기, 대기 끊김(최근 신호)→달리는 중. 원래 말은 title 툴팁과 STNOTE 에 남긴다.
-  var SSTAT = { waiting: ['바통 대기', 'is-wait', '메시지 대기 연결됨 — 대기 훅이 서버에 붙어 있음'], working: ['달리는 중', 'is-work', '대기 끊김(최근 신호) — 대기 연결은 없지만 최근에 신호가 있었음'], quiet: ['신호 없음', 'is-quiet', '최근 6분 동안 신호가 없음'] };
-  var STNOTE = '‘바통 대기’(메시지 대기 연결됨)는 세션의 대기 훅이 서버에 붙어 있다는 뜻이며, 대화 내내 유지되어 작업 중에도 이 값입니다. 세션이 실제로 무엇을 하는지는 알 수 없습니다. ‘달리는 중’(대기 끊김)은 연결은 없지만 최근에 신호가 있었다는 뜻이고, ‘신호 없음’은 최근 6분 동안 신호가 없었다는 뜻입니다.';
+  // 상태 말(서버 값은 그대로): 메시지 대기 연결됨(waiting)→달리는 중, 대기 끊김·최근 신호(working)→잠시 멈춤, quiet→신호 없음. 원래 말은 title 툴팁과 STNOTE 에 남긴다.
+  var SSTAT = { waiting: ['달리는 중', 'is-wait', '메시지 대기 연결됨 — 대기 훅이 서버에 붙어 있음'], working: ['잠시 멈춤', 'is-work', '대기 끊김(최근 신호) — 대기 연결은 없지만 최근에 신호가 있었음'], quiet: ['신호 없음', 'is-quiet', '최근 6분 동안 신호가 없음'] };
+  var STNOTE = '‘달리는 중’(메시지 대기 연결됨)은 세션의 대기 훅이 서버에 붙어 있다는 뜻이며, 대화 내내 유지되어 작업 중에도 이 값입니다. 세션이 실제로 무엇을 하는지는 알 수 없습니다. ‘잠시 멈춤’(대기 끊김)은 연결은 없지만 최근에 신호가 있었다는 뜻이고, ‘신호 없음’은 최근 6분 동안 신호가 없었다는 뜻입니다.';
   function sessStatus(st) {
     var d = SSTAT[st] || ['-', 'is-quiet', ''];
     return h('span', { class: 'bt-sstate ' + d[1], title: d[2] || null, text: d[0] });
@@ -5001,7 +5003,7 @@
   // rows: [{name, person, status, created, last_seen}], opt.group: 팀 현황(트랙 + 사람 칩. 좁은 화면에서는 사람별 표), opt.empty: 빈 안내 노드
   // ---- 접속된 세션 트랙 ---------------------------------------------------------
   // 6레인 경기장형 트랙(viewBox 고정, 폭에 맞춰 줄어든다). 자리는 세션 이름 시드(FNV + mulberry32)로 정한다. 같은 세션 집합이면 다시 그려도 그대로이고, 세션이 늘거나 줄면 이름 순으로 뒤쪽 제자리 주자의 자리는 바뀔 수 있다.
-  //   바통 대기(waiting) = hold 자세로 제자리, 신호 없음(quiet) = stand 자세로 흐리게 제자리, 달리는 중(working) = run 자세로 자기 레인을 반시계로 돈다.
+  //   달리는 중(waiting) = run 자세로 자기 레인을 반시계로 돈다, 잠시 멈춤(working) = hold 자세로 제자리, 신호 없음(quiet) = stand 자세로 흐리게 제자리.
   // <track-layout> 순수 계산 구간(DOM 을 쓰지 않는다). 저장소에 자동 시험은 없고, 개발 중 이 구간만 node 로 떼어 말풍선 겹침 수를 확인했다.
   var TK = { cx: 680, cy: 268, hl: 400, r0: 64, lw: 20, nl: 6, vw: 1360, vh: 500, k: 2.5, speed: 46, bh: 24 };
   function mulberry32(seed) {
@@ -5086,7 +5088,7 @@
     var list = rows.slice().sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0); });
     list.forEach(function (r) {
       var rnd = mulberry32(fnv32(r.name)), it = { row: r }, best = null, bd = -1, i;
-      if (r.status === 'working') {
+      if (r.status === 'waiting') {
         // 달리는 주자의 레인·위상은 자기 세션 이름 시드만으로 정한다(다른 세션과 무관). 어차피 움직여서 충돌 회피가 의미 없고,
         // 세션이 늘거나 줄어도 기존 달리는 주자가 순간이동하지 않는다.
         best = { lane: Math.floor(rnd() * T.nl), t: rnd() };
@@ -5170,8 +5172,8 @@
     var cnt = { waiting: 0, working: 0, quiet: 0 }, people = Object.create(null);
     rows.forEach(function (r) { if (Object.prototype.hasOwnProperty.call(cnt, r.status)) cnt[r.status]++; people[r.person] = 1; });
     var np = Object.keys(people).length;
-    var sum = '사람 ' + np + '명 · 대기 ' + cnt.waiting + ' · 달리는 중 ' + cnt.working + ' · 신호 없음 ' + cnt.quiet;
-    var s = sv('svg', { viewBox: '0 0 ' + T.vw + ' ' + T.vh, 'class': 'bt-track', role: 'img', 'aria-label': '접속된 세션 ' + rows.length + '개: 바통 대기 ' + cnt.waiting + ', 달리는 중 ' + cnt.working + ', 신호 없음 ' + cnt.quiet + '. 사람 이름 단추를 누르면 세션 이름을 볼 수 있습니다.', focusable: 'false' });
+    var sum = '사람 ' + np + '명 · 달리는 중 ' + cnt.waiting + ' · 잠시 멈춤 ' + cnt.working + ' · 신호 없음 ' + cnt.quiet;
+    var s = sv('svg', { viewBox: '0 0 ' + T.vw + ' ' + T.vh, 'class': 'bt-track', role: 'img', 'aria-label': '접속된 세션 ' + rows.length + '개: 달리는 중 ' + cnt.waiting + ', 잠시 멈춤 ' + cnt.working + ', 신호 없음 ' + cnt.quiet + '. 사람 이름 단추를 누르면 세션 이름을 볼 수 있습니다.', focusable: 'false' });
     s.appendChild(sv('path', { 'class': 'tk-out', d: tkStad(T.r0 + T.nl * T.lw) }));
     for (i = 0; i <= T.nl; i++) s.appendChild(sv('path', { 'class': 'tk-lane', d: tkStad(T.r0 + i * T.lw) }));
     s.appendChild(sv('path', { 'class': 'tk-in', d: tkStad(T.r0) }));
@@ -5187,15 +5189,19 @@
     var small = sv('text', { 'class': 'tk-sum', x: String(T.cx), y: String(T.cy + 30), 'text-anchor': 'middle' });
     small.textContent = sum;
     s.appendChild(big); s.appendChild(small);
-    var ky = T.k * 20.5;
+    var ky = T.k * 20.5, NI = Object.create(null);
     // 제자리 주자(그림자 + 자세). 왼쪽을 향하면 좌우를 뒤집는다. 위쪽 주자를 먼저 그려 아래쪽이 위에 오게 한다.
     lay.stills.slice().sort(function (a, b) { return a.p.y - b.p.y; }).forEach(function (q) {
-      var p = q.p, k = runnerOf(q.row.person), wait = q.row.status === 'waiting';
+      var p = q.p, k = runnerOf(q.row.person), wait = q.row.status === 'working'; // 잠시 멈춤 = hold 자세
       var g = sv('g', { 'class': 'tk-fig' + (wait ? '' : ' is-quiet'), 'data-p': q.row.person, 'shape-rendering': 'crispEdges' });
       g.appendChild(sv('ellipse', { 'class': 'tk-sh', cx: p.x.toFixed(1), cy: p.y.toFixed(1), rx: '14', ry: '3.5' }));
       var f = sv('g', { transform: p.dx < -0.05 ? 'translate(' + (p.x + 20).toFixed(1) + ' ' + (p.y - ky).toFixed(1) + ') scale(' + (-T.k) + ' ' + T.k + ')' : 'translate(' + (p.x - 20).toFixed(1) + ' ' + (p.y - ky).toFixed(1) + ') scale(' + T.k + ')' });
       sprFill(f, k, wait ? 'hold' : 'stand');
       g.appendChild(f);
+      var sl = tkBatSlot(p.dx < -0.05 ? -1 : 1), sw = sv('g', { transform: 'translate(' + p.x.toFixed(1) + ' ' + p.y.toFixed(1) + ')' });
+      sw.appendChild(sl.aside); sw.appendChild(sl.hand);
+      g.appendChild(sw);
+      NI[q.row.name] = { person: q.row.person, status: q.row.status, mover: false, p: p, fig: g, slots: [sl], bub: [] };
       s.appendChild(g);
     });
     // 달리는 주자: 같은 속도로 반시계 한 바퀴. 아래·오른쪽 곡선 전반은 오른쪽을, 위쪽 직선 근처는 왼쪽을 보는 그림으로 바꾼다(opacity 이산 전환).
@@ -5208,7 +5214,8 @@
       begins[q.row.name] = { dur: dur, bg: bg, path: tkLanePath(gm.r) };
       var g = sv('g', { 'class': 'tk-fig', 'data-p': q.row.person, 'shape-rendering': 'crispEdges' });
       var m = sv('g', {});
-      var face = [['translate(-20 ' + (-ky) + ') scale(' + T.k + ')', '1;0;1', '1'], ['translate(20 ' + (-ky) + ') scale(' + (-T.k) + ' ' + T.k + ')', '0;1;0', '0']];
+      var face = [['translate(-20 ' + (-ky) + ') scale(' + T.k + ')', '1;0;1', '1', 1], ['translate(20 ' + (-ky) + ') scale(' + (-T.k) + ' ' + T.k + ')', '0;1;0', '0', -1]];
+      var nslots = [];
       if (still) {
         m.setAttribute('transform', 'translate(' + p.x.toFixed(1) + ' ' + p.y.toFixed(1) + ')');
         face = [face[p.dx < -0.05 ? 1 : 0]];
@@ -5223,14 +5230,23 @@
         var fi = sv('g', { transform: fc[0] });
         sprFill(fi, k, 'run');
         fg.appendChild(fi);
+        var sl = tkBatSlot(fc[3]);
+        fg.appendChild(sl.aside); fg.appendChild(sl.hand);
+        nslots.push(sl);
         m.appendChild(fg);
       });
       g.appendChild(m);
+      NI[q.row.name] = { person: q.row.person, status: q.row.status, mover: true, lane: q.lane, t: q.t, dur: dur, bg: bg, p: p, fig: g, slots: nslots, bub: [] };
       s.appendChild(g);
     });
+    // 릴레이 배우(장면 중 따로 그리는 주자)는 제자리·달리는 주자 위, 말풍선 아래에 그린다.
+    var lyrB = sv('g', { 'class': 'tk-lyr' }), lyrT;
+    s.appendChild(lyrB);
     // 말풍선: 제자리 주자는 바깥쪽 방향으로 겹침을 피한 자리에, 달리는 주자는 구간별 방향으로 붙어 함께 움직인다. 모든 주자 위에 그린다.
     lay.stills.slice().sort(function (a, b) { return a.p.y - b.p.y; }).forEach(function (q) {
-      s.appendChild(tkBubble({ person: q.row.person, name: q.row.name, status: q.row.status, x: q.b.x, y: q.b.y, w: q.b.w, tail: q.tail, lead: q.lead }));
+      var bg0 = tkBubble({ person: q.row.person, name: q.row.name, status: q.row.status, x: q.b.x, y: q.b.y, w: q.b.w, tail: q.tail, lead: q.lead });
+      NI[q.row.name].bub.push(bg0);
+      s.appendChild(bg0);
     });
     // 달리는 주자의 말풍선은 구간에 따라 모양이 바뀐다(TK_VARS 여섯 가지: 발 아래/머리 위 × 가운데/바깥쪽으로 비킴).
     // 여섯 풍선을 한 이동 그룹에 넣고, 구간에 맞는 하나만 보이게 opacity 를 이산 전환한다(이동·전환 모두 같은 벽시계 begin).
@@ -5248,13 +5264,478 @@
           var vals = [0, 1, 2, 3, 4, 5].map(function (k) { return k === vi ? '1' : '0'; }).join(';');
           vg.appendChild(sv('animate', { attributeName: 'opacity', values: vals, keyTimes: kt2, calcMode: 'discrete', dur: bgn.dur.toFixed(2) + 's', begin: bgn.bg.toFixed(3) + 's', repeatCount: 'indefinite' }));
         }
-        vg.appendChild(tkBubble({ person: q.row.person, name: q.row.name, status: 'working', x: bx.x, y: bx.y, w: w, tail: tl.tail, lead: tl.lead, mv: true }));
+        vg.appendChild(tkBubble({ person: q.row.person, name: q.row.name, status: 'waiting', x: bx.x, y: bx.y, w: w, tail: tl.tail, lead: tl.lead, mv: true }));
         mv.appendChild(vg);
       });
+      NI[q.row.name].bub.push(mv);
       s.appendChild(mv);
     });
+    lyrT = sv('g', { 'class': 'tk-lyr' });
+    s.appendChild(lyrT);
+    relayBind(s, NI, lyrB, lyrT, still);
     return s;
   }
+  // ---- 바통 릴레이: 최근 메시지를 트랙 위의 바통으로 그린다 -------------------------------------------------
+  // 데이터는 GET /team?limit=50(필터 없는 가벼운 조회)을 변경 커서가 바뀔 때만 받는다. 수신 행(메시지×받는 세션) 하나가 바통 하나다.
+  //   출발 대기(pend)  : 받는 주자가 달리는 중이면 보낸 주자가 그 뒤 RL_ESC px 에서 바통을 내밀고 나란히 달린다. 아니면 보낸 주자가 바통을 든다.
+  //   전달됨(done)     : 건네기 장면 1회 뒤 받는 주자가 든다(확인 요청 없음 RL_HOLD_MS, 있음 확인·답장까지 최대 RL_ACKHOLD_MS).
+  //   만료·거부(dead)  : 들고 있던 보낸 주자가 떨어뜨리는 장면 1회.
+  // 장면은 상태 전이를 볼 때만 재생한다(처음 연 화면의 오래된 것·탭이 가려졌다 돌아온 것은 정적). 장면 배우는 requestAnimationFrame 으로 그리고,
+  // 그동안 원래 주행 노드는 숨긴다. 원래 노드의 위치는 SMIL 시간(svg.getCurrentTime)으로 그대로 계산할 수 있다.
+  var RL_ESC = 42, RL_NEAR = 14, RL_HAND = [14, -19], RL_BUMP = 34, RL_BUMPA = 0.8, RL_BUMPT = 4.4, RL_AFTER = 1.4;
+  var RL_HOLD_MS = 8000, RL_ACKHOLD_MS = 30 * 60000, RL_QUEUE_MS = 12000, RL_MAXSC = 2, RL_DROP_S = 1.6;
+  var RLY = { rows: Object.create(null), init: false, gap: false, gapAt: 0, pollDone: false, view: false, off: 0, again: false, dirty: true, inView: true, io: null, nfb: 0, busy: null, svg: null, nodes: null, lyrB: null, lyrT: null, still: false, ov: Object.create(null), act: Object.create(null), cur: Object.create(null), fb: [], rings: [], raf: 0, tmr: 0, err: 0, vis: false };
+  function rlyMs(v) { var d = toDate(v); return d ? d.getTime() : 0; }
+  function rlyEase(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
+  function lanePos(lane, u) { u = ((u % 1) + 1) % 1; var p = tkPt(lane, u); p.lane = lane; p.u = u; return p; }
+  // 바통 자리: 손(hand, 앞쪽 위)과 곁(aside, 콘솔이 보낸 바통이 받는 주자 옆에 떠 있는 자리). sx 는 보는 방향(1 오른쪽, -1 왼쪽).
+  function tkBatSlot(sx) {
+    var hand = sv('g', { 'class': 'tk-bat', visibility: 'hidden', transform: 'translate(' + (sx * RL_HAND[0]) + ' ' + RL_HAND[1] + ')' });
+    hand.appendChild(sv('rect', { 'class': 'tk-batr', x: '-8', y: '-3', width: '16', height: '6', rx: '2.5' }));
+    var bn = sv('g', { visibility: 'hidden', transform: 'translate(' + (sx * 9) + ' -9)' });
+    bn.appendChild(sv('circle', { 'class': 'tk-bnc', r: '7' }));
+    var bt = sv('text', { 'class': 'tk-bnt', y: '3.5', 'text-anchor': 'middle' });
+    bn.appendChild(bt);
+    hand.appendChild(bn);
+    var aside = sv('g', { 'class': 'tk-bat', visibility: 'hidden', transform: 'translate(' + (sx * 34) + ' -30)' });
+    aside.appendChild(sv('rect', { 'class': 'tk-batr', x: '-8', y: '-3', width: '16', height: '6', rx: '2.5' }));
+    return { hand: hand, aside: aside, bn: bn, bt: bt, sig: '' };
+  }
+  function slotSet(sl, hand, count, aside) {
+    var sig = (hand ? 1 : 0) + '|' + count + '|' + (aside ? 1 : 0);
+    if (sl.sig === sig) return;
+    sl.sig = sig;
+    sl.hand.setAttribute('visibility', hand ? 'inherit' : 'hidden'); // inherit: 원래 노드를 숨길 때(rlyHide) 바통도 함께 숨는다
+    sl.bn.setAttribute('visibility', hand && count > 1 ? 'inherit' : 'hidden');
+    sl.bt.textContent = count > 1 ? String(count) : '';
+    sl.aside.setAttribute('visibility', aside ? 'inherit' : 'hidden');
+  }
+  // 새 트랙 svg 가 만들어질 때마다 부른다. 진행 중인 행·장면 상태(RLY.rows·ov)는 그대로 두고 그릴 곳만 새 svg 로 옮긴다.
+  function relayBind(svgEl, nodes, lyrB, lyrT, still) {
+    RLY.svg = svgEl; RLY.nodes = nodes; RLY.lyrB = lyrB; RLY.lyrT = lyrT; RLY.still = still;
+    RLY.act = Object.create(null); RLY.fb = []; RLY.rings = []; RLY.err = 0; RLY.nfb = 0; RLY.inView = true;
+    if (RLY.io) { RLY.io.disconnect(); RLY.io = null; }
+    if (window.IntersectionObserver) {
+      RLY.io = new IntersectionObserver(function (es) { RLY.inView = es[es.length - 1].isIntersecting; if (RLY.inView) relayKick(); });
+      RLY.io.observe(svgEl);
+    }
+    if (!RLY.vis) {
+      RLY.vis = true;
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'visible') { rlyGapOn(Date.now()); rlyDiscard(Date.now()); } });
+    }
+    if (still) rlyDiscard(Date.now()); // 장면 도중 줄인 동작 트랙으로 바뀌면 진행·대기 장면을 정적 상태로 넘긴다
+    relayKick();
+  }
+  // 이탈 표시: 탭이 가려졌거나 팀 화면을 떠났다 돌아온 뒤 '첫 폴링 1회'(그 안의 ingest 포함)는 장면 없이 정적으로 처리한다.
+  // 표시는 복귀 뒤 시작한 폴링 tick 이 끝나고 받는 중인 바통 요청이 없을 때 꺼진다(relayPollDone·relayLoad 끝).
+  function rlyGapOn(now) { RLY.gap = true; RLY.gapAt = now; RLY.pollDone = false; }
+  function rlyGapTry() { if (RLY.gap && RLY.pollDone && !RLY.busy) RLY.gap = false; }
+  function relayPollDone(startedAt) { if (!RLY.view || !RLY.gap || startedAt <= RLY.gapAt) return; RLY.pollDone = true; rlyGapTry(); }
+  function relayEnter() { RLY.view = true; }
+  function relayLeave() { RLY.view = false; rlyGapOn(Date.now()); relayHalt(); }
+  function relayReset() {
+    RLY.rows = Object.create(null); RLY.init = false; RLY.gap = false; RLY.pollDone = false; RLY.view = false; RLY.ov = Object.create(null); RLY.cur = Object.create(null); RLY.busy = null; RLY.again = false;
+    relayHalt();
+  }
+  // 그려 둔 배우·고리·떠 있는 바통을 지우고 숨겼던 원래 노드를 되돌린다.
+  function rlyClearDom() {
+    Object.keys(RLY.act).forEach(rlyActorDrop);
+    RLY.rings.forEach(function (rg) { if (rg.el.parentNode) rg.el.parentNode.removeChild(rg.el); });
+    RLY.rings = [];
+    RLY.fb.forEach(function (f) { f.setAttribute('visibility', 'hidden'); });
+    RLY.nfb = 0;
+    if (RLY.nodes) Object.keys(RLY.nodes).forEach(function (k) { rlyHide(RLY.nodes[k], false); });
+  }
+  function relayHalt() {
+    if (RLY.raf) { cancelAnimationFrame(RLY.raf); RLY.raf = 0; }
+    if (RLY.tmr) { clearTimeout(RLY.tmr); RLY.tmr = 0; }
+    if (RLY.svg) { rlyClearDom(); rlyGapOn(Date.now()); } // 트랙이 사라졌다 돌아오면 그 사이 전이의 장면은 재생하지 않는다
+    if (RLY.io) { RLY.io.disconnect(); RLY.io = null; }
+    RLY.svg = null; RLY.nodes = null;
+  }
+  function relayKick() { RLY.dirty = true; rlyWake(); }
+  function rlyWake() {
+    if (RLY.raf) return;
+    if (RLY.tmr) { clearTimeout(RLY.tmr); RLY.tmr = 0; }
+    relaySched();
+  }
+  // 움직일 것이 있는가(배우·진행 중 장면·기다리는 장면·고리·떠 있는 바통)
+  function rlyActive() {
+    if (RLY.dirty || RLY.rings.length || RLY.nfb) return true;
+    if (Object.keys(RLY.ov).length) return true;
+    var k = Object.keys(RLY.rows), i;
+    for (i = 0; i < k.length; i++) { var r = RLY.rows[k[i]]; if (r.mode === 'scene' || r.want) return true; }
+    return false;
+  }
+  // 가장 이른 들고 있기 만료까지 남은 시간(없으면 -1)
+  function rlyNextWake(now) {
+    var w = -1;
+    Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (r.mode === 'hold' && isFinite(r.until)) { var d = Math.max(50, r.until - now); if (w < 0 || d < w) w = d; } });
+    return w;
+  }
+  function relaySched() {
+    if (!RLY.svg) return;
+    if (!RLY.inView || !RLY.svg.getClientRects().length) { RLY.tmr = setTimeout(relayLoop, 1000); return; } // 안 보이면 그리지 않고 가끔만 살핀다
+    if (!RLY.still && rlyActive()) { RLY.raf = requestAnimationFrame(relayLoop); return; }
+    if (RLY.dirty) { RLY.raf = requestAnimationFrame(relayLoop); return; }
+    var w = rlyNextWake(Date.now());
+    if (w >= 0) RLY.tmr = setTimeout(relayLoop, Math.min(w, 30000)); // 그 밖에는 멈춘다(ingest·만료 때만 깨운다)
+  }
+  function relayLoop() {
+    RLY.raf = 0; RLY.tmr = 0;
+    if (!RLY.svg || !RLY.svg.isConnected) { relayHalt(); return; }
+    if (RLY.inView && RLY.svg.getClientRects().length) {
+      try { RLY.dirty = false; relayRender(Date.now()); RLY.err = 0; } catch (x) { if (++RLY.err > 5) { relayHalt(); return; } }
+    }
+    relaySched();
+  }
+  // 탭이 가려지면 밀린 장면을 버린다: 진행 중 장면은 끝낸 것으로 치고, 기다리던 장면은 정적 상태로 넘기고, 배우·고리 DOM 도 지운다.
+  function rlyDiscard(now) {
+    Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (r.mode === 'scene') rlyEnd(r, now); });
+    Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (r.want) rlyResolve(r, now); });
+    RLY.ov = Object.create(null);
+    rlyClearDom();
+    RLY.dirty = true;
+  }
+  function rlyHold(r, now) {
+    r.sc = null; r.want = null;
+    if (r.rel) { r.mode = 'gone'; return; }
+    r.mode = 'hold';
+    r.until = r.ack ? (r.dl ? rlyCli(r.dl) : now) + RL_ACKHOLD_MS : now + RL_HOLD_MS;
+  }
+  function rlyCli(ms) { return ms - RLY.off; } // 서버 시각을 이 브라우저 시계로(Date 응답 헤더로 잰 차이)
+  function rlyEnd(r, now) {
+    if (r.sc && r.sc.type === 'drop') { r.sc = null; r.mode = 'gone'; return; }
+    rlyHold(r, now);
+    if (r.dead && r.mode === 'hold') { r.want = { type: 'drop', since: now, holder: r.to }; r.until = now + RL_QUEUE_MS + 1000; }
+  }
+  function rlyResolve(r, now) { if (r.want && r.want.type === 'drop') { r.want = null; r.mode = 'gone'; } else rlyHold(r, now); }
+
+  // 결과: 성공 true, 실패 false(폴링이 커서를 확정하지 않고 다음 주기에 다시 받게). 이미 받는 중이면 끝난 뒤 다시 받는다.
+  function relayLoad() {
+    if (!S.person) return Promise.resolve(true);
+    if (RLY.busy) { RLY.again = true; return RLY.busy; }
+    var lg = S.lgen || 0;
+    var pr = api('GET', '/team?limit=50', null, { onDate: function (v) { var t = v ? Date.parse(v) : NaN; if (isFinite(t)) RLY.off = t - Date.now(); } }).then(function (d) {
+      if (!S.person || lg !== (S.lgen || 0)) return true;
+      relayIngest((d && d.messages) || []);
+      return true;
+    }, function () { return false; }).then(function (ok) {
+      if (RLY.busy === pr) RLY.busy = null;
+      if (RLY.again) { RLY.again = false; return relayLoad().then(function (ok2) { return ok && ok2; }); }
+      rlyGapTry();
+      return ok;
+    });
+    RLY.busy = pr;
+    return pr;
+  }
+  // 첫 스냅샷은 항상 정적(장면 없음). 그 뒤 처음 보는 행은 시각과 무관하게 새것으로 친다. 서버 시각(전달·ack)은 RLY.off 로 이 브라우저 시계로 바꿔 쓴다.
+  function relayIngest(msgs) {
+    var now = Date.now();
+    if (RLY.svg && !RLY.svg.isConnected) relayHalt();
+    var quiet = !RLY.init || RLY.gap || document.visibilityState !== 'visible' || reducedMotion();
+    var replied = Object.create(null), seen = Object.create(null);
+    msgs.forEach(function (e) { if (e && e.reply_to && e.from) replied[e.reply_to + '|' + e.from.session] = true; });
+    msgs.forEach(function (e) {
+      if (!e || !e.id || e.kind === 'system' || e.room || !e.from) return;
+      var f = e.from.session || '', cr = rlyMs(e.created_at);
+      (e.recipients || []).forEach(function (rc) {
+        var to = rc.session;
+        if (!to || to === f || /^[^.]+\.console$/.test(to)) return; // 콘솔 수신 행은 받는 주자가 없어 그리지 않는다
+        var key = e.id + '|' + to, dl = rlyMs(rc.delivered_at) || rlyMs(rc.read_at), ph;
+        if (rc.state === 'expired' || rc.state === 'rejected') ph = 'dead';
+        else if (rlyMs(rc.acked_at)) ph = 'rel';
+        else if (!dl) ph = 'pend';
+        else ph = replied[e.id + '|' + to] ? 'rel' : 'done';
+        seen[key] = true;
+        var r = RLY.rows[key], was = r ? r.ph : '';
+        if (!r) r = RLY.rows[key] = { key: key, from: f, to: to, ack: !!e.ack_required, created: cr, ph: '', mode: '', dl: 0, until: 0, want: null, sc: null, rel: false };
+        r.ph = ph; r.dl = dl || r.dl;
+        if (r.mode === 'gone') return; // 끝난 행은 되살리지 않는다
+        if (ph === 'rel') {
+          r.rel = true;
+          if (was === 'pend' && !quiet && r.mode === 'pend') r.want = { type: 'hand', since: now }; // 전달되자마자 해제돼도 건네기 장면 1회 뒤 해제
+          else if (r.mode !== 'scene' && !r.want) r.mode = 'gone';
+          return;
+        }
+        if (!was) {
+          if (ph === 'pend') r.mode = 'pend';
+          else if (ph === 'dead') r.mode = 'gone';
+          else if (!quiet) { r.mode = 'wait'; r.want = { type: 'hand', since: now }; }
+          else { r.mode = 'hold'; r.until = rlyCli(dl) + (r.ack ? RL_ACKHOLD_MS : 10000); }
+        } else if (was === 'pend' && ph === 'done') {
+          if (!quiet) r.want = { type: 'hand', since: now };
+          else { r.mode = 'hold'; r.until = r.ack ? rlyCli(dl) + RL_ACKHOLD_MS : now + RL_HOLD_MS; }
+        } else if (ph === 'dead' && was !== 'dead') {
+          // 만료·거부: 기다리던 건네기는 취소한다. 바통이 받는 쪽에 있으면 받은 주자가, 아직 보낸 쪽에 있으면 보낸 주자가 떨어뜨린다(노드가 없으면 그냥 해제).
+          if (r.mode === 'scene') r.dead = true; // 진행 중 장면이 끝난 뒤 받은 주자가 떨어뜨린다
+          else if (quiet || r.mode === 'wait') { r.want = null; r.mode = 'gone'; }
+          else if (r.mode === 'hold') r.want = { type: 'drop', since: now, holder: r.to };
+          else { r.want = { type: 'drop', since: now, holder: r.from }; r.mode = 'pend'; }
+        }
+      });
+    });
+    Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (!seen[k] && !r.sc && !r.want) delete RLY.rows[k]; });
+    RLY.init = true;
+    relayKick();
+  }
+
+  // 장면 하나가 이 프레임에 요구하는 배우·바통을 W·FB 에 적는다.
+  function rlyBehind(rname, gapOf) {
+    return function (n2) {
+      var rp = rlyNat(rname, n2);
+      return rp ? lanePos(rp.lane, rp.u - gapOf(n2) / tkGeom(rp.lane).per) : null;
+    };
+  }
+  function rlyNat(name, now) {
+    var n = RLY.nodes && RLY.nodes[name];
+    if (!n) return null;
+    if (!n.mover) return { x: n.p.x, y: n.p.y, dx: n.p.dx, lane: n.p.lane, u: n.p.t };
+    if (RLY.still) return { x: n.p.x, y: n.p.y, dx: n.p.dx, lane: n.lane, u: n.t };
+    var tau = RLY.svg && RLY.svg.getCurrentTime ? RLY.svg.getCurrentTime() : NaN;
+    return lanePos(n.lane, isFinite(tau) ? (tau - n.bg) / n.dur : (now / 1000 + n.t * n.dur) / n.dur);
+  }
+  function rlyBump(tt) { return tt <= 0 ? 0 : RL_BUMP * (tt / RL_BUMPA) * Math.exp(1 - tt / RL_BUMPA); }
+
+  function rlyBubble(name, person, status) {
+    var g = sv('g', { 'class': 'tk-bub is-mv', 'data-p': person });
+    var o = { g: g, w: tkBubW(name), sig: '', d: 1 };
+    o.lead = sv('line', { 'class': 'tk-lead', visibility: 'hidden' });
+    o.leadd = sv('circle', { 'class': 'tk-leadd', r: '3', visibility: 'hidden' });
+    o.tail = sv('polygon', { 'class': 'tk-tail' });
+    o.rect = sv('rect', { 'class': 'tk-bubr', width: String(o.w), height: String(TK.bh), rx: '12' });
+    o.dot = sv('circle', { 'class': 'tk-dot is-' + status, r: '4' });
+    o.text = sv('text', { 'class': 'tk-name' });
+    o.text.textContent = name;
+    [o.lead, o.leadd, o.tail, o.rect, o.dot, o.text].forEach(function (e) { g.appendChild(e); });
+    return o;
+  }
+  function rlyBubSet(b, box, side, px, py) {
+    b.g.setAttribute('transform', 'translate(' + px.toFixed(1) + ' ' + py.toFixed(1) + ')');
+    var an = TK_ANCHOR[side], tl = tkTail(side, box, an[0], an[1]);
+    var sig = box.x.toFixed(1) + '|' + box.y + '|' + tl.tail + '|' + (tl.lead ? 1 : 0);
+    if (sig === b.sig) return;
+    b.sig = sig;
+    b.rect.setAttribute('x', box.x.toFixed(1)); b.rect.setAttribute('y', String(box.y));
+    b.dot.setAttribute('cx', (box.x + 13).toFixed(1)); b.dot.setAttribute('cy', String(box.y + 12));
+    b.text.setAttribute('x', (box.x + 23).toFixed(1)); b.text.setAttribute('y', String(box.y + 16.5));
+    b.tail.setAttribute('points', tl.tail);
+    if (tl.lead) {
+      b.lead.setAttribute('x1', tl.lead.x1.toFixed(1)); b.lead.setAttribute('y1', tl.lead.y1.toFixed(1)); b.lead.setAttribute('x2', tl.lead.x2.toFixed(1)); b.lead.setAttribute('y2', tl.lead.y2.toFixed(1));
+      b.leadd.setAttribute('cx', tl.lead.x2.toFixed(1)); b.leadd.setAttribute('cy', tl.lead.y2.toFixed(1));
+    }
+    b.lead.setAttribute('visibility', tl.lead ? 'visible' : 'hidden'); b.leadd.setAttribute('visibility', tl.lead ? 'visible' : 'hidden');
+  }
+  function rlyActor(name) {
+    var a = RLY.act[name], n = RLY.nodes[name];
+    if (a) return a;
+    var T = TK, body = sv('g', { 'class': 'tk-fig tk-act', 'data-p': n.person, 'shape-rendering': 'crispEdges' });
+    body.appendChild(sv('ellipse', { 'class': 'tk-sh', cx: '0', cy: '0', rx: '14', ry: '3.5' }));
+    var fi = sv('g', {});
+    sprFill(fi, runnerOf(n.person), 'run');
+    body.appendChild(fi);
+    var sl = tkBatSlot(1);
+    body.appendChild(sl.hand);
+    var bub = rlyBubble(name, n.person, n.status);
+    RLY.lyrB.appendChild(body); RLY.lyrT.appendChild(bub.g);
+    a = RLY.act[name] = { body: body, fi: fi, sl: sl, bub: bub, fl: 0, tf: '' };
+    return a;
+  }
+  function rlyActorDrop(name) {
+    var a = RLY.act[name];
+    if (!a) return;
+    if (a.body.parentNode) a.body.parentNode.removeChild(a.body);
+    if (a.bub.g.parentNode) a.bub.g.parentNode.removeChild(a.bub.g);
+    delete RLY.act[name];
+  }
+  function rlyHide(n, on) {
+    if (!!n.hid === on) return;
+    n.hid = on;
+    var v = on ? 'hidden' : 'visible';
+    n.fig.setAttribute('visibility', v);
+    n.bub.forEach(function (e) { e.setAttribute('visibility', v); });
+  }
+  function rlyFree(i, x, y, rot, op) {
+    var f = RLY.fb[i];
+    if (!f) {
+      f = RLY.fb[i] = sv('g', { 'class': 'tk-bat', visibility: 'hidden' });
+      f.appendChild(sv('rect', { 'class': 'tk-batr', x: '-8', y: '-3', width: '16', height: '6', rx: '2.5' }));
+      RLY.lyrT.appendChild(f);
+    }
+    f.setAttribute('transform', 'translate(' + x.toFixed(1) + ' ' + y.toFixed(1) + ') rotate(' + rot.toFixed(0) + ')');
+    f.setAttribute('opacity', op.toFixed(2));
+    f.setAttribute('visibility', 'visible');
+  }
+
+  function relayRender(now) {
+    var N = RLY.nodes, T = TK, still = RLY.still, W = Object.create(null), cnt = Object.create(null), aside = Object.create(null), used = Object.create(null), cur = Object.create(null);
+    var free = [], act = 0, kk = Object.keys(RLY.rows);
+    var rows = kk.map(function (k) { return RLY.rows[k]; }).sort(function (a, b) { return a.created - b.created; });
+    // 1) 끝난 장면 정리, 기다리던 장면 시작
+    rows.forEach(function (r) {
+      if (r.mode === 'scene' && now - r.sc.t0 >= r.sc.dur * 1000) rlyEnd(r, now);
+      if (r.mode === 'scene') { act++; if (r.sc.type === 'drop') used[r.sc.holder] = 1; else { used[r.to] = 1; if (r.sc.f) used[r.from] = 1; } }
+    });
+    rows.forEach(function (r) {
+      if (!r.want) return;
+      var w = r.want, nr = N[r.to], nf = N[r.from], late = now - w.since > RL_QUEUE_MS;
+      if (w.type === 'drop') {
+        if (still || late || !N[w.holder]) { rlyResolve(r, now); return; }
+        if (act < RL_MAXSC && !used[w.holder]) { r.mode = 'scene'; r.sc = { type: 'drop', t0: now, dur: RL_DROP_S, f: true, holder: w.holder }; r.want = null; act++; used[w.holder] = 1; }
+        return;
+      }
+      if (still || late || !nr || !nr.mover) { rlyResolve(r, now); return; }
+      var hasF = !!nf && nf.mover && r.from !== r.to, sf = !!nf && !nf.mover && r.from !== r.to ? r.from : '';
+      if (act < RL_MAXSC && !used[r.to] && !(hasF && used[r.from])) {
+        var o = RLY.ov[r.from], g0 = o && !o.tOut && o.esc ? RL_ESC : 150, A = Math.max(1, (g0 - RL_NEAR) / 100);
+        r.mode = 'scene'; r.want = null; act++; used[r.to] = 1; if (hasF) used[r.from] = 1;
+        r.sc = { type: 'hand', t0: now, A: A, g0: g0, dur: A + RL_BUMPT, f: hasF, sf: sf, ring: false };
+      }
+    });
+    // 2) 진행 중인 장면
+    rows.forEach(function (r) {
+      if (r.mode !== 'scene') return;
+      var sc = r.sc, t = (now - sc.t0) / 1000, from = r.from, to = r.to;
+      if (sc.type === 'drop') {
+        free.push({ k: 'drop', r: r, t: t });
+        return;
+      }
+      var A = sc.A, g0 = sc.g0;
+      if (sc.sf && t < A) cnt[sc.sf] = (cnt[sc.sf] || 0) + 1; // 달리지 않는 보낸 주자는 제자리에서 바통을 들고 있다가 건넨다
+      W[to] = { kind: 'R', esc: true, tgt: function (n2) {
+        var tt = (n2 - sc.t0) / 1000 - A, rp = rlyNat(to, n2);
+        return rp && tt > 0 ? lanePos(rp.lane, rp.u + rlyBump(tt) / tkGeom(rp.lane).per) : null;
+      }, inMs: 0, outMs: 250, bat: t >= A + 0.3, pair: sc.f && t < A + RL_AFTER ? from : '', role: 'front' };
+      if (sc.f && t < A + RL_AFTER) {
+        W[from] = { kind: 'F', esc: true, tgt: rlyBehind(to, function (n2) {
+          var tt = (n2 - sc.t0) / 1000;
+          return tt < A ? g0 + (RL_NEAR - g0) * rlyEase(tt / A) : RL_NEAR;
+        }), inMs: 700, outMs: 1200, bat: t < A, pair: to, role: 'rear' };
+      }
+      free.push({ k: 'hand', r: r, t: t });
+    });
+    // 3) 대기 중(출발 대기) 바통: 나란히 달리기(에스코트) 또는 보낸 주자가 든다. 전달된 바통: 받는 주자가 든다.
+    rows.forEach(function (r) {
+      if (r.mode === 'hold') {
+        if (r.rel || now >= r.until) { r.mode = 'gone'; return; }
+        if (N[r.to]) cnt[r.to] = (cnt[r.to] || 0) + 1;
+        return;
+      }
+      if (r.mode !== 'pend') return;
+      var nf = N[r.from], nr = N[r.to];
+      if (nf) {
+        cnt[r.from] = (cnt[r.from] || 0) + 1;
+        if (!still && !used[r.from]) {
+          if (nf.mover && nr && nr.mover && !used[r.to] && r.from !== r.to) {
+            used[r.from] = 1; used[r.to] = 1;
+            W[r.from] = { kind: 'F', esc: true, tgt: rlyBehind(r.to, function () { return RL_ESC; }), inMs: 700, outMs: 1200, bat: false, pair: r.to, role: 'rear' };
+            W[r.to] = { kind: 'R', esc: true, tgt: null, inMs: 0, outMs: 0, bat: false, pair: r.from, role: 'front' };
+          }
+        }
+      } else if (nr) aside[r.to] = (aside[r.to] || 0) + 1;
+    });
+    // 4) 배우(override) 갱신
+    Object.keys(W).forEach(function (name) {
+      if (!N[name]) return;
+      var w = W[name], o = RLY.ov[name];
+      if (!o) o = RLY.ov[name] = { t0: now, tIn: now, tOut: 0, w0: 0 };
+      else if (o.tOut) { var cw = rlyWeight(o, now); o.tOut = 0; o.tIn = now - (o.inMs || 0) * cw; }
+      o.tgt = w.tgt; o.inMs = w.inMs; o.outMs = w.outMs; o.esc = w.esc;
+    });
+    Object.keys(RLY.ov).forEach(function (name) {
+      var o = RLY.ov[name];
+      if (!W[name] && !o.tOut) { o.w0 = rlyWeight(o, now); o.tOut = now; }
+      if (!N[name] || (o.tOut && (!o.outMs || now - o.tOut >= o.outMs))) { delete RLY.ov[name]; rlyActorDrop(name); }
+    });
+    var f = SESS.focus;
+    Object.keys(RLY.ov).forEach(function (name) {
+      var o = RLY.ov[name], n = N[name], nat = rlyNat(name, now), w = rlyWeight(o, now), t = (o.tgt && o.tgt(now)) || nat;
+      var pos = { x: nat.x + (t.x - nat.x) * w, y: nat.y + (t.y - nat.y) * w }, src = w >= 0.5 ? t : nat;
+      pos.dx = src.dx; pos.lane = src.lane; pos.u = src.u;
+      cur[name] = pos;
+      var a = rlyActor(name), fl = pos.dx < -0.05 ? -1 : 1;
+      a.body.setAttribute('transform', 'translate(' + pos.x.toFixed(1) + ' ' + pos.y.toFixed(1) + ')');
+      if (a.fl !== fl) {
+        a.fl = fl;
+        a.fi.setAttribute('transform', fl > 0 ? 'translate(-20 ' + (-T.k * 20.5) + ') scale(' + T.k + ')' : 'translate(20 ' + (-T.k * 20.5) + ') scale(' + (-T.k) + ' ' + T.k + ')');
+        a.sl.hand.setAttribute('transform', 'translate(' + (fl * RL_HAND[0]) + ' ' + RL_HAND[1] + ')');
+        a.sl.bn.setAttribute('transform', 'translate(' + (fl * 9) + ' -9)');
+      }
+      var ww = W[name], tot = (cnt[name] || 0) + (ww && ww.bat ? 1 : 0);
+      slotSet(a.sl, tot > 0, tot, false);
+      a.body.classList.toggle('is-dim', !!f && f !== n.person);
+      a.bub.g.classList.toggle('is-dim', !!f && f !== n.person);
+      a.bub.g.classList.toggle('is-me', !!f && f === n.person);
+    });
+    // 배우 말풍선: 구간별 여섯 변형. 나란히 달리는 한 쌍은 뒤 주자는 뒤쪽, 앞 주자는 앞쪽으로 갈라 겹치지 않게 한다.
+    Object.keys(cur).forEach(function (name) {
+      var pos = cur[name], a = RLY.act[name], w = a.bub.w, v = TK_VARS[tkMoverVar(pos.lane, pos.u)], box = tkMoverBox(v, w, pos.lane);
+      var ww = W[name];
+      if (ww && ww.role && ww.pair && cur[ww.pair]) {
+        var pp = cur[ww.pair], front = ww.role === 'front' ? pos : pp;
+        if (Math.abs(front.dx) >= 0.05) a.bub.d = front.dx > 0 ? 1 : -1;
+        var d = a.bub.d, g = Math.min(RL_ESC, Math.hypot(pos.x - pp.x, pos.y - pp.y));
+        if (ww.role === 'rear') box.x = d > 0 ? g - 18 - w : -(g - 18); else box.x = d > 0 ? -14 : -w + 14;
+      }
+      box.x = tkClamp(box.x, 6 - pos.x, T.vw - 6 - w - pos.x);
+      rlyBubSet(a.bub, box, v.side, pos.x, pos.y);
+    });
+    // 5) 원래 노드: 배우가 있으면 숨기고, 없으면 바통 자리를 갱신
+    Object.keys(N).forEach(function (name) {
+      var n = N[name], ovd = !!RLY.ov[name];
+      rlyHide(n, ovd);
+      if (ovd) return;
+      var c = cnt[name] || 0, as = aside[name] || 0;
+      n.slots.forEach(function (sl) { slotSet(sl, c > 0, c, c === 0 && as > 0); });
+    });
+    RLY.cur = cur;
+    // 6) 자유 바통(건네는 중·곁에 뜬 것·떨어지는 것)과 파동
+    var fi = 0, hp = function (name) {
+      var c = cur[name] || rlyNat(name, now);
+      if (!c) return null;
+      var sx = c.dx < -0.05 ? -1 : 1;
+      return { x: c.x + sx * RL_HAND[0], y: c.y + RL_HAND[1], sx: sx, bx: c.x, by: c.y };
+    };
+    free.forEach(function (e) {
+      var r = e.r, sc = r.sc, t = e.t, A = sc.A;
+      if (e.k === 'drop') {
+        if (!sc.h0) sc.h0 = hp(sc.holder); // 떨어뜨린 자리는 처음 손 위치에 고정한다(보낸 주자는 계속 달린다)
+        var h0 = sc.h0;
+        if (!h0) return;
+        var fall = Math.min(1, t / 0.5), op = t < 0.9 ? 1 : Math.max(0, 1 - (t - 0.9) / 0.7);
+        rlyFree(fi++, h0.x, h0.y + 24 * fall * fall, 320 * Math.min(1, t / 0.6) * h0.sx, op);
+        return;
+      }
+      var hr = hp(r.to);
+      if (!hr) return;
+      if (t < A) {
+        if (sc.f || sc.sf) return; // 보낸 주자 손의 바통은 배우 자리·제자리 바통 자리가 그린다
+        rlyFree(fi++, hr.bx + hr.sx * 34, hr.by - 30, 0, 1); // 콘솔이 보낸 바통은 받는 주자 옆에 떠 있다
+      } else if (t < A + 0.3) {
+        var k = (t - A) / 0.3, hf = sc.f || sc.sf ? hp(r.from) : null;
+        var sx0 = hf ? hf.x : hr.bx + hr.sx * 34, sy0 = hf ? hf.y : hr.by - 30;
+        rlyFree(fi++, sx0 + (hr.x - sx0) * rlyEase(k), sy0 + (hr.y - sy0) * rlyEase(k) - 8 * Math.sin(Math.PI * k), 0, 1);
+      } else if (!sc.ring) {
+        sc.ring = true;
+        RLY.rings.push({ t0: now, x: hr.x, y: hr.y, el: sv('circle', { 'class': 'tk-ring', r: '6', opacity: '0' }) });
+        RLY.lyrT.appendChild(RLY.rings[RLY.rings.length - 1].el);
+      }
+    });
+    RLY.nfb = fi;
+    for (; fi < RLY.fb.length; fi++) RLY.fb[fi].setAttribute('visibility', 'hidden');
+    RLY.rings = RLY.rings.filter(function (rg) {
+      var k = (now - rg.t0) / 800;
+      if (k >= 1) { if (rg.el.parentNode) rg.el.parentNode.removeChild(rg.el); return false; }
+      rg.el.setAttribute('cx', rg.x.toFixed(1)); rg.el.setAttribute('cy', rg.y.toFixed(1));
+      rg.el.setAttribute('r', (6 + 24 * rlyEase(k)).toFixed(1)); rg.el.setAttribute('opacity', (0.95 * (1 - k)).toFixed(2));
+      return true;
+    });
+  }
+  function rlyWeight(o, now) {
+    if (o.tOut) return o.outMs ? o.w0 * (1 - rlyEase((now - o.tOut) / o.outMs)) : 0;
+    return o.inMs ? rlyEase((now - o.tIn) / o.inMs) : 1;
+  }
+
   // 트랙 아래: 사람 칩(누르면 그 사람의 주자만 밝게) + 고른 사람의 세션 줄. 고른 사람은 다시 그려도 유지한다(SESS.focus).
   var SESS = { focus: '' };
   function timeEl(r, k) {
@@ -5278,7 +5759,7 @@
         el.classList.toggle('is-me', !!f && el.getAttribute('data-p') === f);
       });
       clear(detail);
-      if (!f) { add(detail, h('p', { class: 'bt-hint', text: '사람을 누르면 그 사람의 주자만 밝게 남고, 세션별 활동·등록 시각과 복사 버튼이 여기 나옵니다. 달리는 중인 주자는 자기 레인을 돌고, 바통 대기·신호 없음은 제자리에 있습니다.' })); return; }
+      if (!f) { add(detail, h('p', { class: 'bt-hint', text: '사람을 누르면 그 사람의 주자만 밝게 남고, 세션별 활동·등록 시각과 복사 버튼이 여기 나옵니다. 달리는 중인 주자는 자기 레인을 돌고, 잠시 멈춤·신호 없음은 제자리에 있습니다. 바통은 최근 메시지입니다: 보내면 받을 주자 옆에서 나란히 달리다가 전달되면 건네고, 받은 주자는 처리할 때까지 들고 있습니다.' })); return; }
       by[f].forEach(function (r) {
         var nm = h('code', { class: 'sname', text: r.name });
         add(detail, h('div', { class: 'bt-sfrow' }, [
@@ -5541,7 +6022,7 @@
     ]);
     var body = h('div', { class: 'bt-rel-list', 'aria-busy': 'true' }, [h('p', { class: 'bt-hint', text: '불러오는 중…' })]);
     mount(h('div', null, [head, h('div', { class: 'bt-strip', 'aria-hidden': 'true' }), h('main', { class: 'bt-page is-releases', id: 'r-main' }, [
-      h('div', { class: 'bt-ph' }, [h('h1', { text: '릴리스 노트' }), h('p', { text: '플러그인 버전별로 새로 생기거나 바뀐 내용입니다.' })]),
+      h('div', { class: 'bt-ph' }, [h('h1', { text: '릴리스 노트' }), h('p', { text: '버전별로 새로 생기거나 바뀐 내용입니다. 웹 콘솔만 바뀐 버전은 서버에만 반영되고 플러그인 업데이트가 필요 없습니다.' })]),
       body
     ])]));
     window.scrollTo(0, 0);

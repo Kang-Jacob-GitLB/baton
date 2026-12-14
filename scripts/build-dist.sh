@@ -6,9 +6,10 @@
 #   scripts/build-dist.sh --update               빌드 결과로 plugin/baton/dist.sha256 을 덮어쓴다(릴리스 때만).
 # DIR 기본: --verify 는 임시 폴더(끝나면 지움), 그 밖에는 <저장소>/dist/<버전>. DIR 을 주면 바이너리 5개와 dist.sha256 이 그 안에 남는다.
 # GO: go 경로(기본 PATH 의 go). 버전이 GOVERSION 과 다르면 실패한다. RELEASE=1: 작업 트리가 깨끗하고 main 일 때만 빌드한다.
-# 버전은 plugin.json 의 version 이 단일 출처다. Windows 런처(libexec/baton.exe)는 scripts/build-launcher.sh 가 빌드한다.
+# 버전은 plugin.json 의 version 이 단일 출처다. 빌드 태그는 쓰지 않는다(웹 콘솔 자산은 서버 바이너리에만 들어가므로 콘솔만 바뀌면 이 해시는 변하지 않는다). Windows 런처(libexec/baton.exe)는 scripts/build-launcher.sh 가 빌드한다.
 prog=build-dist
 embed_commit=0
+gotags=
 . "$(dirname "$0")/build-common.sh"
 
 mode=build

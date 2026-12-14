@@ -40,6 +40,10 @@ var consoleAssets = map[string]string{
 
 func serveConsoleAsset(name string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if !console.Available {
+			writeErr(w, errf(http.StatusNotFound, "console_unavailable", "이 빌드에는 웹 콘솔이 없다"))
+			return
+		}
 		b, err := fs.ReadFile(console.FS(), name)
 		if err != nil {
 			writeErr(w, errf(http.StatusNotFound, "not_found", "없는 경로"))
@@ -88,13 +92,14 @@ func (s *Server) handleConsoleInfo(w http.ResponseWriter, r *http.Request) {
 	if c == "" {
 		c = "unknown"
 	}
-	b, _ := json.Marshal(map[string]string{
+	b, _ := json.Marshal(map[string]any{
 		"server_url":  "https://" + r.Host,
 		"ca_sha256":   s.CAFingerprint(),
 		"marketplace": "Kang-Jacob-GitLB/baton",
 		"plugin":      "baton@baton",
 		"version":     v,
 		"commit":      c,
+		"console":     console.Available,
 	})
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Write(b)

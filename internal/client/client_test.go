@@ -327,6 +327,21 @@ func TestTakeCarryFallbackSingleConsumer(t *testing.T) {
 	}
 }
 
+// 선점 중인 .claim 파일(다른 소비자가 이름을 바꿔 둔 것)은 후보가 아니다. 그것까지 집으면 같은 인계를 두 번 가져간다.
+func TestTakeCarryIgnoresClaimFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := SaveCarry(dir, 0, Carry{OldSID: "alice-old", TranscriptDir: "/p"}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "carry", "nopid-alice-old.json")
+	if err := os.Rename(p, p+".claim"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := TakeCarry(dir, 0, "/p", time.Now()); ok {
+		t.Fatal("다른 소비자가 선점한 .claim 파일을 가져갔다")
+	}
+}
+
 func TestGCStale(t *testing.T) {
 	dir := t.TempDir()
 	age := func(p string, d time.Duration) {

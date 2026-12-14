@@ -314,7 +314,8 @@ func TakeCarry(dataDir string, pid int, dir string, now time.Time) (Carry, bool)
 	var found Carry
 	n := 0
 	for _, e := range ents {
-		if !strings.HasPrefix(e.Name(), "nopid-") {
+		// 다른 소비자가 선점해 둔 nopid-*.json.claim 은 건너뛴다(집으면 같은 인계를 두 번 가져간다).
+		if !strings.HasPrefix(e.Name(), "nopid-") || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
 		p := filepath.Join(carryDir(dataDir), e.Name())

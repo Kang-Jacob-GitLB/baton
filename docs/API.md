@@ -386,11 +386,12 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 | 경로 | 응답 |
 |---|---|
 | `GET /console` | 308 → `/console/` |
-| `GET /console/`, `GET /console/invite`, `GET /console/reset`, `GET /console/guide`(로그인 없이 보는 구조 안내), `GET /console/releases`(로그인 없이 보는 플러그인 버전별 릴리스 노트) | `index.html` (`text/html; charset=utf-8`) |
+| `GET /console/`, `GET /console/invite`, `GET /console/reset`, `GET /console/guide`(로그인 없이 보는 구조 안내), `GET /console/releases`(로그인 없이 보는 서버(콘솔) 버전별 릴리스 노트) | `index.html` (`text/html; charset=utf-8`) |
 | `GET /console/static/app.js`, `app.css` | `text/javascript; charset=utf-8`, `text/css; charset=utf-8` |
 | `GET /console/static/releases.json` | `application/json; charset=utf-8`. 릴리스 노트 데이터 `{"releases":[{"version","date","title","items":[{"kind":"new\|change\|fix","text"}]}]}`, 최신 버전이 먼저. 콘솔은 첫 버전을 브라우저 `localStorage`(`baton.releases.seen`)의 마지막으로 본 버전과 비교해 더 새로우면 릴리스 노트 링크에 점을 단다 |
 | `GET /console/static/fonts/<이름>.woff2` (`barlow-condensed-700`·`-800`, `noto-sans-kr-400`·`-500`·`-700`) | `font/woff2`. 서브셋 글꼴(SIL OFL 1.1, 출처·라이선스·범위는 `internal/console/static/fonts/README.md`) |
 | 그 밖의 `/console/**` (허용 목록 밖, 디렉터리 포함) | 404 `not_found` |
+| 위 정적 경로 전부 — 콘솔 자산 없이 빌드한 서버(`-tags console` 없음, `baton serve --no-console`) | 404 `console_unavailable`. `/v1`·`/dist`·`/console/api/*` 는 그대로 동작한다 |
 
 ### 로그인·세션 엔드포인트
 **비밀번호 규칙**: 10~128바이트(UTF-8), 아이디를 포함하면 안 된다(대소문자 무시). 어기면 400 `weak_password`(코드·토큰은 소모하지 않는다). 서버에는 `pbkdf2-sha256$600000$<b64 salt>$<b64 hash>`(SHA-256, 600000회, 16바이트 salt)만 저장하고 관리자도 알 수 없다. 해시 계산은 DB 트랜잭션 밖에서 하고 동시 계산은 2건으로 제한한다(초과하면 429 `rate_limited`, 실패로 세지 않는다). 없는 아이디·비밀번호 미설정도 같은 비용의 더미 해시를 계산한다. `id` 는 앞뒤 공백을 지우고 소문자로 바꿔 쓴다.
@@ -399,7 +400,7 @@ Windows 런처(`libexec/baton.exe`)는 본 바이너리와 따로 버전을 매�
 
 | 메서드·경로 | 세션 | 요청 | 응답 |
 |---|---|---|---|
-| `GET /console/api/info` | 없음 | - | 200 `{"server_url":"https://<Host>","ca_sha256","marketplace","plugin","version","commit"}` 모두 공개 값. `commit` 은 서버 빌드 커밋의 short sha 이고, 빌드 때 주입되지 않았으면 `"unknown"`(재현 빌드 결과와 대조하는 용도, docs/SERVER.md 의 재현 빌드 검증 절). 구조 안내 페이지가 서버 버전을 보여 줄 때 쓴다. |
+| `GET /console/api/info` | 없음 | - | 200 `{"server_url":"https://<Host>","ca_sha256","marketplace","plugin","version","commit","console"}` 모두 공개 값. `version` 은 서버(콘솔) 버전으로 `releases.json` 맨 앞 항목이다(PC용 본 바이너리 버전 `plugin.json` 과 따로 간다). `console` 은 이 서버 바이너리에 콘솔 자산이 들어 있는지(true·false). `commit` 은 서버 빌드 커밋의 short sha 이고, 빌드 때 주입되지 않았으면 `"unknown"`(재현 빌드 결과와 대조하는 용도, docs/SERVER.md 의 재현 빌드 검증 절). 구조 안내 페이지가 서버 버전을 보여 줄 때 쓴다. |
 | `POST /console/api/login` | 없음 | `{"id","password"}` | 200 `{"person","csrf","expires_at"}` + 쿠키. 401 `invalid_credentials`(없는 id·틀린 비밀번호·비밀번호 미설정·비활성화된 사람·관리자 id 를 구분하지 않는다. **활성 토큰이 없어도 로그인된다**). 옛 `{"token"}` 본문은 400 `invalid_request`. 실패 감사 `console.login_fail` 1분 1행 묶음 |
 | `POST /console/api/login/setup` | 없음 | `{"id","token","password"}` | 비밀번호가 아직 없는 기존 사용자의 첫 설정. 토큰은 그 id 의 활성 토큰이어야 한다(아니면 401 `invalid_credentials`; **토큰 확인 뒤에** 비밀번호가 이미 있으면 409 `password_exists`). 200 login 과 같은 응답 + 쿠키. 그 사람의 다른 콘솔 세션은 지운다. 토큰은 유지 |
 | `POST /console/api/invite/peek` | 없음 | `{"code":"bti_.../btr_..."}` | 코드를 소모하지 않고 초대받은 아이디를 돌려준다(초대·재설정 화면이 아이디 칸을 미리 채운다). 200 `{"person","kind"}`. `kind=join` 일 때만 `"runners_taken":[3,17,...]`(이미 쓰이는 러너 번호, **번호만** — 누가 쓰는지는 비인증 경로라 내려주지 않는다)가 붙고 `reset` 에는 없다. 무효 코드와 **비활성(퇴사) 사람의 초대**는 400 `invite_invalid`(redeem·reset 도 같다. 코드는 소모하지 않는다) + 감사 `invite.peek_fail`(redeem_fail 과 같은 진단 단서). 실패는 redeem 과 같은 IP 한도에 센다 |

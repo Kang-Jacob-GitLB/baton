@@ -1,10 +1,9 @@
-# PR 과 main 에서 도는 검사. main 보호 ruleset 이 아래 job 이름(go·scripts·reproducible)을 필수 검사로 요구한다.
+# main 으로 가는 PR 에서만 도는 검사(머지 뒤 main push 에서는 돌지 않는다). main 보호 ruleset 이 아래 job 이름(go·scripts·reproducible)을 필수 검사로 요구한다.
 # 저장소 밖 거부 목록이 필요한 scripts/check-public.sh 는 여기서 돌리지 않는다(로컬에서 커밋 전에 돈다).
 name: ci
 
 on:
   pull_request:
-  push:
     branches: [main]
 
 permissions:
@@ -34,8 +33,10 @@ jobs:
         run: |
           out=$(gofmt -l .)
           if [ -n "$out" ]; then echo "gofmt 가 필요한 파일:"; echo "$out"; exit 1; fi
-      - name: test
+      - name: test(PC용 빌드, 콘솔 없음)
         run: go test -race ./...
+      - name: vet·test(서버 빌드, -tags console)
+        run: go vet -tags console ./... && go test -race -tags console ./...
 
   scripts:
     runs-on: ubuntu-latest
@@ -60,5 +61,10 @@ jobs:
           cache: false
       - name: 본 바이너리 재현 빌드(dist.sha256)
         run: scripts/build-dist.sh --verify
+      - name: 서버 빌드(-tags console) 두 번 빌드해 같은지
+        run: |
+          SERVER_OUT="$RUNNER_TEMP/s1" scripts/build-server.sh
+          GOCACHE="$RUNNER_TEMP/gc2" SERVER_OUT="$RUNNER_TEMP/s2" scripts/build-server.sh
+          cmp "$RUNNER_TEMP/s1/baton-linux-amd64" "$RUNNER_TEMP/s2/baton-linux-amd64"
       - name: 런처 재현 빌드(baton.exe·launcher.sha256)
         run: GO="$(command -v go)" scripts/build-launcher.sh --verify
