@@ -44,7 +44,7 @@ func TestMigrateV3ToV4(t *testing.T) {
 		t.Fatalf("v4 마이그레이션: %v", err)
 	}
 	defer d.Close()
-	if SchemaVersion() != 10 {
+	if SchemaVersion() != 11 {
 		t.Fatalf("SchemaVersion = %d", SchemaVersion())
 	}
 	var person, via string

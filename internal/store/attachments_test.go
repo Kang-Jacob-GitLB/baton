@@ -213,7 +213,7 @@ func TestMigrateV9ToV10Large(t *testing.T) {
 	defer d.Close()
 	var v int
 	d.sql.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v)
-	if v != 10 {
+	if v != 11 {
 		t.Fatalf("버전 = %d", v)
 	}
 	var class string

@@ -384,6 +384,21 @@ var migrations = []string{
 		sha256 TEXT NOT NULL,
 		PRIMARY KEY(upload_id, idx)
 	);`,
+	// v11: 러너 캐릭터(0~RunnerCount-1, 한 번호는 한 사람). 추가만이라 옛 바이너리로 되돌릴 때는 schema_version 의 v11 행만
+	// 지우면 된다(docs/SERVER.md). runner 컬럼·persons_runner 인덱스는 둬도 된다(옛 코드의 INSERT·SELECT 가 컬럼을 명시한다).
+	// 가입을 마친 일반 사람(pw_hash<>'' · 관리자·비활성 제외)만 무작위로 배정한다. 사람 순번과 번호 순열을 임시 표에 한 번
+	// 물질화한 뒤 짝지어서, random() 이 행마다 다시 평가돼 번호가 겹치는 일이 없다. 37번째 사람부터는 NULL 로 남는다.
+	`ALTER TABLE persons ADD COLUMN runner INTEGER;
+	CREATE UNIQUE INDEX persons_runner ON persons(runner) WHERE runner IS NOT NULL;
+	CREATE TEMP TABLE runner_people AS
+		SELECT id, ROW_NUMBER() OVER (ORDER BY random()) AS n FROM persons WHERE pw_hash<>'' AND admin=0 AND disabled=0;
+	CREATE TEMP TABLE runner_nums AS
+		WITH RECURSIVE s(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM s WHERE i<35)
+		SELECT i, ROW_NUMBER() OVER (ORDER BY random()) AS n FROM s;
+	UPDATE persons SET runner=(SELECT rn.i FROM runner_people rp JOIN runner_nums rn ON rn.n=rp.n WHERE rp.id=persons.id)
+		WHERE id IN (SELECT id FROM runner_people);
+	DROP TABLE runner_people;
+	DROP TABLE runner_nums;`,
 }
 
 // SchemaVersion 은 현재 코드가 기대하는 스키마 버전이다.
@@ -421,6 +436,10 @@ func (d *DB) migrate() error {
 	// 조회용 보조 인덱스는 스키마 버전을 올리지 않고 매번 보장한다(옛 바이너리로 되돌려도 DB 를 거부당하지 않는다).
 	if _, err := d.sql.Exec(auxIndexes); err != nil {
 		return fmt.Errorf("보조 인덱스: %w", err)
+	}
+	// 비활성·관리자는 러너 번호를 갖지 않는다. v10 바이너리로 돌아가 있던 동안 비활성화·승격된 사람의 번호를 매번 정리한다.
+	if _, err := d.sql.Exec(`UPDATE persons SET runner=NULL WHERE runner IS NOT NULL AND (disabled=1 OR admin=1)`); err != nil {
+		return fmt.Errorf("러너 정리: %w", err)
 	}
 	return nil
 }
