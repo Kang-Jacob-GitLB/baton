@@ -154,6 +154,10 @@ func (t *Tx) DisablePerson(id string) (DisableResult, error) {
 	if r.Rooms, err = t.RemoveFromAllRooms(id); err != nil {
 		return r, err
 	}
+	// 러너 번호를 반납한다. 재활성화해도 되살리지 않고, 다시 가입(초대 redeem)할 때 새로 정한다.
+	if _, err = t.tx.Exec(`UPDATE persons SET runner=NULL WHERE id=?`, id); err != nil {
+		return r, err
+	}
 	return r, t.SetPassword(id, "")
 }
 
@@ -172,6 +176,7 @@ func (t *Tx) EnablePerson(id string) error {
 	if n, _ := r.RowsAffected(); n == 0 {
 		return fmt.Errorf("사람 %q 이 없다: %w", id, ErrNotFound)
 	}
+	// 러너는 되살리지 않는다: 비밀번호가 비어 있어 다시 가입(초대 redeem)해야 하고, 그때 배정받는다.
 	return nil
 }
 
@@ -195,7 +200,10 @@ func (t *Tx) SetPersonAdmin(id string, on bool) error {
 	if n, _ := r.RowsAffected(); n == 0 {
 		return fmt.Errorf("사람 %q 이 없다: %w", id, ErrNotFound)
 	}
-	return nil
+	if on { // 관리자는 팀원이 아니므로 러너 번호를 반납한다
+		_, err = t.tx.Exec(`UPDATE persons SET runner=NULL WHERE id=?`, id)
+	}
+	return err
 }
 
 // PersonRow 는 관리 화면의 사람 한 명이다. InviteStatus 는 가장 최근 가입 초대의 상태(없으면 "none")다.

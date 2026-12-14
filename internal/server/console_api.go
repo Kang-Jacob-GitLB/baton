@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,6 +166,19 @@ func (s *Server) handleConsoleChanges(w http.ResponseWriter, r *http.Request, c 
 		h.Write([]byte(cur))
 		for _, l := range live {
 			fmt.Fprintf(h, "|%d:%s", l.ID, s.sessionStatus(l, now))
+		}
+		// 러너 캐릭터를 바꾸면 cursor 도 바뀐다(사람 id 순).
+		runners, err := tx.Runners()
+		if err != nil {
+			return err
+		}
+		ids := make([]string, 0, len(runners))
+		for id := range runners {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			fmt.Fprintf(h, "|r:%s=%d", id, runners[id])
 		}
 		cur = hex.EncodeToString(h.Sum(nil)[:8])
 		return nil

@@ -239,7 +239,9 @@ func (s *Server) handleConsoleLogin(w http.ResponseWriter, r *http.Request) {
 				if err != nil {
 					return err
 				}
-				body = sessionBody(cs)
+				if body, err = sessionBody(tx, cs); err != nil {
+					return err
+				}
 				return tx.Audit(id, "console.login", "", ip, map[string]string{"via": "password"})
 			}
 		}
@@ -349,6 +351,9 @@ func (s *Server) handleConsoleSetup(w http.ResponseWriter, r *http.Request) {
 			aerr, release = errf(http.StatusConflict, "password_exists", "이미 비밀번호가 있다"), true
 			return nil
 		}
+		if err := tx.AssignRandomRunner(id); err != nil { // 마이그레이션 때 미가입이던 사람도 가입을 마치며 번호를 받는다
+			return err
+		}
 		ended, err := tx.DeleteConsoleSessionsByPerson(id)
 		if err != nil {
 			return err
@@ -357,7 +362,9 @@ func (s *Server) handleConsoleSetup(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		body = sessionBody(cs)
+		if body, err = sessionBody(tx, cs); err != nil {
+			return err
+		}
 		if err := tx.Audit(id, "password.set", id, ip, map[string]any{"via": "setup", "ended_sessions": ended}); err != nil {
 			return err
 		}
@@ -447,6 +454,7 @@ func (s *Server) handleConsoleInvitePeek(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var person, kind, reason string
+	var taken []int
 	if err := s.db.View(func(tx *store.Tx) (err error) {
 		if person, kind, reason, err = tx.InviteState(code); err != nil || reason != "" {
 			return err
@@ -455,6 +463,26 @@ func (s *Server) handleConsoleInvitePeek(w http.ResponseWriter, r *http.Request)
 			return err
 		} else if dis {
 			reason = "disabled" // 비활성화된 사람의 초대는 아이디도 알려 주지 않는다
+			return nil
+		}
+		if kind == store.InviteJoin { // 번호만 준다. 누가 쓰는지는 비인증 경로에 내리지 않는다
+			if taken, err = tx.TakenRunners(); err != nil {
+				return err
+			}
+			// 초대받은 본인의 번호는 뺀다: 그 번호를 그대로 고를 수 있어야 한다
+			own, has, err := tx.PersonRunner(person)
+			if err != nil {
+				return err
+			}
+			if has {
+				kept := taken[:0]
+				for _, n := range taken {
+					if n != own {
+						kept = append(kept, n)
+					}
+				}
+				taken = kept
+			}
 		}
 		return nil
 	}); err != nil {
@@ -468,7 +496,11 @@ func (s *Server) handleConsoleInvitePeek(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	release()
-	writeJSON(w, http.StatusOK, map[string]any{"person": person, "kind": kind})
+	body := map[string]any{"person": person, "kind": kind}
+	if kind == store.InviteJoin {
+		body["runners_taken"] = taken
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // handleConsoleRedeem 은 POST /console/api/invite/redeem {code, id, password} 다(가입 초대).
@@ -491,6 +523,7 @@ func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 		Code     string `json:"code"`
 		ID       string `json:"id"`
 		Password string `json:"password"`
+		Runner   *int   `json:"runner"` // 선택: 없으면 남은 번호 중 무작위
 	}
 	if !decodeMax(w, r, &req, maxConsoleBody) {
 		release()
@@ -500,6 +533,11 @@ func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 	if code == "" || id == "" || req.Password == "" {
 		release()
 		writeErr(w, errf(http.StatusBadRequest, "invalid_request", "code·id·password 가 필요하다"))
+		return
+	}
+	if req.Runner != nil && (*req.Runner < 0 || *req.Runner >= store.RunnerCount) {
+		release()
+		writeErr(w, errRunnerRange())
 		return
 	}
 	fail := func(reason string) {
@@ -561,6 +599,11 @@ func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 			txReason = rsn
 			return s.auditReject(tx, "anonymous", "invite.redeem_fail", "", ip, inviteFailDetail(rsn, store.InviteJoin, req.Code))
 		}
+		if req.Runner != nil { // 초대를 소모하기 전에 고른다: 선점됐으면 전체를 되돌려 초대를 남긴다
+			if err := tx.SetRunner(id, *req.Runner); err != nil {
+				return err
+			}
+		}
 		person, rsn, ok, err := tx.RedeemInvite(code, store.InviteJoin, ip)
 		if err != nil {
 			return err
@@ -568,6 +611,9 @@ func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			txReason = rsn
 			return s.auditReject(tx, "anonymous", "invite.redeem_fail", "", ip, inviteFailDetail(rsn, store.InviteJoin, req.Code))
+		}
+		if err := tx.AssignRandomRunner(person); err != nil {
+			return err
 		}
 		var revoked, ended int
 		if resp, revoked, ended, err = s.issueFresh(w, tx, person, ip); err != nil {
@@ -593,6 +639,12 @@ func (s *Server) handleConsoleRedeem(w http.ResponseWriter, r *http.Request) {
 		}
 		return tx.Audit(person, "console.login", "", ip, map[string]string{"via": "invite"})
 	})
+	if errors.Is(err, store.ErrRunnerTaken) {
+		release() // 자격 문제가 아니니 IP 실패 한도에 세지 않는다. 초대는 소모되지 않았다
+		clearSetCookie(w)
+		writeErr(w, errRunnerTaken())
+		return
+	}
 	if err != nil {
 		release()
 		clearSetCookie(w) // 롤백됐으니 쿠키를 내지 않는다
@@ -736,7 +788,9 @@ func (s *Server) handleConsoleReset(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		body = sessionBody(cs)
+		if body, err = sessionBody(tx, cs); err != nil {
+			return err
+		}
 		detail := map[string]any{"kind": store.InviteReset, "ended_sessions": ended}
 		if by, at, found, err := tx.InviteOrigin(code); err != nil {
 			return err

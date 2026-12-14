@@ -2,6 +2,8 @@ package server
 
 import (
 	"crypto/subtle"
+	"errors"
+	"fmt"
 	"mime"
 	"net/http"
 	"net/netip"
@@ -71,6 +73,7 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	api("POST /console/api/invite/peek", s.handleConsoleInvitePeek)
 	api("POST /console/api/invite/reset", s.handleConsoleReset)
 	api("GET /console/api/me", s.consoleAuth(s.handleConsoleMe, true))
+	api("POST /console/api/me/runner", s.consoleAuth(s.handleConsoleRunnerSet, false))
 	api("POST /console/api/logout", s.consoleAuth(s.handleConsoleLogout, false))
 	api("GET /console/api/tokens", s.consoleAuth(s.handleConsoleTokens, false))
 	api("POST /console/api/tokens", s.consoleAuth(s.handleConsoleTokenAdd, false))
@@ -81,6 +84,7 @@ func (s *Server) consoleRoutes(mux *http.ServeMux) {
 	api("POST /console/api/token/reissue", s.consoleAuth(s.handleConsoleReissue, false))
 	api("POST /console/api/password/change", s.consoleAuth(s.handleConsolePasswordChange, false))
 	api("GET /console/api/team", s.consoleAuth(s.handleConsoleTeam, false))
+	api("GET /console/api/team/runners", s.consoleAuth(s.handleConsoleTeamRunners, false))
 	api("GET /console/api/team/summary", s.consoleAuth(s.handleConsoleSummary, false))
 	api("GET /console/api/team/kpi", s.consoleAuth(s.handleConsoleKPI, false))
 	api("GET /console/api/team/sessions", s.consoleAuth(s.handleConsoleSessions, false))
@@ -247,8 +251,17 @@ func startConsole(w http.ResponseWriter, tx *store.Tx, person, tokenHash, ip str
 	return cs, nil
 }
 
-func sessionBody(cs store.ConsoleSession) map[string]any {
-	return map[string]any{"person": cs.Person, "csrf": cs.CSRF, "expires_at": fmtTime(cs.Expires)}
+// sessionBody 는 로그인·/me 응답 본문이다. runner 는 러너 캐릭터 번호이고 아직 없으면 null 이다.
+func sessionBody(tx *store.Tx, cs store.ConsoleSession) (map[string]any, error) {
+	body := map[string]any{"person": cs.Person, "csrf": cs.CSRF, "expires_at": fmtTime(cs.Expires), "runner": nil}
+	n, ok, err := tx.PersonRunner(cs.Person)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		body["runner"] = n
+	}
+	return body, nil
 }
 
 // issueFresh 는 사람의 옛 토큰·콘솔 세션을 모두 무효화하고 새 토큰 1개와 새 콘솔 세션을 만든다(redeem·reissue 공용).
@@ -267,7 +280,9 @@ func (s *Server) issueFresh(w http.ResponseWriter, tx *store.Tx, person, ip stri
 	if err != nil {
 		return
 	}
-	resp = sessionBody(cs)
+	if resp, err = sessionBody(tx, cs); err != nil {
+		return
+	}
 	resp["token"] = tok
 	resp["ca_sha256"] = s.CAFingerprint()
 	return
@@ -277,7 +292,75 @@ func (s *Server) issueFresh(w http.ResponseWriter, tx *store.Tx, person, ip stri
 func clearSetCookie(w http.ResponseWriter) { w.Header().Del("Set-Cookie") }
 
 func (s *Server) handleConsoleMe(w http.ResponseWriter, r *http.Request, c *reqCtx) {
-	writeJSON(w, http.StatusOK, sessionBody(c.cs))
+	var body map[string]any
+	err := s.db.View(func(tx *store.Tx) (err error) {
+		body, err = sessionBody(tx, c.cs)
+		return err
+	})
+	if err != nil {
+		internalErr(w, s.cfg.Logger, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// handleConsoleTeamRunners 는 GET /console/api/team/runners 다. 러너 번호가 있는 모든 사람의 번호를 준다(세션 없는 사람 포함).
+func (s *Server) handleConsoleTeamRunners(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	var m map[string]int
+	err := s.db.View(func(tx *store.Tx) (err error) {
+		m, err = tx.Runners()
+		return err
+	})
+	if err != nil {
+		internalErr(w, s.cfg.Logger, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"count": store.RunnerCount, "runners": m})
+}
+
+// handleConsoleRunnerSet 은 POST /console/api/me/runner {runner} 다. 남이 쓰는 번호면 409 runner_taken.
+func (s *Server) handleConsoleRunnerSet(w http.ResponseWriter, r *http.Request, c *reqCtx) {
+	var req struct {
+		Runner *int `json:"runner"`
+	}
+	if !decodeMax(w, r, &req, maxConsoleBody) {
+		return
+	}
+	if req.Runner == nil || *req.Runner < 0 || *req.Runner >= store.RunnerCount {
+		writeErr(w, errRunnerRange())
+		return
+	}
+	err := s.db.Update(func(tx *store.Tx) error {
+		from, had, err := tx.PersonRunner(c.person)
+		if err != nil {
+			return err
+		}
+		if err := tx.SetRunner(c.person, *req.Runner); err != nil {
+			return err
+		}
+		detail := map[string]any{"to": *req.Runner, "from": nil}
+		if had {
+			detail["from"] = from
+		}
+		return tx.Audit(c.person, "runner.change", c.person, c.ip, detail)
+	})
+	if errors.Is(err, store.ErrRunnerTaken) {
+		writeErr(w, errRunnerTaken())
+		return
+	}
+	if err != nil {
+		internalErr(w, s.cfg.Logger, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runner": *req.Runner})
+}
+
+func errRunnerTaken() *apiError {
+	return errf(http.StatusConflict, "runner_taken", "이미 다른 사람이 쓰는 러너 캐릭터다")
+}
+
+func errRunnerRange() *apiError {
+	return errf(http.StatusBadRequest, "invalid_request", fmt.Sprintf("runner 는 0~%d 정수여야 한다", store.RunnerCount-1))
 }
 
 func (s *Server) handleConsoleLogout(w http.ResponseWriter, r *http.Request, c *reqCtx) {

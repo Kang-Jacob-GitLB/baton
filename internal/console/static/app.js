@@ -66,7 +66,8 @@
     too_many_tokens: '활성 토큰이 가득 찼습니다. 쓰지 않는 PC 의 토큰을 먼저 회수하세요.',
     invalid_label: '라벨은 40자 이하로 쓰세요.',
     token_not_found: '이미 회수되었거나 없는 토큰입니다.',
-    person_disabled: '퇴사·비활성 처리된 사람이라 보낼 수 없습니다.'
+    person_disabled: '퇴사·비활성 처리된 사람이라 보낼 수 없습니다.',
+    runner_taken: '이미 다른 사람이 쓰는 러너입니다. 다른 러너를 골라 주세요.'
   };
 
   // ---- DOM 도우미 (createElement + textContent 만 사용) -------------------
@@ -786,15 +787,365 @@
     return s;
   }
   function logo(cls) { return logoMark(cls); }
-  // size: 생략=36px, 'sm'=28px, true|'lg'=52px. 색은 id 해시 mod 6.
+  // ---- 러너(도트 캐릭터) -----------------------------------------------------------
+  // 팀원마다 36종 중 하나를 쓴다. 번호 배정은 서버가 하고(S.runners: 사람→번호), 없으면 id 해시(FNV-1a mod 36)로 대신한다.
+  // 도트 2등신, 16x21 격자, 오른쪽을 본다. 자세: stand | run0 | run1 | hold0 | hold1 | crouch.
+  // 같은 (종, 자세)는 숨긴 <svg> 안의 <symbol> 하나로만 만들고(처음 쓸 때), 쓰는 곳은 <use> 로 찍는다.
+  var RUNNER = (function () {
+    var W = 16, H = 21, OUT = '#2a1f1b';
+    var SK = ['#f7d7b5', '#ecbc92', '#cf9468', '#8f5d3e'];
+    // 캐릭터 정의: 정체성은 머리·소품·팔레트, 몸 자세는 공유한다.
+    var C = [
+      { n: '스프린터', skin: SK[1], hair: '#2b2622', hs: 'short', hat: { t: 'band', c: '#c4502f' }, shirt: '#c4502f', pat: 'bib', pants: '#27324a', shoe: '#f2c230' },
+      { n: '발레리나', skin: SK[0], hair: '#6b3e26', hs: 'bun', shirt: '#f3a6bd', pat: 'plain', pants: '#f3a6bd', shoe: '#f7e0e8', blush: 1 },
+      { n: '고양이', skin: '#f2a654', ears: 'cat', earIn: '#f7c6c0', muzzle: '#fbe7cc', nose: '#d0606a', whisk: 1, hs: 'none', shirt: '#3d74b8', pat: 'stripe', acc: '#ffffff', pants: '#27324a', shoe: '#ffffff', limb: '#f2a654' },
+      { n: '곰', skin: '#9a6440', ears: 'bear', earIn: '#d9a77c', muzzle: '#d9a77c', nose: '#2a1f1b', hs: 'none', shirt: '#c4502f', pat: 'plain', pants: '#5a3a26', shoe: '#5a3a26', limb: '#9a6440' },
+      { n: '토끼', skin: '#f6f2ec', ears: 'bunny', earIn: '#f4b3c2', muzzle: '#ffffff', nose: '#e0708a', hs: 'none', shirt: '#f4b3c2', pat: 'plain', pants: '#c98aa0', shoe: '#ffffff', limb: '#f6f2ec', blush: 1 },
+      { n: '판다', skin: '#f8f6f2', ears: 'bear', earC: '#2a2a2a', earIn: '#2a2a2a', patch: 1, nose: '#2a1f1b', hs: 'none', shirt: '#5cae5c', pat: 'plain', pants: '#2a2a2a', shoe: '#2a2a2a', limb: '#2a2a2a' },
+      { n: '여우', skin: '#e2782f', ears: 'fox', earIn: '#ffffff', muzzle: '#ffffff', nose: '#2a1f1b', hs: 'none', shirt: '#2f6b45', pat: 'plain', pants: '#5b3a1e', shoe: '#2a1f1b', limb: '#e2782f' },
+      { n: '펭귄', skin: '#ffffff', face: 'peng', hs: 'none', nose: '#f29c20', shirt: '#26292f', pat: 'belly', acc: '#ffffff', pants: '#26292f', shoe: '#f29c20', limb: '#26292f', legC: '#f29c20' },
+      { n: '개구리', skin: '#79b94a', face: 'frog', hs: 'none', shirt: '#f2c230', pat: 'plain', pants: '#3f7a2a', shoe: '#3f7a2a', limb: '#79b94a', blush: 1 },
+      { n: '강아지', skin: '#e9c79a', ears: 'flop', earC: '#8a5a34', muzzle: '#fbf0de', nose: '#2a1f1b', hs: 'none', shirt: '#3d74b8', pat: 'plain', pants: '#8a5a34', shoe: '#ffffff', limb: '#e9c79a' },
+      { n: '로봇', skin: '#aab3bd', face: 'robot', hat: { t: 'antenna', c: '#d43a3a' }, hs: 'none', shirt: '#7d8894', pat: 'panel', acc: '#4fd3e0', pants: '#5d6772', shoe: '#3a424b', limb: '#aab3bd' },
+      { n: '외계인', skin: '#9bd56f', face: 'alien', hat: { t: 'antenna2', c: '#f2c230' }, hs: 'none', shirt: '#c9ced6', pat: 'plain', pants: '#8f96a3', shoe: '#5d6772', limb: '#9bd56f' },
+      { n: '우주인', skin: SK[1], hair: '#2b2622', hs: 'short', hat: { t: 'astro', c: '#f3f3f0' }, shirt: '#f3f3f0', pat: 'panel', acc: '#c4502f', pants: '#e2e2dc', shoe: '#9aa0a8', limb: '#f3f3f0' },
+      { n: '닌자', skin: SK[1], hs: 'none', hat: { t: 'ninja', c: '#2b2d38' }, shirt: '#2b2d38', pat: 'belt', acc: '#c4502f', pants: '#2b2d38', shoe: '#1c1d24', limb: '#2b2d38' },
+      { n: '기사', skin: SK[1], hs: 'none', hat: { t: 'knight', c: '#b9c0c8', c2: '#d43a3a' }, shirt: '#b9c0c8', pat: 'armor', acc: '#8a929c', pants: '#8a929c', shoe: '#5d6772', limb: '#b9c0c8' },
+      { n: '마법사', skin: SK[0], hair: '#e8e8e8', hs: 'short', hat: { t: 'wizard', c: '#5b3fa0', c2: '#f2c230' }, beard: '#eeeeee', shirt: '#5b3fa0', pat: 'robe', acc: '#f2c230', pants: '#5b3fa0', shoe: '#3a2870' },
+      { n: '해적', skin: SK[2], hair: '#2b2622', hs: 'short', hat: { t: 'bandana', c: '#c62f2f' }, eyes: 'patch', stache: '#2b2622', shirt: '#ffffff', pat: 'stripe', acc: '#27324a', pants: '#6b4a2e', shoe: '#2a1f1b' },
+      { n: '요리사', skin: SK[0], hair: '#6b3e26', hs: 'short', hat: { t: 'chef', c: '#ffffff' }, stache: '#6b3e26', shirt: '#ffffff', pat: 'coat', acc: '#c9c4ba', pants: '#2b2d38', shoe: '#2a1f1b' },
+      { n: '임금님', skin: SK[1], hair: '#7a4a2a', hs: 'short', hat: { t: 'crown', c: '#f2c230' }, beard: '#7a4a2a', shirt: '#b3262e', pat: 'cape', acc: '#ffffff', pants: '#5b3fa0', shoe: '#2a1f1b' },
+      { n: '공주', skin: SK[0], hair: '#f0c75a', hs: 'long', hat: { t: 'tiara', c: '#f2c230' }, shirt: '#b98ae0', pat: 'robe', acc: '#e7d2f7', pants: '#b98ae0', shoe: '#f3a6bd', blush: 1 },
+      { n: '뱀파이어', skin: '#e9e4ea', hair: '#1f1c22', hs: 'slick', fang: 1, shirt: '#1f1c22', pat: 'cape', acc: '#b3262e', pants: '#1f1c22', shoe: '#1f1c22' },
+      { n: '좀비', skin: '#9fb38a', hair: '#3e3a2e', hs: 'messy', eyes: 'sleepy', shirt: '#7b6d9a', pat: 'torn', acc: '#9fb38a', pants: '#4e5a6a', shoe: '#3a3530' },
+      { n: '카우보이', skin: SK[2], hair: '#5a3a22', hs: 'short', hat: { t: 'cowboy', c: '#a06a3a' }, stache: '#5a3a22', shirt: '#c4502f', pat: 'vest', acc: '#6b4a2e', pants: '#3d5a86', shoe: '#6b4a2e' },
+      { n: '소방관', skin: SK[1], hair: '#2b2622', hs: 'short', hat: { t: 'fire', c: '#d43a3a' }, shirt: '#2f3a52', pat: 'stripe', acc: '#f2c230', pants: '#2f3a52', shoe: '#1c1d24' },
+      { n: '경찰', skin: SK[2], hair: '#2b2622', hs: 'short', hat: { t: 'police', c: '#27324a', c2: '#f2c230' }, shirt: '#8fb4dc', pat: 'tie', acc: '#27324a', pants: '#27324a', shoe: '#1c1d24' },
+      { n: '의사', skin: SK[0], hair: '#3a2a20', hs: 'bob', eyes: 'glasses', shirt: '#ffffff', pat: 'coat', acc: '#4fa3a0', pants: '#4fa3a0', shoe: '#ffffff' },
+      { n: '야구선수', skin: SK[3], hair: '#1f1c1a', hs: 'short', hat: { t: 'cap', c: '#27324a' }, shirt: '#ffffff', pat: 'pin', acc: '#27324a', pants: '#ffffff', shoe: '#27324a' },
+      { n: '축구선수', skin: SK[1], hair: '#c9862f', hs: 'spiky', shirt: '#2f6b45', pat: 'stripe', acc: '#ffffff', pants: '#ffffff', shoe: '#2a1f1b', sock: '#2f6b45' },
+      { n: '해골', skin: '#f1ede2', face: 'skull', hs: 'none', shirt: '#2a2a2a', pat: 'ribs', acc: '#f1ede2', pants: '#2a2a2a', shoe: '#2a2a2a', limb: '#f1ede2' },
+      { n: '천사', skin: SK[0], hair: '#f0d27a', hs: 'curly', hat: { t: 'halo', c: '#f2c230' }, shirt: '#ffffff', pat: 'wing', acc: '#e6eef7', pants: '#ffffff', shoe: '#f2c230', blush: 1 },
+      { n: '도깨비', skin: '#e0604a', hair: '#2b2622', hs: 'messy', hat: { t: 'horns', c: '#f3e9c8' }, fang: 1, shirt: '#f2c230', pat: 'tiger', acc: '#2a1f1b', pants: '#f2c230', shoe: '#2a1f1b', limb: '#e0604a' },
+      { n: '산타', skin: SK[0], hair: '#ffffff', hs: 'short', hat: { t: 'santa', c: '#d43a3a', c2: '#ffffff' }, beard: '#ffffff', shirt: '#d43a3a', pat: 'belt', acc: '#2a1f1b', pants: '#d43a3a', shoe: '#2a1f1b', blush: 1 },
+      { n: '펑크', skin: SK[1], hair: '#ec4f9c', hs: 'mohawk', eyes: 'shades', shirt: '#2a2a2a', pat: 'zip', acc: '#c9c4ba', pants: '#3d4a5e', shoe: '#2a1f1b' },
+      { n: '개발자', skin: SK[1], hair: '#3a2a20', hs: 'short', hat: { t: 'beanie', c: '#4a5568', c2: '#c4502f' }, eyes: 'glasses', shirt: '#27324a', pat: 'hood', acc: '#3d4a6a', pants: '#3d4a5e', shoe: '#e6e6e6' },
+      { n: '무지개', skin: SK[0], hair: '#e94e4e', hs: 'rainbow', shirt: '#ffffff', pat: 'plain', pants: '#3d74b8', shoe: '#f2c230' },
+      { n: '눈사람', skin: '#f8fbff', face: 'snow', nose: '#f28a20', hs: 'none', hat: { t: 'tophat', c: '#26292f', c2: '#c4502f' }, shirt: '#f8fbff', pat: 'scarf', acc: '#c4502f', pants: '#f8fbff', shoe: '#26292f', limb: '#6b4a2e', legC: '#f8fbff' }
+    ];
+
+    function grid() { var g = []; for (var y = 0; y < H; y++) { g.push(new Array(W).fill(null)); } return g; }
+    function put(g, x, y, c) { if (x >= 0 && x < W && y >= 0 && y < H && c) g[y][x] = c; }
+    function rect(g, x0, y0, x1, y1, c) { for (var y = y0; y <= y1; y++) for (var x = x0; x <= x1; x++) put(g, x, y, c); }
+    function px(g, list, c) { for (var i = 0; i < list.length; i++) put(g, list[i][0], list[i][1], c); }
+    function shade(hex, k) {
+      var n = parseInt(hex.slice(1), 16), r = n >> 16, gg = (n >> 8) & 255, b = n & 255;
+      function f(v) { return Math.max(0, Math.min(255, Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k))); }
+      return '#' + ((1 << 24) + (f(r) << 16) + (f(gg) << 8) + f(b)).toString(16).slice(1);
+    }
+
+    // 몸: 자세별 팔·다리. pose: stand | run0 | run1 | hold0 | hold1 | crouch
+    // 2등신: 몸통 12~15, 반바지 16, 다리 17~18, 신발 19 (머리 4~11 과 같은 8줄)
+    function body(g, d, pose) {
+      var sh = d.shirt, ac = d.acc || shade(sh, -0.25), limb = d.limb || d.skin, legC = d.legC || limb, pants = d.pants, shoe = d.shoe;
+      var sock = d.sock || legC;
+      rect(g, 5, 12, 10, 15, sh);
+      var p = d.pat;
+      if (p === 'bib') { rect(g, 6, 13, 9, 14, '#ffffff'); put(g, 7, 13, '#2a1f1b'); put(g, 8, 13, '#2a1f1b'); }
+      else if (p === 'stripe') { rect(g, 5, 13, 10, 13, ac); rect(g, 5, 15, 10, 15, ac); }
+      else if (p === 'belt') { rect(g, 5, 15, 10, 15, ac); }
+      else if (p === 'belly') { rect(g, 7, 13, 10, 15, ac); }
+      else if (p === 'panel') { rect(g, 7, 13, 9, 14, ac); }
+      else if (p === 'armor') { rect(g, 5, 14, 10, 14, ac); put(g, 9, 13, '#e8ecf0'); }
+      else if (p === 'robe') { rect(g, 8, 12, 8, 15, ac); }
+      else if (p === 'coat') { rect(g, 8, 12, 8, 15, ac); put(g, 9, 13, '#c4502f'); }
+      else if (p === 'cape') { rect(g, 3, 12, 4, 16, ac === '#ffffff' ? '#b3262e' : ac); rect(g, 5, 12, 10, 12, d.acc === '#ffffff' ? '#ffffff' : sh); }
+      else if (p === 'torn') { put(g, 6, 15, null); put(g, 9, 15, null); put(g, 7, 13, ac); }
+      else if (p === 'vest') { rect(g, 5, 12, 6, 15, ac); rect(g, 10, 12, 10, 15, ac); }
+      else if (p === 'tie') { rect(g, 8, 12, 8, 14, ac); }
+      else if (p === 'pin') { rect(g, 6, 12, 6, 15, ac); rect(g, 9, 12, 9, 15, ac); }
+      else if (p === 'ribs') { rect(g, 6, 13, 9, 13, ac); rect(g, 6, 15, 9, 15, ac); }
+      else if (p === 'wing') { rect(g, 2, 12, 4, 14, ac); put(g, 3, 15, ac); }
+      else if (p === 'tiger') { put(g, 6, 13, ac); put(g, 9, 14, ac); put(g, 7, 15, ac); }
+      else if (p === 'scarf') { rect(g, 5, 12, 10, 12, ac); rect(g, 4, 13, 4, 14, ac); put(g, 8, 14, '#26292f'); }
+      else if (p === 'zip') { rect(g, 8, 12, 8, 15, ac); }
+      else if (p === 'hood') { rect(g, 4, 11, 5, 12, ac); put(g, 8, 13, '#e6e6e6'); }
+      rect(g, 5, 16, 10, 16, pants);
+      var hand = d.limb || d.skin;
+      if (pose === 'stand') {
+        put(g, 4, 12, sh); put(g, 4, 13, limb); put(g, 4, 14, hand);
+        put(g, 11, 12, sh); put(g, 11, 13, limb); put(g, 11, 14, hand);
+        rect(g, 6, 17, 7, 17, legC); rect(g, 8, 17, 9, 17, legC);
+        rect(g, 6, 18, 7, 18, sock); rect(g, 8, 18, 9, 18, sock);
+        rect(g, 5, 19, 7, 19, shoe); rect(g, 8, 19, 10, 19, shoe);
+      } else if (pose === 'run0' || pose === 'run1') {
+        var a = pose === 'run0';
+        if (a) { put(g, 11, 12, sh); put(g, 12, 12, limb); put(g, 13, 11, hand); put(g, 4, 12, sh); put(g, 3, 13, limb); put(g, 2, 14, hand); }
+        else { put(g, 11, 12, sh); put(g, 12, 13, limb); put(g, 13, 13, hand); put(g, 4, 12, sh); put(g, 3, 13, limb); put(g, 3, 14, hand); }
+        if (a) {
+          // 앞다리 뻗고 뒷다리 차올림
+          rect(g, 9, 17, 10, 17, legC); rect(g, 11, 18, 11, 18, sock); rect(g, 11, 19, 13, 19, shoe);
+          rect(g, 4, 17, 6, 17, legC); put(g, 3, 17, sock); rect(g, 1, 16, 2, 16, shoe); rect(g, 2, 17, 2, 17, shoe);
+        } else {
+          // 무릎 올리고 디딤발
+          rect(g, 8, 17, 11, 17, legC); put(g, 11, 18, sock); rect(g, 11, 18, 13, 18, shoe);
+          rect(g, 6, 17, 7, 17, legC); rect(g, 6, 18, 7, 18, sock); rect(g, 6, 19, 8, 19, shoe);
+        }
+      } else if (pose === 'hold0' || pose === 'hold1') {
+        var b = pose === 'hold0';
+        put(g, 11, 12, sh); put(g, 12, 13, limb); put(g, 12, 14, hand);
+        put(g, 4, 12, sh); rect(g, 2, 12, 3, 12, limb); put(g, 1, b ? 12 : 11, hand);
+        rect(g, 8, 17, 9, 17, legC); rect(g, 9, 18, 10, 18, sock); rect(g, 9, 19, 11, 19, shoe);
+        rect(g, 5, 17, 6, 17, legC); rect(g, 4, 18, 5, 18, sock); rect(g, 3, 19, 5, 19, shoe);
+      } else if (pose === 'crouch') {
+        put(g, 11, 12, sh); put(g, 12, 13, limb); put(g, 12, 14, hand);
+        put(g, 4, 12, sh); put(g, 4, 13, limb);
+        rect(g, 9, 17, 11, 17, legC); put(g, 11, 18, sock); rect(g, 11, 19, 13, 19, shoe);
+        rect(g, 4, 17, 6, 17, legC); put(g, 4, 18, sock); rect(g, 2, 19, 4, 19, shoe);
+      }
+    }
+
+    function head(g, d) {
+      var sk = d.skin, hr = d.hair, hs = d.hs;
+      // 귀(머리 뒤에 먼저)
+      var ec = d.earC || sk, ei = d.earIn || shade(sk, -0.2);
+      if (d.ears === 'cat' || d.ears === 'fox') { px(g, [[4, 3], [4, 4], [5, 4], [5, 5], [4, 5]], ec); px(g, [[10, 3], [10, 4], [9, 4], [9, 5], [10, 5]], ec); put(g, 4, 4, ei); put(g, 10, 4, ei); if (d.ears === 'fox') { put(g, 4, 3, '#2a1f1b'); put(g, 10, 3, '#2a1f1b'); put(g, 3, 4, ec); put(g, 11, 4, ec); } }
+      if (d.ears === 'bear') { rect(g, 3, 4, 5, 5, ec); rect(g, 10, 4, 12, 5, ec); put(g, 4, 4, ei); put(g, 11, 4, ei); }
+      if (d.ears === 'bunny') { rect(g, 5, 0, 6, 5, ec); rect(g, 8, 1, 9, 5, ec); rect(g, 5, 1, 5, 4, ei); rect(g, 8, 2, 8, 4, ei); }
+      // 얼굴 6~11, 정수리 5
+      rect(g, 4, 6, 11, 11, sk); rect(g, 5, 5, 10, 5, sk);
+      if (d.ears === 'flop') { rect(g, 3, 6, 4, 10, ec); rect(g, 3, 5, 5, 5, ec); }
+      // 얼굴 특수형
+      var f = d.face;
+      if (f === 'peng') { rect(g, 4, 5, 11, 11, '#26292f'); rect(g, 7, 7, 11, 11, '#ffffff'); rect(g, 6, 8, 6, 10, '#ffffff'); put(g, 9, 8, '#26292f'); put(g, 9, 9, '#26292f'); rect(g, 11, 9, 12, 9, d.nose); put(g, 8, 10, '#f6a5a5'); }
+      if (f === 'frog') { rect(g, 6, 3, 8, 5, sk); rect(g, 9, 3, 11, 5, sk); put(g, 7, 4, '#ffffff'); put(g, 10, 4, '#ffffff'); put(g, 8, 4, '#2a1f1b'); put(g, 11, 4, '#2a1f1b'); rect(g, 7, 10, 11, 10, '#3f7a2a'); }
+      if (f === 'robot') { rect(g, 4, 5, 11, 11, sk); rect(g, 6, 7, 11, 9, '#2b3440'); rect(g, 7, 8, 8, 8, '#4fd3e0'); rect(g, 10, 8, 11, 8, '#4fd3e0'); put(g, 3, 8, '#7d8894'); rect(g, 8, 10, 10, 10, '#7d8894'); }
+      if (f === 'alien') { rect(g, 3, 6, 12, 9, sk); rect(g, 7, 7, 8, 9, '#1c1d24'); rect(g, 10, 7, 11, 9, '#1c1d24'); put(g, 8, 7, '#ffffff'); put(g, 11, 7, '#ffffff'); put(g, 10, 11, '#3f7a2a'); }
+      if (f === 'skull') { rect(g, 7, 7, 8, 8, '#2a1f1b'); rect(g, 10, 7, 11, 8, '#2a1f1b'); put(g, 9, 9, '#2a1f1b'); px(g, [[7, 11], [9, 11], [11, 11]], '#9a9486'); }
+      if (f === 'snow') { put(g, 8, 8, '#26292f'); put(g, 10, 8, '#26292f'); px(g, [[11, 9], [12, 9], [13, 9]], d.nose); px(g, [[8, 10], [9, 11], [10, 11], [11, 10]], '#26292f'); }
+      // 머리카락
+      if (hs === 'short' || hs === 'bob' || hs === 'long' || hs === 'bun' || hs === 'spiky' || hs === 'slick') {
+        rect(g, 4, 4, 11, 5, hr); rect(g, 4, 6, 6, 6, hr); rect(g, 4, 7, 4, 8, hr);
+        if (hs !== 'slick') put(g, 11, 6, hr);
+      }
+      if (hs === 'slick') { put(g, 9, 6, hr); put(g, 10, 6, hr); put(g, 11, 6, hr); rect(g, 4, 9, 4, 9, hr); }
+      if (hs === 'bob') { rect(g, 3, 6, 5, 10, hr); }
+      if (hs === 'long') { rect(g, 3, 5, 4, 13, hr); rect(g, 5, 6, 5, 9, hr); }
+      if (hs === 'bun') { rect(g, 3, 2, 5, 3, hr); put(g, 4, 4, hr); }
+      if (hs === 'spiky') { px(g, [[4, 3], [6, 2], [6, 3], [8, 2], [8, 3], [10, 3], [3, 5]], hr); }
+      if (hs === 'curly') { rect(g, 4, 4, 11, 5, hr); px(g, [[3, 4], [5, 3], [7, 3], [9, 3], [11, 4], [3, 6], [3, 7], [4, 6], [5, 6], [3, 8], [12, 5]], hr); put(g, 11, 6, hr); }
+      if (hs === 'messy') { rect(g, 4, 4, 11, 5, hr); px(g, [[3, 5], [4, 3], [7, 3], [10, 3], [12, 5], [4, 6], [4, 7], [11, 6]], hr); }
+      if (hs === 'mohawk') { rect(g, 6, 1, 8, 4, hr); put(g, 9, 3, hr); put(g, 9, 4, hr); put(g, 5, 4, hr); }
+      if (hs === 'rainbow') { var rb = ['#e94e4e', '#f29c20', '#f2c230', '#5cb85c', '#3d74b8', '#8a5bd0']; rect(g, 4, 4, 11, 5, rb[0]); for (var i = 0; i < 6; i++) put(g, 3 + (i % 2), 4 + i, rb[i]); rect(g, 4, 3, 11, 3, rb[2]); rect(g, 5, 2, 10, 2, rb[4]); put(g, 11, 6, rb[1]); rect(g, 4, 6, 6, 6, rb[3]); }
+      // 눈·입 (특수 얼굴이 아니면)
+      var dark = '#2a1f1b';
+      if (!f) {
+        var e = d.eyes;
+        if (d.patch) { rect(g, 7, 8, 8, 9, '#2a2a2a'); rect(g, 10, 8, 11, 9, '#2a2a2a'); put(g, 8, 8, '#ffffff'); put(g, 11, 8, '#ffffff'); }
+        else if (e === 'shades') { rect(g, 6, 8, 11, 8, '#1c1d24'); put(g, 8, 9, '#1c1d24'); put(g, 10, 9, '#1c1d24'); put(g, 11, 9, '#1c1d24'); }
+        else if (e === 'sleepy') { put(g, 8, 9, dark); put(g, 10, 9, dark); put(g, 7, 8, shade(sk, -0.2)); }
+        else if (e === 'patch') { rect(g, 4, 7, 11, 7, dark); put(g, 8, 8, dark); put(g, 8, 9, dark); put(g, 10, 8, dark); put(g, 11, 8, dark); put(g, 10, 9, dark); put(g, 11, 9, dark); }
+        else { put(g, 8, 8, dark); put(g, 8, 9, dark); put(g, 10, 8, dark); put(g, 10, 9, dark); }
+        if (e === 'glasses') { rect(g, 7, 7, 11, 7, '#6f8fbf'); put(g, 9, 8, '#6f8fbf'); put(g, 7, 8, '#6f8fbf'); put(g, 11, 8, '#6f8fbf'); put(g, 8, 9, sk); put(g, 10, 9, sk); }
+        if (d.muzzle) { rect(g, 9, 10, 11, 11, d.muzzle); }
+        if (d.nose) { put(g, 11, 10, d.nose); }
+        if (d.whisk) { put(g, 12, 9, dark); put(g, 12, 11, dark); }
+        if (d.blush) { put(g, 7, 10, '#f08a8a'); }
+        if (d.beard) { rect(g, 6, 10, 11, 12, d.beard); put(g, 10, 10, sk); }
+        if (d.stache) { rect(g, 9, 10, 11, 10, d.stache); }
+        if (d.fang) { put(g, 9, 11, '#ffffff'); put(g, 11, 11, '#ffffff'); put(g, 10, 11, '#8f1f2a'); }
+      }
+      // 모자·소품
+      var ht = d.hat; if (!ht) return;
+      var c = ht.c, c2 = ht.c2 || shade(c, -0.3);
+      switch (ht.t) {
+        case 'band': rect(g, 4, 6, 11, 6, c); put(g, 3, 7, c); put(g, 2, 8, c); break;
+        case 'cap': rect(g, 4, 3, 11, 5, c); rect(g, 10, 5, 13, 5, shade(c, -0.25)); put(g, 7, 2, c); put(g, 8, 2, c); break;
+        case 'beanie': rect(g, 4, 3, 11, 5, c); rect(g, 4, 5, 11, 5, shade(c, 0.3)); rect(g, 7, 1, 8, 2, c2); break;
+        case 'crown': rect(g, 5, 3, 10, 4, c); px(g, [[5, 2], [7, 2], [8, 2], [10, 2]], c); put(g, 7, 3, '#d43a3a'); break;
+        case 'tiara': rect(g, 6, 4, 9, 4, c); put(g, 7, 3, c); put(g, 7, 3, '#e05a9a'); break;
+        case 'wizard': rect(g, 2, 5, 13, 5, c); rect(g, 4, 4, 11, 4, c); rect(g, 5, 3, 9, 3, c); rect(g, 6, 2, 8, 2, c); rect(g, 6, 1, 7, 1, c); put(g, 5, 0, c); put(g, 8, 3, c2); break;
+        case 'bandana': rect(g, 4, 4, 11, 6, c); put(g, 6, 5, '#ffffff'); put(g, 9, 4, '#ffffff'); put(g, 3, 6, c); put(g, 2, 7, c); put(g, 3, 7, c); break;
+        case 'chef': rect(g, 5, 1, 10, 5, c); rect(g, 4, 2, 11, 3, c); rect(g, 4, 5, 11, 5, '#e8e4dc'); break;
+        case 'antenna': rect(g, 7, 2, 7, 4, '#5d6772'); rect(g, 6, 1, 8, 1, c); put(g, 7, 0, c); break;
+        case 'antenna2': put(g, 6, 3, '#5d6772'); put(g, 6, 4, '#5d6772'); put(g, 10, 3, '#5d6772'); put(g, 10, 4, '#5d6772'); put(g, 5, 2, c); put(g, 11, 2, c); break;
+        case 'astro': rect(g, 3, 3, 12, 3, c); rect(g, 2, 4, 3, 12, c); rect(g, 12, 4, 13, 12, c); rect(g, 3, 12, 12, 12, c); put(g, 12, 6, '#bfe6f5'); put(g, 12, 5, '#ffffff'); break;
+        case 'ninja': rect(g, 4, 4, 11, 7, c); rect(g, 4, 10, 11, 11, c); rect(g, 4, 8, 6, 9, c); put(g, 8, 8, '#2a1f1b'); put(g, 10, 8, '#2a1f1b'); put(g, 3, 6, '#c4502f'); put(g, 2, 7, '#c4502f'); put(g, 4, 6, '#c4502f'); break;
+        case 'knight': rect(g, 4, 4, 11, 11, c); rect(g, 7, 8, 11, 8, '#2a1f1b'); put(g, 10, 10, shade(c, -0.25)); put(g, 11, 10, shade(c, -0.25)); rect(g, 6, 1, 8, 3, c2); put(g, 5, 2, c2); put(g, 4, 3, c2); break;
+        case 'cowboy': rect(g, 2, 5, 13, 5, c); rect(g, 5, 2, 10, 4, c); rect(g, 5, 4, 10, 4, shade(c, -0.3)); put(g, 7, 2, shade(c, -0.15)); put(g, 8, 2, shade(c, -0.15)); break;
+        case 'fire': rect(g, 4, 3, 11, 5, c); rect(g, 3, 5, 13, 5, shade(c, -0.25)); rect(g, 7, 3, 8, 4, '#f2c230'); break;
+        case 'police': rect(g, 4, 3, 11, 4, c); rect(g, 4, 5, 11, 5, '#ffffff'); rect(g, 10, 5, 13, 5, '#1c1d24'); put(g, 9, 4, c2); break;
+        case 'halo': rect(g, 5, 1, 10, 1, c); put(g, 4, 2, c); put(g, 11, 2, c); break;
+        case 'horns': put(g, 5, 3, c); put(g, 5, 2, c); put(g, 4, 1, c); put(g, 10, 3, c); put(g, 10, 2, c); put(g, 11, 1, c); break;
+        case 'santa': rect(g, 4, 3, 11, 4, c); rect(g, 5, 2, 9, 2, c); rect(g, 3, 3, 4, 4, c); put(g, 2, 5, c2); put(g, 2, 6, c2); rect(g, 4, 5, 11, 5, c2); break;
+        case 'tophat': rect(g, 3, 5, 12, 5, c); rect(g, 5, 1, 10, 4, c); rect(g, 5, 4, 10, 4, c2); break;
+      }
+    }
+
+    // 외곽선: 칠한 칸에 맞닿은 빈 칸(8방향)을 진한 선으로
+    function outline(g) {
+      var o = grid();
+      for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+        if (g[y][x]) { o[y][x] = g[y][x]; continue; }
+        var hit = false;
+        for (var dy = -1; dy <= 1 && !hit; dy++) for (var dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue;
+          if (Math.abs(dx) + Math.abs(dy) === 2) continue; // 4방향만: 계단형 선이 덜 두껍다
+          var yy = y + dy, xx = x + dx;
+          if (yy >= 0 && yy < H && xx >= 0 && xx < W && g[yy][xx]) { hit = true; break; }
+        }
+        if (hit) o[y][x] = OUT;
+      }
+      return o;
+    }
+
+    function build(idx, pose) {
+      var d = C[idx % C.length], g = grid();
+      body(g, d, pose || 'stand');
+      head(g, d);
+      if (pose === 'crouch') { var s = grid(); for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) if (g[y][x]) { var ny = y < 16 ? y + 1 : y, nx = y < 16 ? x + 1 : x; if (ny < H && nx < W) s[ny][nx] = g[y][x]; } g = s; }
+      return outline(g);
+    }
+    // 색별 path d 문자열(가로 연속 칸을 묶음)
+    function paths(idx, pose) {
+      var g = build(idx, pose), by = {}, order = [];
+      for (var y = 0; y < H; y++) {
+        var x = 0;
+        while (x < W) {
+          var c = g[y][x];
+          if (!c) { x++; continue; }
+          var x0 = x; while (x < W && g[y][x] === c) x++;
+          if (!by[c]) { by[c] = ''; order.push(c); }
+          by[c] += 'M' + x0 + ' ' + y + 'h' + (x - x0) + 'v1h-' + (x - x0) + 'z';
+        }
+      }
+      return order.map(function (c) { return { fill: c, d: by[c] }; });
+    }
+    return { C: C, paths: paths };
+  })();
+  var RUNNER_N = RUNNER.C.length;
+  var RN = { at: 0, busy: null, sig: '', hooks: Object.create(null) }; // hooks: 러너 맵이 바뀔 때 다시 그릴 화면들(이름 → 함수, false 를 돌려주면 해제)
+  var SPR_DEFS = null, SPR_MADE = {}, TINTS = {};
+  var POSES = { stand: ['stand'], crouch: ['crouch'], run: ['run0', 'run1'], hold: ['hold0', 'hold1'] };
+  function fnv32(s) {
+    var n = 2166136261, i;
+    for (i = 0; i < s.length; i++) n = Math.imul(n ^ s.charCodeAt(i), 16777619); // FNV-1a: 문자열 전체를 섞는다(첫 글자·글자 합이 같아도 갈린다)
+    return n >>> 0;
+  }
+  // 사람 → 러너 번호. 서버가 준 값이 우선이고, 없으면 해시로 대신한다.
+  function runnerOf(person) {
+    var r = S.runners ? S.runners[person] : null;
+    return typeof r === 'number' && r >= 0 && r < RUNNER_N ? r : fnv32(String(person || '')) % RUNNER_N;
+  }
+  function runnerName(k) { return RUNNER.C[k].n; }
+  // 얼굴 타일 바탕: 셔츠색을 78% 흰색 쪽으로 섞는다.
+  function runnerTint(k) {
+    if (!TINTS[k]) {
+      var n = parseInt(RUNNER.C[k].shirt.slice(1), 16);
+      var f = function (v) { return Math.round(v + (255 - v) * 0.78); };
+      TINTS[k] = 'rgb(' + f(n >> 16) + ',' + f((n >> 8) & 255) + ',' + f(n & 255) + ')';
+    }
+    return TINTS[k];
+  }
+  function sprId(k, pose) {
+    var id = 'rn-' + k + '-' + pose;
+    if (!SPR_MADE[id]) {
+      if (!SPR_DEFS) {
+        SPR_DEFS = sv('svg', { 'class': 'bt-sprdefs', 'aria-hidden': 'true', focusable: 'false', width: '0', height: '0' });
+        document.body.appendChild(SPR_DEFS);
+      }
+      var sy = sv('symbol', { id: id, viewBox: '0 0 16 21' });
+      RUNNER.paths(k, pose).forEach(function (p) { sy.appendChild(sv('path', { d: p.d, fill: p.fill })); });
+      SPR_DEFS.appendChild(sy);
+      SPR_MADE[id] = 1;
+    }
+    return id;
+  }
+  function sprUse(k, pose, cls) {
+    var o = { href: '#' + sprId(k, pose), width: '16', height: '21' };
+    if (cls) o['class'] = cls;
+    return sv('use', o);
+  }
+  // 자세 하나를 parent 에 그린다. 두 프레임 자세(run·hold)는 다리·팔 프레임을 CSS 애니메이션(.spr .fa/.fb)으로 번갈아 보인다.
+  function sprFill(parent, k, pose) {
+    var ps = POSES[pose];
+    if (ps.length === 1) { parent.appendChild(sprUse(k, ps[0])); return; }
+    var g = sv('g', { 'class': 'spr ' + pose });
+    g.appendChild(sprUse(k, ps[0], 'fa'));
+    g.appendChild(sprUse(k, ps[1], 'fb'));
+    parent.appendChild(g);
+  }
+  // 종 번호로 그린 전신 그림(16x21). 크기는 호출부 CSS 클래스로 정한다.
+  function sprFig(k, pose, cls) {
+    var s = sv('svg', { viewBox: '0 0 16 21', 'class': 'bt-fig' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', focusable: 'false', 'shape-rendering': 'crispEdges' });
+    sprFill(s, k, pose);
+    return s;
+  }
+  // 사람의 러너 전신 그림. 러너가 바뀌면 runnersRepaint 가 제자리에서 다시 채운다(data-rp·data-rpose).
+  function runnerFig(person, pose, cls) {
+    var s = sprFig(runnerOf(person), pose, cls);
+    s.setAttribute('data-rp', person);
+    s.setAttribute('data-rpose', pose);
+    s.setAttribute('data-rk', String(runnerOf(person)));
+    return s;
+  }
+  // 얼굴 타일: 머리 부분만 잘라 셔츠색 옅은 바탕 위에 둔다. 배경은 style 이 아니라 <rect fill> 이다.
+  function faceFill(el) {
+    var k = runnerOf(el.getAttribute('data-rp'));
+    clear(el);
+    var s = sv('svg', { viewBox: '1 -0.5 15 15', 'aria-hidden': 'true', focusable: 'false', 'shape-rendering': 'crispEdges' });
+    s.appendChild(sv('rect', { x: '1', y: '-0.5', width: '15', height: '15', fill: runnerTint(k) }));
+    s.appendChild(sv('use', { href: '#' + sprId(k, 'stand'), width: '16', height: '21' }));
+    el.appendChild(s);
+    el.setAttribute('data-rk', String(k));
+  }
+  // size: 생략=36px, 'sm'=28px, true|'lg'=52px. 장식이라 aria-hidden(이름은 옆 글자가 말한다).
   function avatar(id, size) {
     var s = String(id || '');
-    var n = 2166136261, i;
-    for (i = 0; i < s.length; i++) n = Math.imul(n ^ s.charCodeAt(i), 16777619); // FNV-1a: id 전체를 섞는다(첫 글자·글자 합이 같아도 색이 갈린다)
-    n = (n >>> 0) % 6;
     var sz = size === 'sm' ? ' is-sm' : (size ? ' is-lg' : '');
     if (!s) return h('span', { class: 'bt-av sys' + sz, 'aria-hidden': 'true' }, svg('shield'));
-    return h('span', { class: 'bt-av c' + n + sz, 'aria-hidden': 'true', text: s.charAt(0).toUpperCase() });
+    var el = h('span', { class: 'bt-av is-face' + sz, 'aria-hidden': 'true', 'data-rp': s });
+    faceFill(el);
+    return el;
+  }
+  // 러너 맵이 바뀌면 이미 그려진 얼굴·전신 그림을 제자리에서 갈아 끼운다(화면을 다시 만들지 않는다).
+  function runnersRepaint() {
+    Array.prototype.forEach.call(document.querySelectorAll('[data-rp]'), function (el) {
+      var k = runnerOf(el.getAttribute('data-rp'));
+      if (String(k) === el.getAttribute('data-rk')) return;
+      var pose = el.getAttribute('data-rpose');
+      if (pose) { clear(el); sprFill(el, k, pose); el.setAttribute('data-rk', String(k)); } else faceFill(el);
+    });
+    Object.keys(RN.hooks).forEach(function (k) { if (RN.hooks[k]() === false) delete RN.hooks[k]; });
+  }
+  // 러너 맵(GET /team/runners)을 받는다. 8초 안의 거듭된 호출은 건너뛴다(force 제외). 실패는 조용히 넘기고 해시 대체가 계속 쓰인다.
+  function runnersLoad(force) {
+    if (!S.person) return Promise.resolve();
+    if (RN.busy) return RN.busy;
+    if (!force && Date.now() - RN.at < 8000) return Promise.resolve();
+    var lg = S.lgen || 0;
+    // 결과: 성공 true, 실패 false(폴링이 실패한 주기의 커서를 확정하지 않게). 사람 id 가 키이므로 프로토타입 없는 객체에 담는다.
+    var pr = api('GET', '/team/runners').then(function (d) {
+      if (RN.busy === pr) RN.busy = null;
+      RN.at = Date.now();
+      if (!S.person || lg !== (S.lgen || 0)) return true;
+      var m = Object.assign(Object.create(null), d && d.runners && typeof d.runners === 'object' ? d.runners : {});
+      if (m[S.person] === undefined && typeof S.myRunner === 'number') m[S.person] = S.myRunner;
+      var sig = JSON.stringify(m);
+      S.runners = m;
+      if (sig !== RN.sig) { RN.sig = sig; runnersRepaint(); }
+      return true;
+    }, function () { if (RN.busy === pr) RN.busy = null; return false; });
+    RN.busy = pr;
+    return pr;
+  }
+  function runnersReset() { S.runners = null; S.myRunner = null; RN.sig = ''; RN.at = 0; RN.busy = null; }
+  // 받침이 있으면 a, 없으면 b(으로/로·은/는·을/를). 으로/로 는 ㄹ 받침을 받침 없음으로 본다.
+  function josa(w, a, b) {
+    var c = String(w || '').charCodeAt(String(w || '').length - 1) - 0xAC00;
+    if (c < 0 || c > 11171) return b;
+    var t = c % 28;
+    return t === 0 || (a === '으로' && t === 8) ? b : a;
   }
   var KIND = { info: '정보', question: '질문', handoff: '인계', reply: '답장', system: '시스템', mail: '메시지', console: '콘솔' };
   function kindBadge(k) {
@@ -834,6 +1185,12 @@
     if (typeof f === 'string') return { person: personOf(f), session: f };
     if (f && typeof f === 'object') return { person: f.person || '', session: f.session || '' };
     return { person: '', session: '' };
+  }
+  // 그림에 쓸 받는 사람 한 명: 확인한 사람이 있으면 그 사람, 아니면 첫 번째 받는 사람.
+  function receiverOf(m) {
+    var to = toInfo(m);
+    var acked = to.filter(function (t) { return t.r && t.r.acked_at; })[0];
+    return ((acked || to[0] || {}).person) || '';
   }
   // 받는 쪽: [{person, session, done}] (세션 단위)
   function toInfo(m) {
@@ -917,69 +1274,36 @@
       cancel.focus();
     });
   }
-  // 빈 상태 그림: 출발대에 웅크린 주자와 옆에 놓인 바통(장식, 텍스트 없음)
+  // 빈 상태 그림: 출발대에 웅크린 내 러너와 옆에 놓인 바통(장식, 텍스트 없음)
   function emptyArt() {
     var s = sv('svg', { viewBox: '0 0 88 62', 'aria-hidden': 'true', focusable: 'false' });
     s.appendChild(sv('rect', { x: 2, y: 46, width: 84, height: 14, rx: 4, 'class': 'floor' }));
     s.appendChild(sv('path', { d: 'M2 46 H86', 'class': 'line' }));
     s.appendChild(sv('path', { d: 'M14 46 L20 38 H25 L22 46 Z M26 46 L32 38 H37 L34 46 Z', 'class': 'block' }));
-    var r = sv('svg', { x: 12, y: 14, width: 28, height: 35, viewBox: '0 0 32 40', 'class': 'bt-runner is-crouch' });
-    r.appendChild(runnerG('crouch'));
+    // 중첩 svg 대신 <g transform>(16x21 격자를 26폭으로): CSS 가 중첩 svg 크기를 건드리지 못한다. runnersRepaint 가 같은 방식으로 갈아 끼운다.
+    var p0 = S.person || '';
+    var r = sv('g', { transform: 'translate(14 12) scale(1.625)', 'shape-rendering': 'crispEdges', 'data-rp': p0, 'data-rpose': 'crouch', 'data-rk': String(runnerOf(p0)) });
+    sprFill(r, runnerOf(p0), 'crouch');
     s.appendChild(r);
     s.appendChild(sv('rect', { x: 60, y: 39, width: 20, height: 6, rx: 3, 'class': 'stick' }));
     return s;
   }
-  // 주자 픽토그램(관절 뼈대). 자세·색·움직임은 CSS 클래스(.bt-runner.is-*)로만 정한다.
-  function runnerG(pose) {
-    var stick = pose === 'give' || pose === 'hurdle';
-    function leg(n) {
-      var l = sv('g', { 'class': 'lg l' + n });
-      l.appendChild(sv('path', { d: 'M14 22V30', 'class': 'b' }));
-      var k = sv('g', { 'class': 'kn' });
-      k.appendChild(sv('path', { d: 'M14 30V38', 'class': 'b' }));
-      l.appendChild(k);
-      return l;
-    }
-    function arm(n, withStick) {
-      var a = sv('g', { 'class': 'ar a' + n });
-      a.appendChild(sv('path', { d: 'M14 13V19', 'class': 'b' }));
-      var f = sv('g', { 'class': 'fa' });
-      f.appendChild(sv('path', { d: 'M14 19V24', 'class': 'b' }));
-      if (withStick) f.appendChild(sv('rect', { x: 12.6, y: 22.6, width: 3, height: 9, rx: 1.5, 'class': 'stick' }));
-      a.appendChild(f);
-      return a;
-    }
-    var all = sv('g', { 'class': 'all' });
-    all.appendChild(leg(2));
-    var up = sv('g', { 'class': 'up' });
-    up.appendChild(arm(2, false));
-    up.appendChild(sv('path', { d: 'M14 22V12', 'class': 'b' }));
-    up.appendChild(sv('circle', { cx: 14, cy: 7.2, r: 3.8, 'class': 'h' }));
-    up.appendChild(arm(1, stick));
-    all.appendChild(up);
-    all.appendChild(leg(1));
-    return all;
+  // 구간 막대 위의 러너(허들 구간은 보낸 사람이 달리고, 결승에는 받는 사람이 손을 뻗고 선다). 허들·건네기 전용 자세는 없어 run/hold 로 대신한다.
+  function legRun(person, pose, cls) {
+    if (!person) return null;
+    return h('span', { class: 'bt-leg__run' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true' }, runnerFig(person, pose));
   }
-  function runnerSvg(pose, cls, w, hh) {
-    var o = { viewBox: '0 0 32 40', 'class': 'bt-runner is-' + pose + (cls ? ' ' + cls : ''), 'aria-hidden': 'true', focusable: 'false' };
-    if (w) { o.width = w; o.height = hh; }
-    var s = sv('svg', o);
-    s.appendChild(runnerG(pose));
-    return s;
-  }
-  // 구간 막대 위를 달리는 주자(허들 넘기·결승)
-  function legRun(pose, cls) {
-    return h('span', { class: 'bt-leg__run' + (cls ? ' ' + cls : ''), 'aria-hidden': 'true' }, runnerSvg(pose));
-  }
-  // 인계 장면(메시지 상세): 뒤 주자가 바통을 내밀고 앞 주자가 받는다. 장식이다.
+  // 인계 장면(메시지 상세): 보낸 사람이 달려오며 바통을 내밀고 받는 사람이 손을 뻗어 기다린다. 장식이다.
   function passIdx(state) { return { pending: 0, delivered: 1, read: 2, acked: 3 }[state]; }
   function passScene(m) {
     if (passIdx(m.state) === undefined) return null;
-    var s = sv('svg', { viewBox: '0 0 66 40', 'aria-hidden': 'true', focusable: 'false' });
-    var a = sv('g', { 'class': 'bt-runner is-give' }); a.appendChild(runnerG('give'));
-    var b = sv('g', { 'class': 'bt-runner is-take', transform: 'translate(24 0)' }); b.appendChild(runnerG('take'));
-    s.appendChild(a); s.appendChild(b);
-    return s;
+    var from = fromInfo(m).person;
+    var to = receiverOf(m);
+    if (!from || !to) return null;
+    var b = sv('svg', { viewBox: '0 0 7 21', 'class': 'bt-pass__stick', 'aria-hidden': 'true', focusable: 'false', 'shape-rendering': 'crispEdges' });
+    b.appendChild(sv('rect', { x: 0, y: 13, width: 7, height: 3, fill: '#2a1f1b' }));
+    b.appendChild(sv('rect', { x: 1, y: 14, width: 5, height: 1, fill: '#f2c230' }));
+    return h('span', { class: 'bt-pass', 'aria-hidden': 'true' }, [runnerFig(from, 'run'), b, runnerFig(to, 'hold')]);
   }
   // 기록 칩: 상태와 보낸 날짜(기록체). 같은 정보는 상태 배지에 이미 있어 장식이다.
   function recordChip(m) {
@@ -989,7 +1313,10 @@
     return h('span', { class: 'bt-record' + (m.state === 'acked' ? ' is-acked' : ''), 'aria-hidden': 'true' }, [h('b', { text: (d.getMonth() + 1) + '.' + p2(d.getDate()) }), lab]);
   }
   function emptyState(title, hint, art) {
-    return h('div', { class: 'bt-empty' }, [art === 'route' ? runnerSvg('stand', null, 40, 50) : emptyArt(), h('b', { text: title }), hint ? h('p', { text: hint }) : null]);
+    return h('div', { class: 'bt-empty' }, [art === 'route' ? emptyRoute() : emptyArt(), h('b', { text: title }), hint ? h('p', { text: hint }) : null]);
+  }
+  function emptyRoute() {
+    return runnerFig(S.person || '', 'stand', 'is-route');
   }
   function skelList(n) {
     var kids = [];
@@ -1137,7 +1464,7 @@
   function draftPurgeOthers(person) { try { var mine = DRAFT_PREFIX + person + '|'; Object.keys(sessionStorage).forEach(function (k) { if (k.indexOf(DRAFT_PREFIX) === 0 && k.indexOf(mine) !== 0) sessionStorage.removeItem(k); }); } catch (x) { /* 저장소 불가: 무시 */ } }
   function sessionLost() {
     closeDialog();
-    S.person = null; S.csrf = null; S.people = null;
+    S.person = null; S.csrf = null; S.people = null; runnersReset();
     S.lgen = (S.lgen || 0) + 1; // 옛 요청의 응답이 지금 상태를 건드리지 못하게
     watchStop();
     if (CUR !== 'console') return;
@@ -1158,6 +1485,7 @@
     if (d && d.person) { S.person = d.person; draftPurgeOthers(d.person); } // 로그인·가입·재설정·me 어느 경로든 다른 사람의 초안은 지운다
     if (d && d.csrf) S.csrf = d.csrf;
     if (d && d.expires_at) S.expires = d.expires_at;
+    if (d && d.runner !== undefined) S.myRunner = typeof d.runner === 'number' ? d.runner : null; // 내 러너 번호(없으면 null → 해시 대체)
   }
   function pathId(s) { return encodeURIComponent(String(s)); }
 
@@ -1210,11 +1538,15 @@
         ready();
         if (!alive()) { busy = false; return; }
         if (!changed) { fin(true); return; }
+        // 누가 러너를 바꾸면 변경 커서도 바뀐다 → 러너 맵을 (스로틀 없이) 다시 받아 얼굴을 갱신한다. 맵을 못 받으면 커서를 확정하지 않아 다음 주기에 다시 시도한다.
+        var rl = runnersLoad(true);
         var r;
         try { r = onChange(); } catch (x) { fin(false); return; }
-        if (r && typeof r.then === 'function') {
-          r.then(function (ok) { if (ok !== false) { cursor = c; gap = false; } fin(ok !== false); }, function () { fin(false); });
-        } else { cursor = c; gap = false; fin(true); }
+        Promise.all([rl, r]).then(function (a) {
+          var ok = a[0] !== false && a[1] !== false;
+          if (ok !== false) { cursor = c; gap = false; }
+          fin(ok !== false);
+        }, function () { fin(false); });
       }, function () {
         if (cursor === null) gap = true;
         ready();
@@ -1601,7 +1933,7 @@
   function doLogout() {
     S.lgen = (S.lgen || 0) + 1; pollStop(); NW.leaving = true; watchStop(); closeDialog();
     api('POST', '/logout', {}, { noauth: true }).then(done, done);
-    function done() { draftClearAll(); S.person = null; S.csrf = null; S.people = null; watchStop(); location.hash = ''; showLogin('로그아웃했습니다.', true); }
+    function done() { draftClearAll(); S.person = null; S.csrf = null; S.people = null; runnersReset(); watchStop(); location.hash = ''; showLogin('로그아웃했습니다.', true); }
   }
   // 관리 세션만 끝낸다(개인 로그인은 유지).
   function doAdminLogout() {
@@ -1651,20 +1983,23 @@
   function idVal(f) { return f.input.value.trim().toLowerCase(); }
   // 초대·재설정 링크의 코드로 초대받은 아이디를 미리 채운다(코드는 소모되지 않는다). 성공하면 아이디 칸을 읽기 전용으로 두고
   // 다음 칸으로 포커스를 옮긴다. 코드가 무효면 바로 알려 준다. 조회 자체가 실패하면 아이디를 직접 입력하게 둔다.
-  function prefillId(code, kind, f, next) {
+  // onPeek(d): 조회가 끝나면 한 번 불린다(응답 d, 조회에 실패했거나 쓸 수 없는 응답이면 null). 가입 화면이 러너 잠금(runners_taken)을 읽는 데 쓴다.
+  function prefillId(code, kind, f, next, onPeek) {
     // 초대받은 아이디는 바꿀 수 없다: 조회가 끝날 때까지 칸을 잠그고, 채운 뒤에도 잠근 채(포커스·탭 이동 불가) 비밀번호 칸으로 넘긴다.
     // 조회 자체가 실패(네트워크 등)했을 때만 풀어서 직접 입력하게 한다.
     f.input.disabled = true;
     f.input.tabIndex = -1;
     function unlock() { f.input.disabled = false; f.input.tabIndex = 0; f.input.focus(); }
     api('POST', '/invite/peek', { code: code }, { nocsrf: true, noauth: true }).then(function (d) {
-      if (!d || d.kind !== kind || !d.person) { unlock(); return; }
+      if (!d || d.kind !== kind || !d.person) { unlock(); if (onPeek) onPeek(null); return; }
       f.input.value = d.person;
       f.input.classList.add('is-locked');
       next.focus();
+      if (onPeek) onPeek(d);
     }, function (e) {
       if (e.code === 'invite_invalid') { if (f.input.isConnected) invalidLink(kind); return; }
       unlock();
+      if (onPeek) onPeek(null);
     });
   }
 
@@ -1859,22 +2194,38 @@
     var f3 = field('ipw2', '새 비밀번호 확인', 'password', 'new-password');
     var box = h('div');
     var go1 = gunBtn('가입', 'go lg block', issue, { type: 'submit' });
+    // 러너 고르기: 초대 조회(peek)의 runners_taken 으로 잠금을 정한다(누가 쓰는지는 오지 않는다). 남은 러너가 없거나 조회가 안 되면 고르기 없이 가입한다.
+    var pickBox = h('div');
+    var pickHint = h('p', { class: 'bt-hint', text: '러너를 고르면 가입할 수 있습니다.' });
+    var picked = -1, needPick = false, waiting = true, busy = false, taken0 = [];
+    function sync() { go1.disabled = waiting || busy || (needPick && picked < 0); pickHint.hidden = picked >= 0; }
+    function showPicker(taken) {
+      clear(pickBox); picked = -1; needPick = false; waiting = false;
+      if (Array.isArray(taken)) taken0 = taken;
+      var node = Array.isArray(taken) ? inviteRunnerPick(taken, function (k) { picked = k; sync(); }) : null;
+      if (node) { needPick = true; add(pickBox, [node, pickHint]); }
+      sync();
+    }
+    sync();
     mount(authCard([
       h('h1', { text: '초대 받기' }),
       st.node,
       h('p', { text: '비밀번호를 정하면 가입이 끝나고, 플러그인에 넣을 토큰이 한 번 표시됩니다.' }),
       notice('가입하면 내 기존 토큰이 모두 폐기되고, 내 모든 PC 의 Claude 세션이 종료됩니다.', 'warn'),
-      h('form', { on: { submit: function (ev) { ev.preventDefault(); issue(); } } }, [f1.nodes, f2.nodes, f3.nodes, box, go1])
+      h('form', { on: { submit: function (ev) { ev.preventDefault(); issue(); } } }, [f1.nodes, f2.nodes, f3.nodes, pickBox, box, go1])
     ], { intro: true, sub: ['출전 카드', 'RELAY'] }));
-    prefillId(code, 'join', f1, f2.input);
+    prefillId(code, 'join', f1, f2.input, function (d) { showPicker(d ? d.runners_taken : null); });
     function issue() {
       clear(box);
       var id = idVal(f1), pw = f2.input.value;
       if (!id) { add(box, notice('아이디를 입력하세요.', 'err')); return; }
       var pr = pwProblem(id, pw, f3.input.value);
       if (pr) { add(box, notice(pr, 'err')); return; }
-      go1.disabled = true;
-      api('POST', '/invite/redeem', { code: code, id: id, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
+      if (needPick && picked < 0) { add(box, notice('러너를 골라 주세요.', 'err')); return; }
+      busy = true; sync();
+      var body = { code: code, id: id, password: pw };
+      if (picked >= 0) body.runner = picked;
+      api('POST', '/invite/redeem', body, { nocsrf: true, noauth: true }).then(function (d) {
         code = ''; LINK = { kind: '', code: '' }; f2.input.value = ''; f3.input.value = '';
         setSession(d);
         var tp = tokenPanel(d, '완료 — 콘솔 열기', function () { runCleanup(); location.assign(CONSOLE_ROOT); }, '가입');
@@ -1885,7 +2236,16 @@
         S.cleanup = tp.cleanup; // mount 가 이전 화면의 cleanup 을 먼저 돌린 뒤에 등록한다
       }, function (e) {
         if (e.code === 'invite_invalid') { code = ''; LINK = { kind: '', code: '' }; invalidLink('join'); return; }
-        go1.disabled = false; add(box, notice(errText(e), 'err'));
+        busy = false;
+        if (e.code === 'runner_taken') {
+          // 초대는 소모되지 않았다. 방금 가져간 러너를 잠그려고 조회를 다시 하고, 고른 것은 풀어 다시 고르게 한다.
+          var was = picked;
+          add(box, notice(was >= 0 ? '방금 다른 사람이 ' + runnerName(was) + josa(runnerName(was), '을', '를') + ' 먼저 골랐습니다. 다른 러너를 골라 주세요.' : ERR_KO.runner_taken, 'err'));
+          showPicker(was >= 0 ? taken0.concat([was]) : taken0); // 조회가 실패해도 고른 것은 잠가 둔다
+          api('POST', '/invite/peek', { code: code }, { nocsrf: true, noauth: true }).then(function (d) { if (d && Array.isArray(d.runners_taken) && pickBox.isConnected) showPicker(d.runners_taken); }, function () {});
+          return;
+        }
+        sync(); add(box, notice(errText(e), 'err'));
       });
     }
   }
@@ -2012,14 +2372,19 @@
       sessBody
     ]);
     var sessRows = null;
+    RN.hooks.sess = function () { if (!live()) return false; paintSess.sig = null; paintSess(); }; // 러너 맵이 바뀌면 트랙도 새 러너로 다시 그린다(화면을 떠나면 스스로 해제)
     function paintSess() {
       if (!sessRows) return;
-      var sig = JSON.stringify(sessRows);
-      if (sig === paintSess.sig) { tickAgo(sessBody); return; }
+      // 서명에는 시각을 넣지 않는다: last_seen 은 heartbeat 마다 바뀌어, 넣으면 트랙이 계속 다시 그려져 주자가 튄다.
+      var sig = sessSig(sessRows);
+      if (sig === paintSess.sig) { refreshSessTimes(sessBody, sessRows); return; }
       paintSess.sig = sig;
       sessCount.textContent = sessRows.length + '개';
+      var onChip = document.activeElement && document.activeElement.getAttribute ? document.activeElement.getAttribute('data-chip') : null;
+      if (onChip && !sessBody.contains(document.activeElement)) onChip = null;
       clear(sessBody);
       add(sessBody, sessTable(sessRows, { group: true, empty: sessEmpty('메시지를 받을 Claude Code 세션에서') }));
+      if (onChip) { var again = sessBody.querySelector('[data-chip]'); Array.prototype.forEach.call(sessBody.querySelectorAll('[data-chip]'), function (c) { if (c.getAttribute('data-chip') === onChip) again = c; }); if (again) again.focus(); } // 칩에 키보드 포커스가 있었으면 다시 그린 뒤에도 같은 칩에 둔다
     }
     // 실패하면 거부된다: refresh 는 이 결과를 체인에 넣어 실패 시 변경 커서를 확정하지 않는다. 그 밖의 호출은 loadSessQuiet.
     function loadSess() {
@@ -2408,6 +2773,9 @@
       var curI = -1;
       sts.forEach(function (s, i) { var nx = sts[i + 1]; if (s.done && (!nx || !nx.done)) curI = i; });
       var ended = m.state === 'expired' || m.state === 'rejected';
+      // 구간 막대의 러너: 지금 구간엔 보낸 사람이 달리고, 결승에는 받는 사람(확인한 사람이 있으면 그 사람)이 손을 뻗고 선다.
+      var legFrom = fromInfo(m).person || '';
+      var legTo = receiverOf(m);
       var legItems = sts.map(function (s, i) {
         var cls = ['bt-leg'];
         if (s.done) cls.push('is-done');
@@ -2415,7 +2783,7 @@
         if (s.done && (!sts[i + 1] || !sts[i + 1].done)) cls.push('is-cur');
         return h('li', { class: cls.join(' ') }, [
           i < sts.length - 1 ? hurdleSvg() : null,
-          i === curI && !s.bad && !ended && i < 3 ? legRun('hurdle') : null,
+          i === curI && !s.bad && !ended && i < 3 ? legRun(legFrom, 'run') : null,
           h('span', { class: 'bt-leg__n', text: (i + 1) + '구간' }),
           h('b', { text: s.name }),
           s.at ? h('time', { text: fmtRel(s.at) }) : null,
@@ -2424,7 +2792,7 @@
       });
       if (sts.length === 4) {
         var tapeCut = sts[3].done;
-        legItems.push(h('li', { class: 'bt-finish', 'aria-label': tapeCut ? '결승 — 테이프 끊김' : '결승 — 테이프 그대로' }, [tapeSvg(tapeCut, false), tapeCut ? legRun('finish', 'is-fin') : null]));
+        legItems.push(h('li', { class: 'bt-finish', 'aria-label': tapeCut ? '결승 — 테이프 끊김' : '결승 — 테이프 그대로' }, [tapeSvg(tapeCut, false), tapeCut ? legRun(legTo, 'hold', 'is-fin') : null]));
       }
       var tl = h('ol', { class: 'bt-legs' + (sts.length === 5 ? ' n5' : '') }, legItems);
       // 인계 구역: 내가 받는 쪽이고 확인 요청이 아직 안 지켜졌을 때.
@@ -3068,6 +3436,7 @@
           avatar(S.person, true),
           h('div', null, [h('b', { class: 'bt-profile__id', text: S.person || '-' }), h('small', { text: '세션 만료 ' + fmtRel(S.expires) })])
         ])),
+        runnerSection(live),
         h('section', { class: 'bt-card is-flush' }, [h('h2', { text: '내 Claude 세션' }), sesBody]),
         h('section', { class: 'bt-card' }, [
           h('h2', { text: 'Claude 세션 등록' }),
@@ -3105,6 +3474,151 @@
         ])
       ])
     ]));
+  }
+
+  // ---- 러너 고르기 (계정 화면 · 가입 화면 공용 칸) ---------------------------------
+  // 얼굴 타일(종 번호로). 사람 id 가 아니라 종을 직접 보여 줄 때 쓴다(미리 보기·"지금 내 러너").
+  function faceTile(k, size) {
+    var el = h('span', { class: 'bt-av is-face' + (size === 'sm' ? ' is-sm' : ''), 'aria-hidden': 'true' }); // 사람에 묶이지 않는 타일: runnersRepaint 대상이 아니다
+    var s = sv('svg', { viewBox: '1 -0.5 15 15', 'aria-hidden': 'true', focusable: 'false', 'shape-rendering': 'crispEdges' });
+    s.appendChild(sv('rect', { x: '1', y: '-0.5', width: '15', height: '15', fill: runnerTint(k) }));
+    s.appendChild(sv('use', { href: '#' + sprId(k, 'stand'), width: '16', height: '21' }));
+    el.appendChild(s);
+    return el;
+  }
+  // 칸 하나. o.who: 쓰는 사람 이름(문자열) | true(쓰는 중이지만 누구인지는 숨김) | 없음. 남이 쓰는 칸은 회색+자물쇠이고 aria-disabled 로 막아 누름을 무시한다(포커스는 받는다).
+  // o.names: 이름·표시 줄을 칸 안에 보인다(계정 화면). 가입 화면은 작은 칸이라 이름을 aria-label·title 로만 둔다.
+  function runnerCell(k, o) {
+    var taken = !!o.who;
+    var name = runnerName(k);
+    var who = typeof o.who === 'string' ? o.who + ' 사용 중' : '사용 중';
+    var label = name + (taken ? ' — ' + who : (o.mine ? ' — 지금 내 러너' : ''));
+    var kids = [sprFig(k, 'stand', 'bt-rcell__fig')];
+    if (o.names) kids.push(h('b', { text: name }), h('span', { class: 'tag', text: taken ? who : (o.mine ? '지금 내 러너' : '') }));
+    if (taken) kids.push(svg('lock', 'rl'));
+    var b = h('button', { type: 'button', class: 'bt-rcell' + (o.names ? ' has-name' : '') + (o.on ? ' is-on' : '') + (taken ? ' is-off' : '') + (o.mine ? ' is-mine' : ''),
+      'aria-pressed': o.on ? 'true' : 'false', 'aria-label': label, title: label,
+      on: { click: function () { if (!taken) o.pick(k); } } }, kids);
+    if (taken) b.setAttribute('aria-disabled', 'true');
+    return b;
+  }
+  // 계정 화면 › 내 러너: 미리 보기(달리기) · 지금 내 러너 · 36칸 · 바꾸기. 남이 쓰는 러너는 잠긴다(서버가 최종 판정: 409 runner_taken).
+  function runnerSection(live) {
+    var st = { look: -1, only: false, busy: false };
+    var box = h('section', { class: 'bt-card bt-rsec', 'aria-labelledby': 'rn-h' });
+    function owners() {
+      var o = {}, m = S.runners || {};
+      Object.keys(m).forEach(function (p) { if (p !== S.person && typeof m[p] === 'number') o[m[p]] = p; });
+      return o;
+    }
+    function assigned() { var r = S.runners ? S.runners[S.person] : null; return typeof r === 'number' ? r : null; }
+    function paint() {
+      var own = owners(), mine = assigned(), cur = mine !== null ? mine : runnerOf(S.person);
+      if (st.look < 0 || own[st.look] !== undefined) {
+        st.look = cur;
+        if (own[cur] !== undefined) { // 해시 대신 보이는 러너가 남이 쓰는 번호면 첫 빈 번호에서 시작한다
+          for (var f0 = 0; f0 < RUNNER_N; f0++) if (own[f0] === undefined) { st.look = f0; break; }
+        }
+      }
+      var look = st.look, same = mine !== null && look === mine;
+      var nTaken = Object.keys(own).length;
+      var apply = btn(same ? '지금 쓰는 러너입니다' : runnerName(look) + josa(runnerName(look), '으로', '로') + (mine === null ? ' 정하기' : ' 바꾸기'), 'go', doApply, { type: 'button' });
+      apply.setAttribute('data-fk', 'apply');
+      if (same || st.busy) apply.setAttribute('aria-disabled', 'true'); // disabled 로 막으면 포커스를 잃는다
+      var cells = [];
+      for (var k = 0; k < RUNNER_N; k++) {
+        if (st.only && own[k] !== undefined) continue;
+        cells.push(runnerCell(k, { names: true, who: own[k] || '', on: k === look, mine: k === mine, pick: function (kk) { st.look = kk; paint(); } }));
+      }
+      var seg = h('div', { class: 'bt-seg', role: 'group', 'aria-label': '보기' }, [
+        h('button', { type: 'button', 'aria-pressed': st.only ? 'false' : 'true', text: '전체', on: { click: function () { st.only = false; paint(); } } }),
+        h('button', { type: 'button', 'aria-pressed': st.only ? 'true' : 'false', text: '고를 수 있는 것만', on: { click: function () { st.only = true; paint(); } } })
+      ]);
+      var focusKey = document.activeElement && box.contains(document.activeElement) ? (document.activeElement.getAttribute('data-fk') || document.activeElement.getAttribute('aria-label') || document.activeElement.textContent) : null;
+      clear(box);
+      add(box, [
+        h('h2', { id: 'rn-h', text: '내 러너' }),
+        h('p', { class: 'bt-hint', text: '러너 하나는 한 사람만 씁니다. 다른 팀원이 쓰는 러너는 잠겨 있어 고를 수 없고, 내가 바꾸면 쓰던 러너는 풀려서 다른 사람이 고를 수 있습니다. 바꾸면 트랙·대화 목록·스레드 어디서나 새 러너로 보입니다. 지난 대화의 얼굴도 함께 바뀝니다.' }),
+        h('div', { class: 'bt-rsec__top' }, [
+          h('div', { class: 'bt-rsec__prev' }, sprFig(look, 'run', 'bt-rsec__fig')),
+          h('div', { class: 'bt-rsec__info' }, [
+            h('b', { class: 'bt-rsec__name', text: runnerName(look) }),
+            h('span', { class: 'bt-rsec__sub', text: same ? '지금 쓰는 러너입니다' : (mine === null && look === cur ? '아직 배정되지 않았습니다 — 이 러너로 정할 수 있습니다' : '고를 수 있습니다 — 지금 아무도 쓰지 않음') }),
+            h('div', { class: 'bt-rsec__cur' }, [h('span', { text: '지금 내 러너' }), faceTile(cur, 'sm'), h('b', { text: runnerName(cur) + (mine === null ? ' (임시)' : '') })]),
+            h('div', { class: 'bt-acts' }, apply)
+          ])
+        ]),
+        h('div', { class: 'bt-rsec__bar' }, [h('b', { text: '러너 ' + RUNNER_N + '종' }), h('span', { class: 'bt-hint', text: '고를 수 있는 것 ' + (RUNNER_N - nTaken) + ' · 사용 중 ' + nTaken }), h('span', { class: 'bt-sp' }), seg]),
+        h('div', { class: 'bt-rgrid' }, cells)
+      ]);
+      if (focusKey) { Array.prototype.forEach.call(box.querySelectorAll('.bt-rcell, .bt-seg button, [data-fk]'), function (c) { if ((c.getAttribute('data-fk') || c.getAttribute('aria-label') || c.textContent) === focusKey) c.focus(); }); }
+    }
+    function doApply() {
+      var want = st.look;
+      if (st.busy || want < 0 || (assigned() !== null && want === assigned())) return;
+      var wasAssigned = assigned() !== null;
+      st.busy = true; paint();
+      var was = wasAssigned ? assigned() : runnerOf(S.person);
+      api('POST', '/me/runner', { runner: want }).then(function (d) {
+        st.busy = false;
+        var n = d && typeof d.runner === 'number' ? d.runner : want;
+        S.myRunner = n;
+        S.runners = S.runners || {};
+        S.runners[S.person] = n;
+        RN.sig = JSON.stringify(S.runners);
+        runnersRepaint();
+        if (live()) {
+          st.look = n; paint();
+          toast(wasAssigned
+            ? runnerName(was) + '에서 ' + runnerName(n) + josa(runnerName(n), '으로', '로') + ' 바꿨습니다. ' + runnerName(was) + josa(runnerName(was), '은', '는') + ' 이제 다른 사람이 고를 수 있습니다.'
+            : runnerName(n) + josa(runnerName(n), '으로', '로') + ' 정했습니다.');
+        }
+      }, function (e) {
+        st.busy = false;
+        if (!live()) return;
+        if (e.code === 'runner_taken') {
+          toast('방금 다른 사람이 ' + runnerName(want) + josa(runnerName(want), '을', '를') + ' 먼저 골랐습니다. 다른 러너를 골라 주세요.', 'err');
+          st.look = -1;
+          runnersLoad(true).then(function () { if (live()) paint(); });
+        } else toast('러너를 바꾸지 못했습니다: ' + errText(e), 'err');
+        paint();
+      });
+    }
+    paint();
+    RN.hooks.acct = function () { if (!live()) return false; if (!st.busy) paint(); }; // 다른 사람이 러너를 바꾸면 잠금을 갱신한다
+    runnersLoad(true).then(function () { if (live()) paint(); }); // 남이 쓰는 칸을 최신으로
+    return box;
+  }
+  // 가입 화면 › 러너 고르기. taken: 이미 쓰는 번호들(누가 쓰는지는 서버가 주지 않는다). 다 찼으면 null 을 돌려 건너뛴다.
+  function inviteRunnerPick(taken, onPick) {
+    var tk = {};
+    taken.forEach(function (n) { tk[n] = true; });
+    var free = [];
+    for (var k = 0; k < RUNNER_N; k++) if (!tk[k]) free.push(k);
+    if (!free.length) return null;
+    var st = { pick: -1 };
+    var prev = h('div', { class: 'bt-ipick__prev', 'aria-live': 'polite' });
+    var grid = h('div', { class: 'bt-rgrid is-sm', role: 'group', 'aria-label': '러너 고르기' });
+    var node = h('div', { class: 'bt-ipick' });
+    var cells = [];
+    // 칸은 한 번만 만든다(다시 만들면 키보드 포커스가 사라진다). 고르면 속성만 바꾼다.
+    function choose(kk) {
+      st.pick = kk;
+      cells.forEach(function (c, i) { c.classList.toggle('is-on', i === kk); c.setAttribute('aria-pressed', i === kk ? 'true' : 'false'); });
+      clear(prev);
+      add(prev, [sprFig(kk, 'run', 'bt-ipick__fig'), h('span', null, [h('small', { text: '내 러너' }), h('b', { text: runnerName(kk) })])]);
+      onPick(kk);
+    }
+    add(prev, h('span', { class: 'bt-hint', text: '아래에서 러너를 고르세요. 가입한 뒤에도 계정 화면에서 바꿀 수 있습니다.' }));
+    for (var k2 = 0; k2 < RUNNER_N; k2++) { cells.push(runnerCell(k2, { who: tk[k2] ? true : '', on: false, pick: choose })); grid.appendChild(cells[k2]); }
+    var lucky = btn('아무거나', 'sm', function () {
+      choose(free[Math.floor(Math.random() * free.length)]);
+    }, { type: 'button', title: '남은 러너 중 무작위로 하나' });
+    add(node, [
+      h('div', { class: 'bt-ipick__h' }, [h('b', { text: '러너 고르기' }), h('span', { class: 'bt-hint', text: '남은 ' + free.length + '종 · 잠긴 것은 다른 팀원이 쓰는 중' }), h('span', { class: 'bt-sp' }), lucky]),
+      prev, grid
+    ]);
+    return node;
   }
 
   // ---- (6) 관리 (admin=true 일 때만) ----------------------------------------
@@ -4303,6 +4817,7 @@
     var seg = location.hash.replace(/^#/, '').replace(/\?.*$/, '').split('/').filter(Boolean);
     var a1 = seg[1] ? dec(seg[1]) : '';
     if (!S.person && seg[0] !== 'admin') return;
+    runnersLoad(); // 8초 안에 받았으면 건너뛴다
     switch (seg[0]) {
       case 'mine':
         if (seg[2] === 't' && seg[3]) openSplit(a1 === 'out' ? 'out' : a1 === 'in' ? 'in' : 'all', '', dec(seg[3]));
@@ -4326,9 +4841,11 @@
     }
   }
   function startApp(fromMe) {
-    if (fromMe) { route(); return; }
+    // 첫 화면의 얼굴이 해시 대체로 한 번 그려졌다 바뀌지 않게 러너 맵을 먼저 받는다(실패해도 해시 대체로 계속한다).
+    function start() { runnersLoad(true).then(route, route); }
+    if (fromMe) { start(); return; }
     // login 응답에는 admin 이 없으므로 /me 로 관리자 여부를 읽고 시작한다.
-    api('GET', '/me', null, { nocsrf: true, noauth: true }).then(function (d) { setSession(d); route(); }, function () { route(); });
+    api('GET', '/me', null, { nocsrf: true, noauth: true }).then(function (d) { setSession(d); start(); }, function () { route(); });
   }
 
   var lastSwitch = 0;
@@ -4481,41 +4998,272 @@
     var d = SSTAT[st] || ['-', 'is-quiet', ''];
     return h('span', { class: 'bt-sstate ' + d[1], title: d[2] || null, text: d[0] });
   }
-  // rows: [{name, person, status, created, last_seen}], opt.group: 사람별로 묶음, opt.empty: 빈 안내 노드
-  // 레인 위치(0~10): 대기 연결됨=앞쪽, 대기 끊김=마지막 신호가 최근일수록 앞으로, 신호 없음=출발선 근처
-  function lanePos(r) {
-    if (r.status === 'waiting') return 9;
-    if (r.status !== 'working') return 1;
-    var d = toDate(r.last_seen), age = d ? (Date.now() - d.getTime()) / 1000 : 360;
-    return 3 + Math.round(Math.max(0, Math.min(1, 1 - age / 360)) * 3);
+  // rows: [{name, person, status, created, last_seen}], opt.group: 팀 현황(트랙 + 사람 칩. 좁은 화면에서는 사람별 표), opt.empty: 빈 안내 노드
+  // ---- 접속된 세션 트랙 ---------------------------------------------------------
+  // 6레인 경기장형 트랙(viewBox 고정, 폭에 맞춰 줄어든다). 자리는 세션 이름 시드(FNV + mulberry32)로 정한다. 같은 세션 집합이면 다시 그려도 그대로이고, 세션이 늘거나 줄면 이름 순으로 뒤쪽 제자리 주자의 자리는 바뀔 수 있다.
+  //   바통 대기(waiting) = hold 자세로 제자리, 신호 없음(quiet) = stand 자세로 흐리게 제자리, 달리는 중(working) = run 자세로 자기 레인을 반시계로 돈다.
+  // <track-layout> 순수 계산 구간(DOM 을 쓰지 않는다). 저장소에 자동 시험은 없고, 개발 중 이 구간만 node 로 떼어 말풍선 겹침 수를 확인했다.
+  var TK = { cx: 660, cy: 270, hl: 430, r0: 64, lw: 20, nl: 6, vw: 1320, vh: 520, k: 2.5, speed: 46, head: 46, bh: 24 };
+  function mulberry32(seed) {
+    var a = seed >>> 0;
+    return function () { a = (a + 0x6D2B79F5) >>> 0; var t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   }
-  // 접속 세션을 한 트랙에 이어진 레인으로: 레인 번호 · 트랙 위 주자(이름 칩+복사) · 상태·시각
-  function sessLanes(rows) {
-    // 한 트랙에 이어진 레인: 번호 1..N, 사람별 머리 줄 없이 사람 순(안정 정렬)으로 늘어놓는다. 이름 칩 옆에 복사, 레인 메타에 활동·등록 시각.
-    var sorted = rows.map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) {
-      return a.r.person < b.r.person ? -1 : (a.r.person > b.r.person ? 1 : a.i - b.i);
-    }).map(function (x) { return x.r; });
-    var ol = h('ol', { class: 'bt-lanes__list' });
-    sorted.forEach(function (r, i) {
-      var nm = h('code', { class: 'sname', text: r.name });
-      var cl = r.status === 'waiting' ? ' is-zone' : (r.status === 'working' ? '' : ' is-quiet');
-      var pose = r.status === 'waiting' ? 'hold' : (r.status === 'working' ? 'run' : 'stand');
-      ol.appendChild(h('li', { class: 'bt-lane' + cl }, [
-        h('span', { class: 'bt-lane__n', 'aria-hidden': 'true', text: String(i + 1) }),
-        h('div', { class: 'bt-lane__track' }, h('div', { class: 'bt-lane__runner pos-' + lanePos(r) }, [runnerSvg(pose, r.status === 'quiet' ? 'is-quiet' : ''), nm, copyBtn(function () { return r.name; }, nm, '세션 이름', true)])),
-        h('div', { class: 'bt-lane__meta' }, [
-          sessStatus(r.status),
-          h('span', { class: 'c-seen' }, ['활동 ', h('time', { 'data-t': r.last_seen, title: fmtTime(r.last_seen), text: ago(r.last_seen) })]),
-          h('span', { class: 'c-reg', title: fmtTime(r.created), text: '등록 ' + ago(r.created) })
-        ])
-      ]));
+  function tkStad(r) {
+    var T = TK;
+    return 'M' + (T.cx - T.hl) + ' ' + (T.cy - r) + 'H' + (T.cx + T.hl) + 'A' + r + ' ' + r + ' 0 0 1 ' + (T.cx + T.hl) + ' ' + (T.cy + r) + 'H' + (T.cx - T.hl) + 'A' + r + ' ' + r + ' 0 0 1 ' + (T.cx - T.hl) + ' ' + (T.cy - r) + 'Z';
+  }
+  // 반시계로 도는 레인 중심선(아래 직선에서 오른쪽으로 출발)
+  function tkLanePath(r) {
+    var T = TK;
+    return 'M' + (T.cx - T.hl) + ' ' + (T.cy + r) + 'H' + (T.cx + T.hl) + 'A' + r + ' ' + r + ' 0 0 0 ' + (T.cx + T.hl) + ' ' + (T.cy - r) + 'H' + (T.cx - T.hl) + 'A' + r + ' ' + r + ' 0 0 0 ' + (T.cx - T.hl) + ' ' + (T.cy + r) + 'Z';
+  }
+  function tkGeom(lane) {
+    var T = TK, r = T.r0 + T.lw * (lane + 0.5), L = 2 * T.hl, A = Math.PI * r;
+    return { r: r, L: L, A: A, per: 2 * L + 2 * A };
+  }
+  // 레인 위 한 점(t=0~1, 반시계). dx<0 이면 왼쪽을 향한다.
+  function tkPt(lane, t) {
+    var T = TK, g = tkGeom(lane), r = g.r, s = t * g.per, th;
+    if (s < g.L) return { x: T.cx - T.hl + s, y: T.cy + r, dx: 1 };
+    s -= g.L;
+    if (s < g.A) { th = Math.PI / 2 - s / r; return { x: T.cx + T.hl + r * Math.cos(th), y: T.cy + r * Math.sin(th), dx: Math.sin(th) }; }
+    s -= g.A;
+    if (s < g.L) return { x: T.cx + T.hl - s, y: T.cy - r, dx: -1 };
+    s -= g.L;
+    th = -Math.PI / 2 - s / r;
+    return { x: T.cx - T.hl + r * Math.cos(th), y: T.cy + r * Math.sin(th), dx: Math.sin(th) };
+  }
+  // 말풍선 폭: 한글·전각은 12px, 나머지는 고정폭 7.2px + 좌우 여백
+  function tkBubW(name) {
+    var w = 34, i, s = String(name);
+    for (i = 0; i < s.length; i++) w += s.charCodeAt(i) > 127 ? 12 : 7.2;
+    return Math.round(w);
+  }
+  function tkLayout(rows) {
+    var T = TK, stills = [], movers = [];
+    var list = rows.slice().sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0); });
+    list.forEach(function (r) {
+      var rnd = mulberry32(fnv32(r.name)), it = { row: r }, best = null, bd = -1, i;
+      if (r.status === 'working') {
+        // 달리는 주자의 레인·위상은 자기 세션 이름 시드만으로 정한다(다른 세션과 무관). 어차피 움직여서 충돌 회피가 의미 없고,
+        // 세션이 늘거나 줄어도 기존 달리는 주자가 순간이동하지 않는다.
+        best = { lane: Math.floor(rnd() * T.nl), t: rnd() };
+        it.lane = best.lane; it.t = best.t; it.p = tkPt(it.lane, it.t);
+        movers.push(it);
+      } else {
+        // 제자리 주자끼리 64px 이상(세로는 1.4배로 쳐서) 떨어진 자리
+        for (i = 0; i < 60; i++) {
+          var ln2 = Math.floor(rnd() * T.nl), t2 = rnd(), p = tkPt(ln2, t2), dm2 = 1e9;
+          stills.forEach(function (q) {
+            var ddx = Math.abs(q.p.x - p.x), ddy = Math.abs(q.p.y - p.y);
+            dm2 = Math.min(dm2, ddx < 36 && ddy < 44 ? 0 : Math.hypot(ddx, ddy * 1.4)); // 몸(40x52)이 겹치면 탈락
+          });
+          p.lane = ln2; p.t = t2;
+          if (dm2 >= 64) { best = p; break; }
+          if (dm2 > bd) { bd = dm2; best = p; }
+        }
+        it.p = best;
+        stills.push(it);
+      }
     });
-    var root = h('div', { class: 'bt-lanes' }, ol);
-    return root;
+    // 말풍선: 머리 둘레 후보 중 다른 풍선·제자리 주자·가운데 글·레인 번호와 겹치지 않는 자리를 고른다
+    var boxes = [{ x: T.cx - 170, y: T.cy - 48, w: 340, h: 84 }, { x: T.cx + T.hl - 28, y: T.cy + T.r0, w: 34, h: T.nl * T.lw }];
+    stills.forEach(function (q) { boxes.push({ x: q.p.x - 20, y: q.p.y - 53, w: 40, h: 55, own: q }); });
+    function hit(a, b, pad) { return a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad; }
+    function cl(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+    var angs = [-90, -62, -118, -35, -145, -10, -170, 15, 165, 45, 135, 90];
+    stills.slice().sort(function (a, b) { return a.p.y - b.p.y; }).forEach(function (q) {
+      var w = tkBubW(q.row.name), h2 = T.bh, hx = q.p.x, hy = q.p.y - T.head, pick = null, pickScore = 1e9, di, ai, i;
+      var dists = [12, 28, 50, 76, 108, 144];
+      for (di = 0; di < dists.length; di++) {
+        for (ai = 0; ai < angs.length; ai++) {
+          var ux = Math.cos(angs[ai] * Math.PI / 180), uy = Math.sin(angs[ai] * Math.PI / 180);
+          var ext = Math.abs(ux) * w / 2 + Math.abs(uy) * h2 / 2;
+          var c = { x: hx + ux * (dists[di] + ext), y: hy + uy * (dists[di] + ext) };
+          var b = { x: c.x - w / 2, y: c.y - h2 / 2, w: w, h: h2 };
+          if (b.x < 6 || b.y < 6 || b.x + w > T.vw - 6 || b.y + h2 > T.vh - 6) continue;
+          var score = 0;
+          boxes.forEach(function (o) { if (hit(b, o, o.bub ? 6 : 2)) score += o.bub ? 100 : 10; });
+          // 풍선에서 머리로 가는 줄이 다른 주자 몸을 지나면 감점
+          for (i = 1; i < 10; i++) {
+            var sx = c.x + (hx - c.x) * i / 10, sy = c.y + (hy - c.y) * i / 10;
+            boxes.forEach(function (o) { if (o.own && o.own !== q && sx > o.x && sx < o.x + o.w && sy > o.y && sy < o.y + o.h) score += 3; });
+          }
+          score += dists[di] / 40;
+          if (score < pickScore) { pickScore = score; pick = b; }
+          if (score < 5) break;
+        }
+        if (pickScore < 5) break;
+      }
+      if (!pick) pick = { x: cl(hx - w / 2, 6, T.vw - 6 - w), y: cl(hy - h2 - 12, 6, T.vh - 6 - h2), w: w, h: h2 };
+      q.b = pick;
+      boxes.push({ x: pick.x, y: pick.y, w: pick.w, h: pick.h, bub: true });
+      var ax, ay, base;
+      if (hy > pick.y + pick.h) { ax = cl(hx, pick.x + 13, pick.x + pick.w - 13); ay = pick.y + pick.h - 2; base = [[ax - 6, ay], [ax + 6, ay]]; }
+      else if (hy < pick.y) { ax = cl(hx, pick.x + 13, pick.x + pick.w - 13); ay = pick.y + 2; base = [[ax - 6, ay], [ax + 6, ay]]; }
+      else if (hx < pick.x) { ax = pick.x + 2; ay = cl(hy, pick.y + 7, pick.y + pick.h - 7); base = [[ax, ay - 6], [ax, ay + 6]]; }
+      else { ax = pick.x + pick.w - 2; ay = cl(hy, pick.y + 7, pick.y + pick.h - 7); base = [[ax, ay - 6], [ax, ay + 6]]; }
+      var dd = Math.hypot(hx - ax, hy - ay) || 1, near = dd <= 30, k = near ? Math.max(0, (dd - 4) / dd) : 11 / dd;
+      var tx = ax + (hx - ax) * k, ty = ay + (hy - ay) * k;
+      q.tail = base[0][0].toFixed(1) + ',' + base[0][1].toFixed(1) + ' ' + base[1][0].toFixed(1) + ',' + base[1][1].toFixed(1) + ' ' + tx.toFixed(1) + ',' + ty.toFixed(1);
+      q.lead = near ? null : { x1: tx, y1: ty, x2: hx, y2: hy };
+    });
+    return { stills: stills, movers: movers, boxes: boxes };
+  }
+  // </track-layout>
+  function reducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+  // 말풍선 하나(세션 이름 + 상태 점). 제자리 주자는 트랙 좌표로, 달리는 주자는 머리 위 상대 좌표로 그린다.
+  function tkBubble(o) {
+    var g = sv('g', { 'class': 'tk-bub' + (o.mv ? ' is-mv' : ''), 'data-p': o.person });
+    if (o.lead) {
+      g.appendChild(sv('line', { 'class': 'tk-lead', x1: o.lead.x1.toFixed(1), y1: o.lead.y1.toFixed(1), x2: o.lead.x2.toFixed(1), y2: o.lead.y2.toFixed(1) }));
+      g.appendChild(sv('circle', { 'class': 'tk-leadd', cx: o.lead.x2.toFixed(1), cy: o.lead.y2.toFixed(1), r: '3' }));
+    }
+    g.appendChild(sv('polygon', { 'class': 'tk-tail', points: o.tail }));
+    g.appendChild(sv('rect', { 'class': 'tk-bubr', x: o.x.toFixed(1), y: o.y.toFixed(1), width: String(o.w), height: String(TK.bh), rx: '12' }));
+    g.appendChild(sv('circle', { 'class': 'tk-dot is-' + o.status, cx: (o.x + 13).toFixed(1), cy: (o.y + 12).toFixed(1), r: '4' }));
+    var t = sv('text', { 'class': 'tk-name', x: (o.x + 23).toFixed(1), y: (o.y + 16.5).toFixed(1) });
+    t.textContent = o.name;
+    g.appendChild(t);
+    return g;
+  }
+  function sessTrack(rows) {
+    var T = TK, lay = tkLayout(rows), still = reducedMotion(), wall = Date.now() / 1000, i;
+    var cnt = { waiting: 0, working: 0, quiet: 0 }, people = Object.create(null);
+    rows.forEach(function (r) { if (Object.prototype.hasOwnProperty.call(cnt, r.status)) cnt[r.status]++; people[r.person] = 1; });
+    var np = Object.keys(people).length;
+    var sum = '사람 ' + np + '명 · 대기 ' + cnt.waiting + ' · 달리는 중 ' + cnt.working + ' · 신호 없음 ' + cnt.quiet;
+    var s = sv('svg', { viewBox: '0 0 ' + T.vw + ' ' + T.vh, 'class': 'bt-track', role: 'img', 'aria-label': '접속된 세션 ' + rows.length + '개: 바통 대기 ' + cnt.waiting + ', 달리는 중 ' + cnt.working + ', 신호 없음 ' + cnt.quiet + '. 사람 이름 단추를 누르면 세션 이름을 볼 수 있습니다.', focusable: 'false' });
+    s.appendChild(sv('path', { 'class': 'tk-out', d: tkStad(T.r0 + T.nl * T.lw) }));
+    for (i = 0; i <= T.nl; i++) s.appendChild(sv('path', { 'class': 'tk-lane', d: tkStad(T.r0 + i * T.lw) }));
+    s.appendChild(sv('path', { 'class': 'tk-in', d: tkStad(T.r0) }));
+    s.appendChild(sv('path', { 'class': 'tk-curb', d: tkStad(T.r0 - 4) }));
+    s.appendChild(sv('rect', { 'class': 'tk-fin', x: String(T.cx + T.hl - 5), y: String(T.cy + T.r0), width: '5', height: String(T.nl * T.lw) }));
+    for (i = 0; i < T.nl; i++) {
+      var nt = sv('text', { 'class': 'tk-num', x: String(T.cx + T.hl - 18), y: String(T.cy + T.r0 + T.lw * (i + 0.5) + 5), 'text-anchor': 'middle' });
+      nt.textContent = String(i + 1);
+      s.appendChild(nt);
+    }
+    var big = sv('text', { 'class': 'tk-big', x: String(T.cx), y: String(T.cy + 4), 'text-anchor': 'middle' });
+    big.textContent = String(rows.length);
+    var small = sv('text', { 'class': 'tk-sum', x: String(T.cx), y: String(T.cy + 30), 'text-anchor': 'middle' });
+    small.textContent = sum;
+    s.appendChild(big); s.appendChild(small);
+    var ky = T.k * 20.5;
+    // 제자리 주자(그림자 + 자세). 왼쪽을 향하면 좌우를 뒤집는다. 위쪽 주자를 먼저 그려 아래쪽이 위에 오게 한다.
+    lay.stills.slice().sort(function (a, b) { return a.p.y - b.p.y; }).forEach(function (q) {
+      var p = q.p, k = runnerOf(q.row.person), wait = q.row.status === 'waiting';
+      var g = sv('g', { 'class': 'tk-fig' + (wait ? '' : ' is-quiet'), 'data-p': q.row.person, 'shape-rendering': 'crispEdges' });
+      g.appendChild(sv('ellipse', { 'class': 'tk-sh', cx: p.x.toFixed(1), cy: p.y.toFixed(1), rx: '14', ry: '3.5' }));
+      var f = sv('g', { transform: p.dx < -0.05 ? 'translate(' + (p.x + 20).toFixed(1) + ' ' + (p.y - ky).toFixed(1) + ') scale(' + (-T.k) + ' ' + T.k + ')' : 'translate(' + (p.x - 20).toFixed(1) + ' ' + (p.y - ky).toFixed(1) + ') scale(' + T.k + ')' });
+      sprFill(f, k, wait ? 'hold' : 'stand');
+      g.appendChild(f);
+      s.appendChild(g);
+    });
+    // 달리는 주자: 같은 속도로 반시계 한 바퀴. 아래·오른쪽 곡선 전반은 오른쪽을, 위쪽 직선 근처는 왼쪽을 보는 그림으로 바꾼다(opacity 이산 전환).
+    // 위상은 벽시계로 맞춘다(SVG 시간은 이 svg 를 만든 시점이 0): 다시 그려도 주자가 제자리에서 이어서 달린다.
+    var begins = Object.create(null);
+    lay.movers.forEach(function (q) {
+      var p = q.p, k = runnerOf(q.row.person), gm = tkGeom(q.lane);
+      var dur = gm.per / T.speed, bg = -(((wall + q.t * dur) % dur));
+      var kt = '0;' + ((gm.L + gm.A / 2) / gm.per).toFixed(4) + ';' + ((2 * gm.L + 1.5 * gm.A) / gm.per).toFixed(4);
+      begins[q.row.name] = { dur: dur, bg: bg, path: tkLanePath(gm.r) };
+      var g = sv('g', { 'class': 'tk-fig', 'data-p': q.row.person, 'shape-rendering': 'crispEdges' });
+      var m = sv('g', {});
+      var face = [['translate(-20 ' + (-ky) + ') scale(' + T.k + ')', '1;0;1', '1'], ['translate(20 ' + (-ky) + ') scale(' + (-T.k) + ' ' + T.k + ')', '0;1;0', '0']];
+      if (still) {
+        m.setAttribute('transform', 'translate(' + p.x.toFixed(1) + ' ' + p.y.toFixed(1) + ')');
+        face = [face[p.dx < -0.05 ? 1 : 0]];
+        face[0][2] = '1';
+      } else {
+        m.appendChild(sv('animateMotion', { path: begins[q.row.name].path, dur: dur.toFixed(2) + 's', begin: bg.toFixed(3) + 's', repeatCount: 'indefinite', rotate: '0' }));
+      }
+      m.appendChild(sv('ellipse', { 'class': 'tk-sh', cx: '0', cy: '0', rx: '14', ry: '3.5' }));
+      face.forEach(function (fc) {
+        var fg = sv('g', { opacity: fc[2] });
+        if (!still) fg.appendChild(sv('animate', { attributeName: 'opacity', values: fc[1], keyTimes: kt, calcMode: 'discrete', dur: dur.toFixed(2) + 's', begin: bg.toFixed(3) + 's', repeatCount: 'indefinite' }));
+        var fi = sv('g', { transform: fc[0] });
+        sprFill(fi, k, 'run');
+        fg.appendChild(fi);
+        m.appendChild(fg);
+      });
+      g.appendChild(m);
+      s.appendChild(g);
+    });
+    // 말풍선: 제자리 주자는 겹침을 피한 자리에, 달리는 주자는 머리 위에 붙어 함께 움직인다. 모든 주자 위에 그린다.
+    lay.stills.slice().sort(function (a, b) { return a.p.y - b.p.y; }).forEach(function (q) {
+      s.appendChild(tkBubble({ person: q.row.person, name: q.row.name, status: q.row.status, x: q.b.x, y: q.b.y, w: q.b.w, tail: q.tail, lead: q.lead }));
+    });
+    lay.movers.forEach(function (q) {
+      var w = tkBubW(q.row.name), bgn = begins[q.row.name];
+      var g = tkBubble({ person: q.row.person, name: q.row.name, status: 'working', x: -w / 2, y: -81, w: w, tail: '-6,-57 6,-57 0,-51', lead: null, mv: true });
+      if (still) { g.setAttribute('transform', 'translate(' + q.p.x.toFixed(1) + ' ' + q.p.y.toFixed(1) + ')'); }
+      else g.insertBefore(sv('animateMotion', { path: bgn.path, dur: bgn.dur.toFixed(2) + 's', begin: bgn.bg.toFixed(3) + 's', repeatCount: 'indefinite', rotate: '0' }), g.firstChild);
+      s.appendChild(g);
+    });
+    return s;
+  }
+  // 트랙 아래: 사람 칩(누르면 그 사람의 주자만 밝게) + 고른 사람의 세션 줄. 고른 사람은 다시 그려도 유지한다(SESS.focus).
+  var SESS = { focus: '' };
+  function timeEl(r, k) {
+    var v = k === 'seen' ? r.last_seen : r.created;
+    return h('time', { 'data-t': v, 'data-n': r.name, 'data-k': k, title: fmtTime(v), text: ago(v) });
+  }
+  function sessBoard(rows) {
+    var by = Object.create(null); // 사람 id 가 키 — 'constructor' 같은 이름도 안전하게
+    rows.forEach(function (r) { (by[r.person] = by[r.person] || []).push(r); });
+    var people = Object.keys(by).sort();
+    if (SESS.focus && !by[SESS.focus]) SESS.focus = '';
+    var track = sessTrack(rows);
+    var chipBox = h('div', { class: 'bt-pchips', role: 'group', 'aria-label': '사람별로 보기' });
+    var detail = h('div', { class: 'bt-sfocus', 'aria-live': 'polite' });
+    var chipEls = Object.create(null);
+    function apply() {
+      var f = SESS.focus;
+      people.forEach(function (p) { chipEls[p].setAttribute('aria-pressed', f === p ? 'true' : 'false'); });
+      Array.prototype.forEach.call(track.querySelectorAll('[data-p]'), function (el) {
+        el.classList.toggle('is-dim', !!f && el.getAttribute('data-p') !== f);
+        el.classList.toggle('is-me', !!f && el.getAttribute('data-p') === f);
+      });
+      clear(detail);
+      if (!f) { add(detail, h('p', { class: 'bt-hint', text: '사람을 누르면 그 사람의 주자만 밝게 남고, 세션별 활동·등록 시각과 복사 버튼이 여기 나옵니다. 달리는 중인 주자는 자기 레인을 돌고, 바통 대기·신호 없음은 제자리에 있습니다.' })); return; }
+      by[f].forEach(function (r) {
+        var nm = h('code', { class: 'sname', text: r.name });
+        add(detail, h('div', { class: 'bt-sfrow' }, [
+          sessStatus(r.status),
+          h('span', { class: 'nm' }, [nm, copyBtn(function () { return r.name; }, nm, '세션 이름', true)]),
+          h('span', { class: 'c-seen' }, ['활동 ', timeEl(r, 'seen')]),
+          h('span', { class: 'c-reg' }, ['등록 ', timeEl(r, 'reg')])
+        ]));
+      });
+    }
+    people.forEach(function (p) {
+      var av = avatar(p, 'sm');
+      av.classList.add('is-round');
+      var b = h('button', { type: 'button', class: 'bt-pchip', 'aria-pressed': 'false', 'data-chip': p, on: { click: function () { SESS.focus = SESS.focus === p ? '' : p; apply(); } } },
+        [av, h('b', { text: p }), h('span', { class: 'n', text: by[p].length + '개' })]);
+      chipEls[p] = b;
+      chipBox.appendChild(b);
+    });
+    apply();
+    return h('div', { class: 'bt-sessboard' }, [h('div', { class: 'bt-trackbox' }, track), chipBox, detail]);
+  }
+  // 그리기 서명: 이름·상태·사람·러너만. 활동 시각(heartbeat 마다 바뀐다)은 넣지 않는다 — 시각 표시는 refreshSessTimes 가 따로 갱신한다.
+  function sessSig(rows) {
+    return rows.map(function (r) { return r.name + '|' + r.status + '|' + r.person + '|' + runnerOf(r.person); }).sort().join(';');
+  }
+  function refreshSessTimes(root, rows) {
+    var by = Object.create(null);
+    rows.forEach(function (r) { by[r.name] = r; });
+    Array.prototype.forEach.call(root.querySelectorAll('time[data-k="seen"]'), function (t) {
+      var r = by[t.getAttribute('data-n')];
+      if (r) { t.setAttribute('data-t', r.last_seen); t.title = fmtTime(r.last_seen); }
+    });
+    tickAgo(root);
   }
   function sessTable(rows, opt) {
     if (!rows.length) return opt.empty;
-    if (opt.group) return h('div', null, [sessLanes(rows), h('p', { class: 'bt-hint bt-padded', text: STNOTE })]);
+    if (opt.group) rows = rows.map(function (r, i) { return { r: r, i: i }; }).sort(function (x, y) { return x.r.person < y.r.person ? -1 : (x.r.person > y.r.person ? 1 : x.i - y.i); }).map(function (x) { return x.r; });
     var tb = h('tbody');
     var last = null;
     function item(r) {
@@ -4524,7 +5272,7 @@
         h('td', { class: 'c-name', 'data-l': '이름' }, [nm, copyBtn(function () { return r.name; }, nm, '세션 이름', true)]),
         opt.group || opt.mine ? null : h('td', { class: 'c-who', 'data-l': '사람', text: r.person }),
         h('td', { class: 'c-st', 'data-l': '상태' }, sessStatus(r.status)),
-        h('td', { class: 'c-seen', 'data-l': '마지막 활동' }, h('time', { 'data-t': r.last_seen, title: fmtTime(r.last_seen), text: ago(r.last_seen) })),
+        h('td', { class: 'c-seen', 'data-l': '마지막 활동' }, timeEl(r, 'seen')),
         h('td', { class: 'c-reg', 'data-l': '등록', title: fmtTime(r.created), text: ago(r.created) })
       ];
       tb.appendChild(h('tr', null, cells));
@@ -4538,10 +5286,11 @@
       item(r);
     });
     var head = h('tr', null, [h('th', { scope: 'col', text: '세션 이름' }), opt.group || opt.mine ? null : h('th', { scope: 'col', text: '사람' }), h('th', { scope: 'col', text: '상태' }), h('th', { scope: 'col', text: '마지막 활동' }), h('th', { scope: 'col', text: '등록' })]);
-    return h('div', null, [
-      h('div', { class: 'bt-tablewrap' }, h('table', { class: 'bt-table is-sess' }, [h('thead', null, head), tb])),
-      h('p', { class: 'bt-hint bt-padded', text: STNOTE })
-    ]);
+    var table = h('div', { class: 'bt-tablewrap' }, h('table', { class: 'bt-table is-sess' }, [h('thead', null, head), tb]));
+    var note = h('p', { class: 'bt-hint bt-padded', text: STNOTE });
+    // 팀 현황: 넓은 화면은 트랙 + 사람 칩, 좁은 화면(CSS 로 전환)은 사람별 표. 팀 현황은 사람별로 묶으므로 정렬해 둔다.
+    if (opt.group) return h('div', null, [sessBoard(rows), h('div', { class: 'bt-sessnarrow' }, table), note]);
+    return h('div', null, [table, note]);
   }
   // 표 안의 상대 시각만 다시 쓴다(서버 호출 없음).
   function tickAgo(root) {
