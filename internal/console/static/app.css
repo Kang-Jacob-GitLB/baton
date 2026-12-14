@@ -1267,3 +1267,9 @@ html.has-new-release .bt-newdot { display: inline-block; }
 .bt-table.is-sess tr.grp th .sgn { font-size: 12px; font-weight: 700; color: var(--route-d); background: var(--tint); padding: 1px 8px; border-radius: 999px; }
 /* aria-disabled 로 막은 버튼(포커스를 유지하려고 disabled 를 쓰지 않는다) */
 .bt-btn[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+
+/* 바통 릴레이: 바통(손·곁·떨어지는 것)·개수 표시·건넬 때 퍼지는 고리 */
+.bt-track .tk-batr { fill: var(--baton); stroke: var(--baton-d); stroke-width: 1.2; }
+.bt-track .tk-bnc { fill: var(--route); stroke: var(--lane); stroke-width: 1.2; }
+.bt-track .tk-bnt { fill: var(--lane); font: 800 10px var(--font-num); }
+.bt-track .tk-ring { fill: none; stroke: var(--baton); stroke-width: 3; }

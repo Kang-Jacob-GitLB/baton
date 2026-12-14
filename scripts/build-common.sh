@@ -4,6 +4,7 @@
 #       -trimpath -buildvcs=false, ldflags 의 -buildid= 와 -s. Go 버전은 저장소 루트 GOVERSION 과 정확히 같아야 한다(런처는 cmd/baton-launcher/GOVERSION).
 # GO: go 실행 파일 경로. 없으면 PATH 의 go 를 쓴다. 버전이 GOVERSION 과 다르면 실패한다.
 # embed_commit: source 하기 전에 0 으로 두면 -X main.commit 을 주입하지 않는다(build-dist.sh. 같은 소스면 어느 커밋에서 빌드해도 같은 해시). 기본 1.
+# gotags: source 하기 전에 두면 go build -tags 로 넘긴다(build-server.sh 는 console. build-dist.sh 는 비워 둔다 — PC용 본 바이너리에는 콘솔 자산이 들어가지 않는다).
 # 제공: root, GO, ver(plugin.json 의 version), commit(짧은 해시. 추적 파일이 바뀌어 있으면 -dirty), hash256, gobuild OS ARCH 출력 패키지
 set -eu
 
@@ -59,6 +60,6 @@ gobuild() {
     ldx="-X main.version=$ver"
   fi
   CGO_ENABLED=0 GOOS=$1 GOARCH=$2 GOAMD64=v1 GOARM64=v8.0 GOFLAGS= GOWORK=off GOTOOLCHAIN=local \
-    "$GO" build -trimpath -buildvcs=false \
+    "$GO" build -trimpath -buildvcs=false ${gotags:+-tags "$gotags"} \
     -ldflags "-s -buildid= $ldx" -o "$3" "$4"
 }

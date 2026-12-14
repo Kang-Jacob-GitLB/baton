@@ -1,3 +1,5 @@
+//go:build console
+
 package console
 
 import (
@@ -521,8 +523,8 @@ func TestAttachmentChips(t *testing.T) {
 	}
 }
 
-// 릴리스 노트(releases.json)는 최신 버전이 먼저이고, 첫 버전이 플러그인 매니페스트의 version 과 같아야 한다.
-// 플러그인 버전을 올리면서 릴리스 노트를 빠뜨리지 않게 한다.
+// 릴리스 노트(releases.json)는 최신 버전이 먼저이고, 첫 버전(= 서버 버전)이 플러그인 매니페스트의 version 이상이어야 한다.
+// 플러그인 버전을 올리면서 릴리스 노트를 빠뜨리지 않게 한다. 콘솔만 바뀌면 플러그인 버전 없이 releases.json 만 올라가므로 같을 필요는 없다.
 func TestReleasesMatchPluginVersion(t *testing.T) {
 	var rel struct {
 		Releases []struct {
@@ -551,17 +553,38 @@ func TestReleasesMatchPluginVersion(t *testing.T) {
 	if err := json.Unmarshal(b, &pl); err != nil {
 		t.Fatalf("plugin.json 해석 실패: %v", err)
 	}
-	if got := rel.Releases[0].Version; got != pl.Version {
-		t.Fatalf("releases.json 첫 버전 %q 이 plugin.json version %q 과 다르다 — 릴리스 노트를 추가하라", got, pl.Version)
-	}
 	ver := regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 	date := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	for i, r := range rel.Releases {
+		if !ver.MatchString(r.Version) {
+			t.Fatalf("%d번째 항목의 version %q 이 X.Y.Z 형식이 아니다", i, r.Version)
+		}
+	}
+	if !ver.MatchString(pl.Version) {
+		t.Fatalf("plugin.json version %q 이 X.Y.Z 형식이 아니다", pl.Version)
+	}
 	num := func(v string) [3]int {
 		var n [3]int
 		for i, p := range strings.Split(v, ".") {
 			n[i], _ = strconv.Atoi(p)
 		}
 		return n
+	}
+	less := func(a, b [3]int) bool { // a < b
+		return a[0] < b[0] || a[0] == b[0] && (a[1] < b[1] || a[1] == b[1] && a[2] < b[2])
+	}
+	if got := rel.Releases[0].Version; less(num(got), num(pl.Version)) {
+		t.Fatalf("releases.json 첫 버전 %q 이 plugin.json version %q 보다 낮다 — 릴리스 노트를 추가하라", got, pl.Version)
+	}
+	// 플러그인 버전은 릴리스 노트에 반드시 있다(한 번호 = 한 내용). 플러그인을 올릴 때는 releases[0] 보다 큰 번호로 올리고 그 항목을 맨 앞에 넣는다.
+	found := false
+	for _, r := range rel.Releases {
+		if r.Version == pl.Version {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("plugin.json version %q 항목이 releases.json 에 없다", pl.Version)
 	}
 	for i, r := range rel.Releases {
 		if !ver.MatchString(r.Version) || !date.MatchString(r.Date) || r.Title == "" || len(r.Items) == 0 {
@@ -578,5 +601,24 @@ func TestReleasesMatchPluginVersion(t *testing.T) {
 				t.Errorf("버전 순서: %s 다음에 %s (최신 버전이 먼저여야 한다)", rel.Releases[i-1].Version, r.Version)
 			}
 		}
+	}
+}
+
+// scripts/releases-version.sh(build-server.sh 가 서버 버전으로 쓴다)가 JSON 의 첫 항목 버전을 그대로 뽑는다.
+func TestReleasesScriptVersion(t *testing.T) {
+	var rel struct {
+		Releases []struct {
+			Version string `json:"version"`
+		} `json:"releases"`
+	}
+	if err := json.Unmarshal([]byte(readAsset(t, "releases.json")), &rel); err != nil || len(rel.Releases) == 0 {
+		t.Fatalf("releases.json 해석 실패: %v", err)
+	}
+	out, err := exec.Command("sh", "../../scripts/releases-version.sh").Output()
+	if err != nil {
+		t.Fatalf("releases-version.sh 실패: %v", err)
+	}
+	if got := strings.TrimSpace(string(out)); got != rel.Releases[0].Version {
+		t.Fatalf("스크립트 버전 %q != JSON 첫 버전 %q", got, rel.Releases[0].Version)
 	}
 }

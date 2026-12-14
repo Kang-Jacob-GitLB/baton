@@ -25,6 +25,7 @@ Go 는 루트 `GOVERSION`(런처는 `cmd/baton-launcher/GOVERSION`)과 같은 �
 ```sh
 go build ./... && go vet ./...
 go test -race ./...
+go test -race -tags console ./...           # 콘솔 자산 시험은 이 태그에서만 돈다
 gofmt -l .                                  # 출력이 없어야 한다
 scripts/test-launcher.sh                    # POSIX 런처·bootstrap.sh 시험(네트워크 없음)
 scripts/test-check-public.sh                # check-public.sh 시험
@@ -39,7 +40,8 @@ scripts/check-public.sh                     # 공개 전 검사
 
 ## 바뀌면 함께 해야 하는 것
 
-- **본 바이너리 소스(`cmd/baton`, `internal/`)나 웹 콘솔 자산을 바꿨다**: 콘솔 자산도 바이너리에 embed 되므로 `dist.sha256` 의 해시가 바뀐다. `plugin/baton/.claude-plugin/plugin.json` 의 `version` 을 올리고 `scripts/build-dist.sh --update` 로 매니페스트를 갱신한 뒤 `--verify` 로 확인한다. 버전을 올릴 때는 `internal/console/static/releases.json` 맨 앞에 그 버전의 릴리스 노트(사용자가 체감하는 새 기능·바뀐 점·고친 점)를 넣는다 — 시험 `TestReleasesMatchPluginVersion` 이 확인한다.
+- **웹 콘솔 자산만 바꿨다**(`internal/console/static`): 콘솔 자산은 빌드 태그 `console` 일 때만 embed 되어 서버 바이너리에만 들어가므로 `dist.sha256`·플러그인 버전은 그대로다. `internal/console/static/releases.json` 맨 앞에 새 서버 버전 항목(사용자가 체감하는 새 기능·바뀐 점·고친 점)을 넣고 `scripts/build-server.sh` 로 서버만 빌드한다. 서버 버전은 releases.json 맨 앞 항목이다.
+- **본 바이너리 소스(`cmd/baton`, 콘솔이 아닌 `internal/`)를 바꿨다**: `plugin/baton/.claude-plugin/plugin.json` 의 `version` 을 올리고 `scripts/build-dist.sh --update` 로 매니페스트를 갱신한 뒤 `--verify` 로 확인한다. 플러그인 버전은 `releases.json` 맨 앞 버전보다 **큰 번호**로 올리고 그 항목을 맨 앞에 넣는다(한 번호 = 한 내용, 사용자가 체감하는 변경 노트). 시험 `TestReleasesMatchPluginVersion` 이 plugin.json version 이 releases.json 에 있는지, 맨 앞 버전 ≥ plugin.json version 인지, 내림차순인지 확인한다.
 - **런처를 바꿨다**(`cmd/baton-launcher/`): `baton.exe` 를 `GO=<go> scripts/build-launcher.sh` 로 다시 빌드해 `scripts/launcher.sha256` 과 함께 커밋하고 `--verify` 로 대조한다. 런처 버전(`cmd/baton-launcher/main.go` 의 `launcherVersion`)을 올린다. sh 런처(`plugin/baton/libexec/baton`)도 바꿨다면 `LAUNCHER_VERSION`(`sh-L<n>`)을 같이 올리고 `scripts/test-launcher.sh` 를 돈다. `scripts/testdata/README.md` 의 기대값과 어긋나면 함께 고친다.
 - **스텁 MCP 문구를 바꿨다**: sh 런처(`plugin/baton/libexec/baton`), Go 런처(`cmd/baton-launcher/stub.go`), `scripts/testdata/stub-mcp/*.out` 세 곳을 같이 맞춘다.
 - **API·훅 동작을 바꿨다**: `docs/API.md` 를 같이 고친다. 배포·런처 계약은 `docs/DIST.md`. 코드와 어긋난 낡은 서술을 방치하지 않는다.

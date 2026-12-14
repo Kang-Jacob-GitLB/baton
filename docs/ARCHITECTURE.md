@@ -49,7 +49,7 @@ baton 의 구성 요소, 저장소 구조, 보안 모델, 투명성 원칙을 �
 
 플러그인은 처음 실행할 때 서버에서 본 바이너리를 내려받아 실행한다. 이 저장소를 통째로 공개하는 이유는 그 바이너리가 무엇을 하는지 누구나 코드로 확인하게 하려는 것이다.
 
-- 본 바이너리는 이 저장소의 코드(`cmd/baton`, `internal/`)에서 빌드된다. git 에는 올리지 않고 서버가 `/dist/sha256/<hex>` 로 내며, 플러그인은 `plugin/baton/dist.sha256` 에 고정된 SHA-256 과 일치할 때만 설치한다.
+- 본 바이너리는 이 저장소의 코드(`cmd/baton`, `internal/`)에서 빌드된다. 웹 콘솔 자산(`internal/console/static`)은 빌드 태그 `console` 이 있을 때만 embed 되며 서버 바이너리(`scripts/build-server.sh`)에만 들어간다. git 에는 올리지 않고 서버가 `/dist/sha256/<hex>` 로 내며, 플러그인은 `plugin/baton/dist.sha256` 에 고정된 SHA-256 과 일치할 때만 설치한다.
 - 이 저장소에 있는 실행 파일은 Windows 런처 `plugin/baton/libexec/baton.exe` 하나뿐이다. 소스는 `cmd/baton-launcher` 이고 `scripts/build-launcher.sh` 로 재현 빌드해 `scripts/launcher.sha256` 과 비교한다.
 - 공개 전에 `scripts/check-public.sh` 가 추적 파일에 실행 파일(위 런처 예외 제외)·개인키·토큰·사설 IP·개인 경로·메일 주소가 섞이지 않았는지 검사한다.
 

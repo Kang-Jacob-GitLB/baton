@@ -31,7 +31,7 @@
 
 | # | 내용 | 반영 절 |
 |---|---|---|
-| C-a | 클라이언트 배포 바이너리(`scripts/build-dist.sh`)에는 `-X main.version`만 임베드하고 커밋 해시는 넣지 않는다. 서버를 직접 빌드해 띄우는 경로(`scripts/build-server.sh`)는 짧은 커밋 sha를 주입해 `GET /console/api/info`의 `commit`으로 낸다(투명성: 실행 중인 서버가 어느 소스인지 대조, `docs/API.md`). 릴리스 빌드는 squash 머지 후 `main`에서만 한다. | 11.2 |
+| C-a | 클라이언트 배포 바이너리(`scripts/build-dist.sh`)에는 `-X main.version`만 임베드하고 커밋 해시는 넣지 않으며, 웹 콘솔 자산도 넣지 않는다(빌드 태그 `console` 없음. 콘솔만 바뀌면 이 해시·플러그인 버전은 그대로다). 서버를 직접 빌드해 띄우는 경로(`scripts/build-server.sh`)는 `-tags console` 로 콘솔 자산을 embed 하고, 버전은 `releases.json` 맨 앞 항목에서 읽으며, 짧은 커밋 sha를 주입해 `GET /console/api/info`의 `commit`으로 낸다(투명성: 실행 중인 서버가 어느 소스인지 대조, `docs/API.md`). 릴리스 빌드는 squash 머지 후 `main`에서만 한다. | 11.2 |
 | C-b | `build-dist.sh`는 더러운 트리를 기본 거부하지 않는다. `RELEASE=1`일 때만 거부한다. | 11.2 |
 | C-c | 교체하지 않는 안정 진입점의 위험. 2판부터 DATA의 안정 진입점은 없다. 3판의 Windows 런처 exe는 저장소 파일이라 플러그인 버전과 함께 바뀌지만, **드물게 바뀌도록 기능을 최소로 묶고 런처 ABI를 본 바이너리와 분리한다(10.4).** 버전 사이에 남는 DATA 약속은 동결 계약으로 적고, doctor에 재설치 경로를 둔다. | 8.3, 8.4, 10.4 |
 | C-d | `ca.pem`의 SHA-256 == `ca_sha256`을 매 세션 확인하고, 다르면 다시 받는다. Go `hook session-start`가 모든 OS에서 한다. | 7.4 |
@@ -521,7 +521,7 @@ sessions/ idle/ wait/ mailturn/   (기존, `docs/API.md` "상태 파일" 절)
 
 ### 11.2 `scripts/build-dist.sh` (C-a, C-b)
 
-- 버전 단일 출처는 `plugin.json` `version`(sed로 읽는다, jq 미사용).
+- PC용 본 바이너리 버전의 단일 출처는 `plugin.json` `version`(sed로 읽는다, jq 미사용). 서버 바이너리(`build-server.sh`)의 버전은 `internal/console/static/releases.json` 맨 앞 항목이고 `plugin.json` 이상이어야 한다.
 - 빌드 env 고정: `CGO_ENABLED=0 GOAMD64=v1 GOARM64=v8.0 GOFLAGS= GOWORK=off`(호출자 환경의 값이 해시를 바꾸지 못하게 한다). 빌드 플래그: `-trimpath`, `-buildvcs=false`, ldflags `-s -X main.version=<ver>`. 커밋 해시는 임베드하지 않는다(C-a).
 - 출력: `dist/<ver>/`(저장소 루트, `.gitignore:10`). build-dist.sh:6의 `plugin/baton/dist`를 대체한다.
 - 매니페스트 생성 후 `dist/<ver>/`에서 sha256sum 검사 모드로 자체 확인한다.

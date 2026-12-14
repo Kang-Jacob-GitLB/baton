@@ -6,8 +6,8 @@
 
 Go 는 저장소 루트 `GOVERSION` 과 같은 버전이어야 하고 다르면 스크립트가 멈춘다. go 가 PATH 에 없으면 `GO=<go 경로>` 를 앞에 붙인다.
 
-- 개발용: `go build ./cmd/baton`
-- 운영 배포용(linux/amd64): `scripts/build-server.sh`. 산출물은 `dist/server/baton-linux-amd64`(`SERVER_OUT` 으로 바꾼다). 이 스크립트는 업로드나 재시작을 하지 않는다.
+- 개발용: `go build -tags console ./cmd/baton`(태그 없이 빌드한 `baton serve` 는 `--no-console` 을 주지 않으면 시작을 거부한다)
+- 운영 배포용(linux/amd64): `scripts/build-server.sh`. 산출물은 `dist/server/baton-linux-amd64`(`SERVER_OUT` 으로 바꾼다). 이 스크립트는 빌드 태그 `console` 을 넣어 웹 콘솔 자산을 embed 하고, 서버 버전을 `internal/console/static/releases.json` 맨 앞 항목의 version 으로 주입한다(PC용 본 바이너리의 버전은 `plugin.json`). 태그 없이 빌드한 `baton serve` 는 `/v1`·`/dist` 는 정상이고 `/console` 정적 페이지는 404 `console_unavailable` 을 낸다. 이 스크립트는 업로드나 재시작을 하지 않는다.
 
 ## 2. CA·인증서
 
@@ -58,7 +58,7 @@ baton serve --db ~/baton/data/mail.db --tls-dir ~/baton/tls \
   - **백업**: 대용량도 파일 내용은 DB 가 아니라 `<files-dir>` 에 있다. 위와 같이 `mail.db` 와 `<files-dir>` 를 같은 시점에 함께 뜬다. `files/` 를 통째로 복사하면 `uploads/`(올리는 중인 `.part`)도 함께 들어간다. 이 저장소에는 백업 스크립트가 없고(운영자가 `.backup` 과 복사를 직접 돌린다) 올리는 중인 업로드를 따로 다루지 않는다. 복원 뒤 올리던 업로드가 이어지는지는 검증하지 않았으므로 복원 시 새로 올리는 것을 전제로 한다. 7일 보존·50GiB 규모라 `files/` 복사 용량이 크게 늘어난다.
   - 대용량 전송 중 서버 메모리는 조각당 32KiB 버퍼(동시 최대 8개)와 완료 검사의 1MiB 창(동시 2개)뿐이라 파일 크기와 무관하다.
 - `--dist-dir` 아래에는 `<version>/baton-{linux,darwin}-{amd64,arm64}`, `baton-windows-amd64.exe` 를 둔다. 여러 버전을 동시에 둘 수 있다. 업로드와 공개 저장소 push 의 순서는 [DIST.md](DIST.md) 11.3절이다.
-- 팀원에게는 초대 링크, `server_url`, `ca_sha256` 을 DM 으로 전달한다. 서버의 `/console/guide` 에는 로그인 없이 보는 구조 안내 페이지(baton 이 무엇이고 어떻게 동작하는지)가, `/console/releases` 에는 플러그인 버전별 릴리스 노트가 있다.
+- 팀원에게는 초대 링크, `server_url`, `ca_sha256` 을 DM 으로 전달한다. 서버의 `/console/guide` 에는 로그인 없이 보는 구조 안내 페이지(baton 이 무엇이고 어떻게 동작하는지)가, `/console/releases` 에는 서버(콘솔) 버전별 릴리스 노트가 있다.
 
 ## 5. 상주
 

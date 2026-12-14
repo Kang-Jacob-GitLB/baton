@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"baton/internal/bridge"
+	"baton/internal/console"
 	"baton/internal/hook"
 	"baton/internal/pki"
 	"baton/internal/server"
@@ -105,6 +106,7 @@ func runServe(args []string) int {
 	filesRetention := fs.Duration("files-retention", 30*24*time.Hour, "메시지에 단 첨부의 보존 기간(지나면 내용만 지운다)")
 	filesLargeMax := fs.Int64("files-large-max", 50<<30, "대용량 첨부 서버 전체 상한(바이트, 올리는 중인 예약 포함)")
 	filesLargeRetention := fs.Duration("files-large-retention", 168*time.Hour, "메시지에 단 대용량 첨부의 보존 기간(지나면 내용만 지운다)")
+	noConsole := fs.Bool("no-console", false, "웹 콘솔 자산이 없는 빌드(-tags console 없이 빌드)로 서버를 띄우는 것을 허용한다(초대·재설정 링크가 404 가 된다)")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return 2
@@ -112,6 +114,9 @@ func runServe(args []string) int {
 	if len(pos) > 0 || *dbPath == "" || *tlsDir == "" || *filesMax <= 0 || *filesRetention <= 0 || *filesLargeMax <= 0 || *filesLargeRetention <= 0 {
 		fmt.Fprintln(os.Stderr, "사용법: baton serve --db PATH --tls-dir DIR [--listen 127.0.0.1:7443] [--dist-dir DIR] [--files-dir DIR|off] [--files-max BYTES] [--files-retention 720h] [--files-large-max BYTES] [--files-large-retention 168h]")
 		return 2
+	}
+	if !console.Available && !*noConsole {
+		return fail("이 바이너리에는 웹 콘솔이 없다(-tags console 없이 빌드). scripts/build-server.sh 로 빌드하거나, 콘솔 없이 띄우려면 --no-console 을 준다")
 	}
 	cert, err := tls.LoadX509KeyPair(*tlsDir+"/"+pki.ServerCert, *tlsDir+"/"+pki.ServerKey)
 	if err != nil {
@@ -124,6 +129,9 @@ func runServe(args []string) int {
 	defer db.Close()
 
 	logger := log.New(os.Stderr, "baton: ", log.LstdFlags)
+	if !console.Available {
+		logger.Printf("경고: 웹 콘솔 없이 시작한다(--no-console). /console 정적 페이지와 초대·재설정·페어링 링크는 404 다")
+	}
 	if host, _, err := net.SplitHostPort(*listen); err != nil || !isLoopback(host) {
 		logger.Printf("경고: 루프백이 아닌 주소 %s 에 바인드한다", *listen)
 	}
