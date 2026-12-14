@@ -265,7 +265,7 @@ func TestConsoleLoginCookieHeaders(t *testing.T) {
 
 func TestConsoleStaticAndNotFound(t *testing.T) {
 	e := newEnv(t, time.Second, time.Millisecond)
-	for _, p := range []string{"/console/", "/console/invite", "/console/reset", "/console/guide", "/console/static/app.js", "/console/static/app.css", "/console/static/icon.svg", "/console/static/icon-16.svg"} {
+	for _, p := range []string{"/console/", "/console/invite", "/console/reset", "/console/guide", "/console/releases", "/console/static/releases.json", "/console/static/app.js", "/console/static/app.css", "/console/static/icon.svg", "/console/static/icon-16.svg"} {
 		r := e.c(creq{method: "GET", path: p})
 		if r.status != 200 || r.hdr.Get("Content-Security-Policy") == "" || r.hdr.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s = %d %v", p, r.status, r.hdr)
@@ -274,6 +274,11 @@ func TestConsoleStaticAndNotFound(t *testing.T) {
 	for _, p := range []string{"/console/static/icon.svg", "/console/static/icon-16.svg"} {
 		r := e.c(creq{method: "GET", path: p})
 		if r.hdr.Get("Content-Type") != "image/svg+xml" || r.hdr.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("%s 헤더 = %v", p, r.hdr)
+		}
+	}
+	for p, ct := range map[string]string{"/console/releases": "text/html; charset=utf-8", "/console/static/releases.json": "application/json; charset=utf-8"} {
+		if r := e.c(creq{method: "GET", path: p}); r.hdr.Get("Content-Type") != ct || r.hdr.Get("X-Content-Type-Options") != "nosniff" {
 			t.Fatalf("%s 헤더 = %v", p, r.hdr)
 		}
 	}

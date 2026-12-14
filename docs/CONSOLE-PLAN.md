@@ -511,3 +511,13 @@ E 갈래의 `go test ./...`로 검증한다.
 - **알림**: 방 글 알림(`m.room`)을 누르면 스레드가 아니라 `#/r/<방>` 으로 간다(방 글은 스레드 목록·스레드 화면 대상이 아니다).
 - **시험**: `assets_test.go` 의 `TestAttachmentChips`. e2e `attach.py`: 상세·스레드 칩, Playwright download 로 받은 파일이 원본(바이트·sha256·파일 이름)과 같음, 만료 칩, 태그 모양 이름이 글자로만 보임, 비당사자 404·봉투 무메타, 390px, 콘솔 오류 0. 방 타임라인 칩은 정적 시험만 있고 e2e 는 없다.
 
+
+## 19. 릴리스 노트 페이지
+
+플러그인 버전별로 새 기능·바뀐 점·고친 점을 최신순으로 보여 주는 단독 화면이다(0.6.1).
+
+- **어디에**: `/console/releases`. 구조 안내(`/console/guide`)처럼 로그인 없이 열린다. 진입 링크는 상단 바 아이콘(깃발), 로그인 화면 하단, 첫 화면 안내의 "구조 안내 보기" 옆, 구조 안내 페이지 하단에 있다.
+- **데이터**: `internal/console/static/releases.json`(`/console/static/releases.json`). `{"releases":[{"version","date","title","items":[{"kind":"new|change|fix","text"}]}]}`, 최신 버전이 먼저. 화면은 모든 문자열을 `textContent` 로 넣고 마크다운을 해석하지 않는다.
+- **화면**: 버전 카드마다 버전 번호·날짜·제목과 새 기능/바뀐 점/고친 점 묶음. `/console/api/info` 의 `version` 과 같은 카드에 "지금 서버 버전" 표시. 읽기 실패·빈 목록은 빈 화면 안내.
+- **새 버전 점**: 콘솔을 열 때 releases.json 을 한 번 읽어(5초 갱신에는 넣지 않는다) 첫 버전을 `localStorage` `baton.releases.seen` 과 숫자 단위로 비교한다. 더 새롭거나 저장값이 없으면 릴리스 노트 링크에 점을 단다. 페이지를 열면 저장값을 최신으로 바꾸고 점을 지운다. 저장소 접근 실패는 무시한다.
+- **유지 규칙**: 플러그인 `version` 을 올리면 releases.json 맨 앞에 그 버전 항목을 넣는다. `assets_test.go` 의 `TestReleasesMatchPluginVersion` 이 첫 버전과 `plugin.json` version 이 다르거나 순서·형식이 어긋나면 실패한다.
