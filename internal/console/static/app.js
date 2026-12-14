@@ -5003,7 +5003,7 @@
   // 6레인 경기장형 트랙(viewBox 고정, 폭에 맞춰 줄어든다). 자리는 세션 이름 시드(FNV + mulberry32)로 정한다. 같은 세션 집합이면 다시 그려도 그대로이고, 세션이 늘거나 줄면 이름 순으로 뒤쪽 제자리 주자의 자리는 바뀔 수 있다.
   //   바통 대기(waiting) = hold 자세로 제자리, 신호 없음(quiet) = stand 자세로 흐리게 제자리, 달리는 중(working) = run 자세로 자기 레인을 반시계로 돈다.
   // <track-layout> 순수 계산 구간(DOM 을 쓰지 않는다). 저장소에 자동 시험은 없고, 개발 중 이 구간만 node 로 떼어 말풍선 겹침 수를 확인했다.
-  var TK = { cx: 660, cy: 270, hl: 430, r0: 64, lw: 20, nl: 6, vw: 1320, vh: 520, k: 2.5, speed: 46, head: 46, bh: 24 };
+  var TK = { cx: 680, cy: 268, hl: 400, r0: 64, lw: 20, nl: 6, vw: 1360, vh: 500, k: 2.5, speed: 46, bh: 24 };
   function mulberry32(seed) {
     var a = seed >>> 0;
     return function () { a = (a + 0x6D2B79F5) >>> 0; var t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -5021,23 +5021,65 @@
     var T = TK, r = T.r0 + T.lw * (lane + 0.5), L = 2 * T.hl, A = Math.PI * r;
     return { r: r, L: L, A: A, per: 2 * L + 2 * A };
   }
-  // 레인 위 한 점(t=0~1, 반시계). dx<0 이면 왼쪽을 향한다.
+  // 레인 위 한 점(t=0~1, 반시계). dx<0 이면 왼쪽을 향한다. (nx, ny)는 트랙 바깥쪽을 향하는 단위 법선이다.
   function tkPt(lane, t) {
     var T = TK, g = tkGeom(lane), r = g.r, s = t * g.per, th;
-    if (s < g.L) return { x: T.cx - T.hl + s, y: T.cy + r, dx: 1 };
+    if (s < g.L) return { x: T.cx - T.hl + s, y: T.cy + r, dx: 1, nx: 0, ny: 1 };
     s -= g.L;
-    if (s < g.A) { th = Math.PI / 2 - s / r; return { x: T.cx + T.hl + r * Math.cos(th), y: T.cy + r * Math.sin(th), dx: Math.sin(th) }; }
+    if (s < g.A) { th = Math.PI / 2 - s / r; return { x: T.cx + T.hl + r * Math.cos(th), y: T.cy + r * Math.sin(th), dx: Math.sin(th), nx: Math.cos(th), ny: Math.sin(th) }; }
     s -= g.A;
-    if (s < g.L) return { x: T.cx + T.hl - s, y: T.cy - r, dx: -1 };
+    if (s < g.L) return { x: T.cx + T.hl - s, y: T.cy - r, dx: -1, nx: 0, ny: -1 };
     s -= g.L;
     th = -Math.PI / 2 - s / r;
-    return { x: T.cx - T.hl + r * Math.cos(th), y: T.cy + r * Math.sin(th), dx: Math.sin(th) };
+    return { x: T.cx - T.hl + r * Math.cos(th), y: T.cy + r * Math.sin(th), dx: Math.sin(th), nx: Math.cos(th), ny: Math.sin(th) };
   }
   // 말풍선 폭: 한글·전각은 12px, 나머지는 고정폭 7.2px + 좌우 여백
   function tkBubW(name) {
     var w = 34, i, s = String(name);
     for (i = 0; i < s.length; i++) w += s.charCodeAt(i) > 127 ? 12 : 7.2;
     return Math.round(w);
+  }
+  function tkClamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  // 말풍선은 머리 위(top) 아니면 발 아래(bottom)에서 이어진다. 순수 옆 말풍선은 폭 여백이 많이 들어서 쓰지 않고, 좌우 곡선에서는
+  // 말풍선을 바깥쪽(dir=±1)으로 반쯤 비켜 낸다(TK_SHIFT × 폭). 꼬리·지시선 기준점은 주자 발 중앙을 원점으로
+  // 머리 꼭대기 바로 위 / 발 바로 아래라 자기 몸 상자(x±20, y-53~y+2)와 겹치지 않는다.
+  var TK_ANCHOR = { top: [0, -55], bottom: [0, 4] };
+  var TK_SHIFT = 0.2;
+  // 아래쪽 절반(법선이 아래로)이면 발 아래를 먼저, 위쪽 절반이면 머리 위를 먼저 본다. 몸 겹침이 생기면 반대쪽도 쓴다.
+  function tkSides(p) { return p.ny >= 0 ? ['bottom', 'top'] : ['top', 'bottom']; }
+  // 곡선이면 바깥쪽 가로 방향(-1 왼쪽, 1 오른쪽), 직선이면 0
+  function tkDir(p) { return Math.abs(p.nx) < 0.15 ? 0 : (p.nx > 0 ? 1 : -1); }
+  // 풍선 상자 b 에서 기준점 (ax, ay) 로 가는 꼬리(쐐기) 점들과, 멀면 지시선. 풍선은 side 쪽에 놓여 있다고 본다.
+  function tkTail(side, b, ax, ay) {
+    var ex = tkClamp(ax, b.x + 13, b.x + b.w - 13), ey = side === 'top' ? b.y + b.h - 2 : b.y + 2;
+    var dd = Math.hypot(ax - ex, ay - ey) || 1, near = dd <= 30, k = near ? Math.max(0, (dd - 2) / dd) : 11 / dd;
+    var tx = ex + (ax - ex) * k, ty = ey + (ay - ey) * k;
+    return {
+      tail: (ex - 6).toFixed(1) + ',' + ey.toFixed(1) + ' ' + (ex + 6).toFixed(1) + ',' + ey.toFixed(1) + ' ' + tx.toFixed(1) + ',' + ty.toFixed(1),
+      lead: near ? null : { x1: tx, y1: ty, x2: ax, y2: ay }, ex: ex, ey: ey
+    };
+  }
+  // 달리는 주자의 구간별 변형 여섯 가지(한 바퀴 비율의 전환점 5개):
+  //   아래 직선=발 아래 가운데 | 오른쪽 곡선 아래 절반=발 아래·오른쪽 | 위 절반=머리 위·오른쪽 | 위 직선=머리 위 가운데 | 왼쪽 곡선 위 절반=머리 위·왼쪽 | 아래 절반=발 아래·왼쪽
+  var TK_VARS = [{ side: 'bottom', dir: 0 }, { side: 'bottom', dir: 1 }, { side: 'top', dir: 1 }, { side: 'top', dir: 0 }, { side: 'top', dir: -1 }, { side: 'bottom', dir: -1 }];
+  function tkBreaks(lane) {
+    var g = tkGeom(lane);
+    return [g.L / g.per, (g.L + g.A / 2) / g.per, (g.L + g.A) / g.per, (2 * g.L + g.A) / g.per, (2 * g.L + 1.5 * g.A) / g.per];
+  }
+  function tkMoverVar(lane, u) {
+    var b = tkBreaks(lane), i = 0;
+    while (i < b.length && u >= b[i]) i++;
+    return i; // 0=아래 직선, 5=왼쪽 곡선 아래 절반
+  }
+  // 달리는 주자 풍선 상자(주자 발 중앙이 원점인 상대 좌표). 곡선 변형은 바깥쪽으로 TK_SHIFT×폭 비키되, 그 레인의 곡선 맨 끝
+  // (cx±(hl+r), 풍선이 가장 바깥에 놓이는 곳)에서도 svg 안에 들도록 비킴 양을 줄이고, 그래도 넘치면(긴 이름·바깥 레인) 안쪽으로 비킨다.
+  function tkMoverBox(v, w, lane) {
+    var T = TK, a = TK_ANCHOR[v.side], h = T.bh, x = -w / 2;
+    if (v.dir !== 0) {
+      var margin = T.vw - 6 - (T.cx + T.hl + tkGeom(lane).r); // 곡선 맨 끝에서 svg 오른쪽(왼쪽도 대칭)까지 남은 폭
+      x += v.dir * Math.min(TK_SHIFT * w, margin - w / 2);
+    }
+    return v.side === 'top' ? { x: x, y: a[1] - 8 - h, w: w, h: h } : { x: x, y: a[1] + 8, w: w, h: h };
   }
   function tkLayout(rows) {
     var T = TK, stills = [], movers = [];
@@ -5066,53 +5108,49 @@
         stills.push(it);
       }
     });
-    // 말풍선: 머리 둘레 후보 중 다른 풍선·제자리 주자·가운데 글·레인 번호와 겹치지 않는 자리를 고른다
+    // 말풍선: 트랙 바깥쪽부터 시도한다(발 아래 또는 머리 위에서 이어지고, 곡선에서는 바깥쪽으로 조금 비킨다). 다른 풍선·제자리 주자·가운데 글·레인 번호와
+    // 겹치지 않고 지시선이 다른 주자 몸을 지나지 않는 후보 중, 바깥쪽에 가깝고 주자에 가까운 것을 고른다.
     var boxes = [{ x: T.cx - 170, y: T.cy - 48, w: 340, h: 84 }, { x: T.cx + T.hl - 28, y: T.cy + T.r0, w: 34, h: T.nl * T.lw }];
     stills.forEach(function (q) { boxes.push({ x: q.p.x - 20, y: q.p.y - 53, w: 40, h: 55, own: q }); });
     function hit(a, b, pad) { return a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad; }
-    function cl(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
-    var angs = [-90, -62, -118, -35, -145, -10, -170, 15, 165, 45, 135, 90];
+    var gaps = [8, 20, 40, 66, 96, 130];
     stills.slice().sort(function (a, b) { return a.p.y - b.p.y; }).forEach(function (q) {
-      var w = tkBubW(q.row.name), h2 = T.bh, hx = q.p.x, hy = q.p.y - T.head, pick = null, pickScore = 1e9, di, ai, i;
-      var dists = [12, 28, 50, 76, 108, 144];
-      for (di = 0; di < dists.length; di++) {
-        for (ai = 0; ai < angs.length; ai++) {
-          var ux = Math.cos(angs[ai] * Math.PI / 180), uy = Math.sin(angs[ai] * Math.PI / 180);
-          var ext = Math.abs(ux) * w / 2 + Math.abs(uy) * h2 / 2;
-          var c = { x: hx + ux * (dists[di] + ext), y: hy + uy * (dists[di] + ext) };
-          var b = { x: c.x - w / 2, y: c.y - h2 / 2, w: w, h: h2 };
-          if (b.x < 6 || b.y < 6 || b.x + w > T.vw - 6 || b.y + h2 > T.vh - 6) continue;
-          var score = 0;
-          boxes.forEach(function (o) { if (hit(b, o, o.bub ? 6 : 2)) score += o.bub ? 100 : 10; });
-          // 풍선에서 머리로 가는 줄이 다른 주자 몸을 지나면 감점
-          for (i = 1; i < 10; i++) {
-            var sx = c.x + (hx - c.x) * i / 10, sy = c.y + (hy - c.y) * i / 10;
-            boxes.forEach(function (o) { if (o.own && o.own !== q && sx > o.x && sx < o.x + o.w && sy > o.y && sy < o.y + o.h) score += 3; });
+      var w = tkBubW(q.row.name), bh = T.bh, p = q.p, pick = null, pickScore = 1e9, order = tkSides(p), dir = tkDir(p), si, gi, li, i, done = false;
+      var ls = [0, -0.2 * w, 0.2 * w, -0.4 * w, 0.4 * w, -0.65 * w, 0.65 * w, -0.9 * w, 0.9 * w, -1.3 * w, 1.3 * w, -1.8 * w, 1.8 * w]; // 끝쪽은 다른 주자를 피해 멀리 비켜 낸 자리(꼬리가 비스듬해진다)
+      for (si = 0; si < order.length && !done; si++) {
+        var side = order[si], an = TK_ANCHOR[side], ax = p.x + an[0], ay = p.y + an[1];
+        for (gi = 0; gi < gaps.length && !done; gi++) {
+          for (li = 0; li < ls.length; li++) {
+            var g = gaps[gi], l = ls[li], b;
+            b = side === 'top' ? { x: ax - w / 2 + l, y: ay - g - bh, w: w, h: bh } : { x: ax - w / 2 + l, y: ay + g, w: w, h: bh };
+            if (b.x < 6 || b.y < 6 || b.x + w > T.vw - 6 || b.y + bh > T.vh - 6) continue;
+            var score = 0, tl = tkTail(side, b, ax, ay);
+            boxes.forEach(function (o) { if (hit(b, o, o.bub ? 6 : 2)) score += o.bub ? 100 : 20; });
+            // 풍선에서 기준점으로 가는 줄이 다른 주자 몸을 지나면 감점(몸을 덮는 것보다는 가볍다)
+            for (i = 1; i < 10; i++) {
+              var sx = tl.ex + (ax - tl.ex) * i / 10, sy = tl.ey + (ay - tl.ey) * i / 10;
+              boxes.forEach(function (o) { if (o.own && o.own !== q && sx > o.x && sx < o.x + o.w && sy > o.y && sy < o.y + o.h) score += 8; });
+            }
+            // 바깥 방향 선호: 곡선에서는 바깥쪽으로 TK_SHIFT×폭 비킨 자리가 가장 좋고, 안쪽으로 비키면 감점
+            var lat = dir === 0 ? Math.abs(l) / 40 : (l * dir > 0 || l === 0 ? Math.abs(l - TK_SHIFT * w * dir) / 160 : 1.5 + Math.abs(l) / 40);
+            score += si * 2.5 + g / 40 + lat;
+            if (score < pickScore) { pickScore = score; pick = { b: b, side: side, ax: ax, ay: ay, tl: tl }; }
+            if (score < 5) { done = true; break; }
           }
-          score += dists[di] / 40;
-          if (score < pickScore) { pickScore = score; pick = b; }
-          if (score < 5) break;
         }
-        if (pickScore < 5) break;
       }
-      if (!pick) pick = { x: cl(hx - w / 2, 6, T.vw - 6 - w), y: cl(hy - h2 - 12, 6, T.vh - 6 - h2), w: w, h: h2 };
-      q.b = pick;
-      boxes.push({ x: pick.x, y: pick.y, w: pick.w, h: pick.h, bub: true });
-      var ax, ay, base;
-      if (hy > pick.y + pick.h) { ax = cl(hx, pick.x + 13, pick.x + pick.w - 13); ay = pick.y + pick.h - 2; base = [[ax - 6, ay], [ax + 6, ay]]; }
-      else if (hy < pick.y) { ax = cl(hx, pick.x + 13, pick.x + pick.w - 13); ay = pick.y + 2; base = [[ax - 6, ay], [ax + 6, ay]]; }
-      else if (hx < pick.x) { ax = pick.x + 2; ay = cl(hy, pick.y + 7, pick.y + pick.h - 7); base = [[ax, ay - 6], [ax, ay + 6]]; }
-      else { ax = pick.x + pick.w - 2; ay = cl(hy, pick.y + 7, pick.y + pick.h - 7); base = [[ax, ay - 6], [ax, ay + 6]]; }
-      var dd = Math.hypot(hx - ax, hy - ay) || 1, near = dd <= 30, k = near ? Math.max(0, (dd - 4) / dd) : 11 / dd;
-      var tx = ax + (hx - ax) * k, ty = ay + (hy - ay) * k;
-      q.tail = base[0][0].toFixed(1) + ',' + base[0][1].toFixed(1) + ' ' + base[1][0].toFixed(1) + ',' + base[1][1].toFixed(1) + ' ' + tx.toFixed(1) + ',' + ty.toFixed(1);
-      q.lead = near ? null : { x1: tx, y1: ty, x2: hx, y2: hy };
+      if (!pick) { // 들어갈 자리가 없으면 화면 안으로 눌러 넣은 머리 위 자리
+        var fb = { x: tkClamp(p.x - w / 2, 6, T.vw - 6 - w), y: tkClamp(p.y - 55 - 8 - bh, 6, T.vh - 6 - bh), w: w, h: bh };
+        pick = { b: fb, side: 'top', ax: p.x, ay: p.y - 55, tl: tkTail('top', fb, p.x, p.y - 55) };
+      }
+      q.b = pick.b; q.tail = pick.tl.tail; q.lead = pick.tl.lead;
+      boxes.push({ x: pick.b.x, y: pick.b.y, w: pick.b.w, h: pick.b.h, bub: true });
     });
     return { stills: stills, movers: movers, boxes: boxes };
   }
   // </track-layout>
   function reducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
-  // 말풍선 하나(세션 이름 + 상태 점). 제자리 주자는 트랙 좌표로, 달리는 주자는 머리 위 상대 좌표로 그린다.
+  // 말풍선 하나(세션 이름 + 상태 점). 제자리 주자는 트랙 좌표로, 달리는 주자는 주자 발 중앙을 원점으로 한 상대 좌표로 그린다.
   function tkBubble(o) {
     var g = sv('g', { 'class': 'tk-bub' + (o.mv ? ' is-mv' : ''), 'data-p': o.person });
     if (o.lead) {
@@ -5190,16 +5228,30 @@
       g.appendChild(m);
       s.appendChild(g);
     });
-    // 말풍선: 제자리 주자는 겹침을 피한 자리에, 달리는 주자는 머리 위에 붙어 함께 움직인다. 모든 주자 위에 그린다.
+    // 말풍선: 제자리 주자는 바깥쪽 방향으로 겹침을 피한 자리에, 달리는 주자는 구간별 방향으로 붙어 함께 움직인다. 모든 주자 위에 그린다.
     lay.stills.slice().sort(function (a, b) { return a.p.y - b.p.y; }).forEach(function (q) {
       s.appendChild(tkBubble({ person: q.row.person, name: q.row.name, status: q.row.status, x: q.b.x, y: q.b.y, w: q.b.w, tail: q.tail, lead: q.lead }));
     });
+    // 달리는 주자의 말풍선은 구간에 따라 모양이 바뀐다(TK_VARS 여섯 가지: 발 아래/머리 위 × 가운데/바깥쪽으로 비킴).
+    // 여섯 풍선을 한 이동 그룹에 넣고, 구간에 맞는 하나만 보이게 opacity 를 이산 전환한다(이동·전환 모두 같은 벽시계 begin).
     lay.movers.forEach(function (q) {
-      var w = tkBubW(q.row.name), bgn = begins[q.row.name];
-      var g = tkBubble({ person: q.row.person, name: q.row.name, status: 'working', x: -w / 2, y: -81, w: w, tail: '-6,-57 6,-57 0,-51', lead: null, mv: true });
-      if (still) { g.setAttribute('transform', 'translate(' + q.p.x.toFixed(1) + ' ' + q.p.y.toFixed(1) + ')'); }
-      else g.insertBefore(sv('animateMotion', { path: bgn.path, dur: bgn.dur.toFixed(2) + 's', begin: bgn.bg.toFixed(3) + 's', repeatCount: 'indefinite', rotate: '0' }), g.firstChild);
-      s.appendChild(g);
+      var w = tkBubW(q.row.name), bgn = begins[q.row.name], mv = sv('g', {});
+      var u0 = still ? q.t : (-bgn.bg / bgn.dur) % 1, first = tkMoverVar(q.lane, u0), br = tkBreaks(q.lane);
+      var kt2 = '0;' + br.map(function (v) { return v.toFixed(4); }).join(';');
+      if (still) mv.setAttribute('transform', 'translate(' + q.p.x.toFixed(1) + ' ' + q.p.y.toFixed(1) + ')');
+      else mv.appendChild(sv('animateMotion', { path: bgn.path, dur: bgn.dur.toFixed(2) + 's', begin: bgn.bg.toFixed(3) + 's', repeatCount: 'indefinite', rotate: '0' }));
+      TK_VARS.forEach(function (v, vi) {
+        if (still && vi !== first) return;
+        var bx = tkMoverBox(v, w, q.lane), an = TK_ANCHOR[v.side], tl = tkTail(v.side, bx, an[0], an[1]);
+        var vg = sv('g', { opacity: vi === first ? '1' : '0' });
+        if (!still) {
+          var vals = [0, 1, 2, 3, 4, 5].map(function (k) { return k === vi ? '1' : '0'; }).join(';');
+          vg.appendChild(sv('animate', { attributeName: 'opacity', values: vals, keyTimes: kt2, calcMode: 'discrete', dur: bgn.dur.toFixed(2) + 's', begin: bgn.bg.toFixed(3) + 's', repeatCount: 'indefinite' }));
+        }
+        vg.appendChild(tkBubble({ person: q.row.person, name: q.row.name, status: 'working', x: bx.x, y: bx.y, w: w, tail: tl.tail, lead: tl.lead, mv: true }));
+        mv.appendChild(vg);
+      });
+      s.appendChild(mv);
     });
     return s;
   }
