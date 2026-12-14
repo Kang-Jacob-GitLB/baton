@@ -13,7 +13,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // APIError 는 서버가 돌려준 오류 응답이다.
@@ -22,6 +24,8 @@ type APIError struct {
 	Code       string
 	Message    string
 	Candidates []json.RawMessage
+	// RetryAfter 는 응답의 Retry-After(초 단위)다. 없거나 해석하지 못하면 0.
+	RetryAfter time.Duration
 }
 
 func (e *APIError) Error() string {
@@ -162,7 +166,7 @@ func (c *Client) Do(ctx context.Context, method, path, session string, body, out
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		return parseAPIError(resp.StatusCode, data)
+		return apiErrorOf(resp, data)
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
@@ -194,14 +198,25 @@ const maxErrBody = 1 << 20
 // Upload 는 body 를 raw application/octet-stream 으로 올린다(POST). size 는 Content-Length 로 보낸다.
 // 2xx 응답 JSON 을 out 에 디코딩하고, 아니면 *APIError 를 돌려준다. Do 와 달리 요청 본문을 JSON 으로 감싸지 않는다.
 func (c *Client) Upload(ctx context.Context, path, session string, body io.Reader, size int64, out any) error {
+	return c.UploadWith(ctx, "POST", path, session, body, size, nil, out)
+}
+
+// UploadWith 는 Upload 와 같지만 메서드와 추가 헤더를 고를 수 있다(대용량 조각의 PUT + X-Chunk-SHA256).
+// hdr 의 값은 Content-Type 과 인증 헤더보다 먼저 얹으므로 그 둘은 덮어쓸 수 없다.
+func (c *Client) UploadWith(ctx context.Context, method, path, session string, body io.Reader, size int64, hdr http.Header, out any) error {
 	if size == 0 {
 		body = http.NoBody
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", c.base+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
 		return err
 	}
 	req.ContentLength = size
+	for k, vs := range hdr {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	c.authHeaders(req, session)
 	resp, err := c.http.Do(req)
@@ -217,12 +232,24 @@ func (c *Client) Upload(ctx context.Context, path, session string, body io.Reade
 		return err
 	}
 	if resp.StatusCode/100 != 2 {
-		return parseAPIError(resp.StatusCode, data)
+		return apiErrorOf(resp, data)
 	}
 	if out == nil || len(bytes.TrimSpace(data)) == 0 {
 		return nil
 	}
 	return json.Unmarshal(data, out)
+}
+
+// maxRetryAfter 는 서버가 준 Retry-After 를 따르는 상한이다(이상한 값으로 호출이 오래 붙잡히지 않게 한다).
+const maxRetryAfter = 60 * time.Second
+
+// apiErrorOf 는 오류 응답을 *APIError 로 만들고 Retry-After(초)를 싣는다.
+func apiErrorOf(resp *http.Response, data []byte) *APIError {
+	ae := parseAPIError(resp.StatusCode, data)
+	if n, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && n > 0 {
+		ae.RetryAfter = min(time.Duration(n)*time.Second, maxRetryAfter)
+	}
+	return ae
 }
 
 // Download 는 GET 응답 본문을 dst 로 흘려 쓴다. 본문이 limit 바이트를 넘으면 ErrTooLarge 로 멈춘다(limit<=0 이면 제한 없음).
@@ -257,6 +284,57 @@ func (c *Client) DownloadTo(ctx context.Context, path, session string, open func
 		h.Set("Content-Length", fmt.Sprint(resp.ContentLength))
 	}
 	dst, err := open(h)
+	if err != nil {
+		return 0, h, err
+	}
+	var r io.Reader = resp.Body
+	if limit > 0 {
+		r = io.LimitReader(resp.Body, limit+1)
+	}
+	n, err := io.Copy(dst, r)
+	if err != nil {
+		return n, h, err
+	}
+	if limit > 0 && n > limit {
+		return n, h, ErrTooLarge
+	}
+	return n, h, nil
+}
+
+// DownloadRange 는 offset 바이트부터 이어 받는다. offset>0 이면 `Range: bytes=<offset>-` 를 보내고,
+// ifRange 가 비어 있지 않으면 `If-Range` 로 싣는다(따옴표까지 포함한 ETag 값). 응답이 200 이나 206 일 때만
+// open(status, 헤더)을 부르고, 그 상태 코드로 호출자가 이어 쓸지 처음부터 쓸지 정한다.
+// 그 밖의 상태(416 포함)는 *APIError 로 돌려주고, 응답 헤더도 함께 준다(416 의 `Content-Range: bytes */<전체>`).
+// 본문이 limit 바이트를 넘으면 ErrTooLarge 로 멈춘다(limit<=0 이면 제한 없음).
+func (c *Client) DownloadRange(ctx context.Context, path, session string, offset int64, ifRange string, open func(status int, h http.Header) (io.Writer, error), limit int64) (int64, http.Header, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.base+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	c.authHeaders(req, session)
+	if offset > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+		if ifRange != "" {
+			req.Header.Set("If-Range", ifRange)
+		}
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if isCertError(err) {
+			return 0, nil, &CertError{Err: err}
+		}
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	h := resp.Header.Clone()
+	if resp.ContentLength >= 0 {
+		h.Set("Content-Length", fmt.Sprint(resp.ContentLength))
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrBody))
+		return 0, h, apiErrorOf(resp, data)
+	}
+	dst, err := open(resp.StatusCode, h)
 	if err != nil {
 		return 0, h, err
 	}

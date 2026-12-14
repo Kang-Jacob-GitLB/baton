@@ -201,6 +201,7 @@ type uploadResp struct {
 	SHA256    string `json:"sha256"`
 	Type      string `json:"type"`
 	ExpiresAt string `json:"expires_at"`
+	Class     string `json:"class"`
 }
 
 // attachJSON 은 메시지에 달린 첨부의 읽기 모양이다.
@@ -211,6 +212,7 @@ type attachJSON struct {
 	Type    string `json:"type"`
 	SHA256  string `json:"sha256"`
 	Expired bool   `json:"expired"`
+	Class   string `json:"class"` // normal|large
 }
 
 func attachJSONs(as []store.Attachment, now time.Time) []attachJSON {
@@ -219,17 +221,39 @@ func attachJSONs(as []store.Attachment, now time.Time) []attachJSON {
 	}
 	out := make([]attachJSON, 0, len(as))
 	for _, a := range as {
-		out = append(out, attachJSON{a.ID, a.Name, a.Size, a.Type, a.SHA256, a.Expired(now)})
+		class := a.Class
+		if class == "" {
+			class = store.ClassNormal
+		}
+		out = append(out, attachJSON{ID: a.ID, Name: a.Name, Size: a.Size, Type: a.Type, SHA256: a.SHA256, Expired: a.Expired(now), Class: class})
 	}
 	return out
 }
 
-// legacyFilesNote 는 files 기능을 알리지 않은 세션에게 첨부가 있다는 사실을 본문 끝 한 줄로 알린다(옛 플러그인은 첨부를 받지 못한다).
+// legacyFilesNote 는 기능을 알리지 않은 세션에게 첨부가 있다는 사실을 본문 끝 한 줄로 알린다(옛 플러그인은 첨부를 받지 못한다).
+// files 가 없으면 첨부 전체 개수를, files 는 있고 files-large 가 없으면 대용량 개수만 알리고 대용량을 첨부 목록에서 뺀다
+// (남는 첨부가 없으면 목록 자체가 빠진다). 이미 배포된 플러그인이 대용량을 메모리로 받는 길을 막으려는 것이다.
 func legacyFilesNote(sess store.Session, m *store.Message) {
-	if len(m.Attachments) == 0 || sess.HasFeature("files") {
+	if len(m.Attachments) == 0 {
 		return
 	}
-	m.Text += fmt.Sprintf("\n\n[baton] 이 메시지에 첨부 %d개가 있다. 플러그인을 업데이트해야 받을 수 있다", len(m.Attachments))
+	if !sess.HasFeature("files") {
+		m.Text += fmt.Sprintf("\n\n[baton] 이 메시지에 첨부 %d개가 있다. 플러그인을 업데이트해야 받을 수 있다", len(m.Attachments))
+		return
+	}
+	if sess.HasFeature("files-large") {
+		return
+	}
+	keep := make([]store.Attachment, 0, len(m.Attachments))
+	for _, a := range m.Attachments {
+		if a.Class != store.ClassLarge {
+			keep = append(keep, a)
+		}
+	}
+	if n := len(m.Attachments) - len(keep); n > 0 {
+		m.Text += fmt.Sprintf("\n\n[baton] 이 메시지에 대용량 첨부 %d개가 있다. 플러그인을 업데이트해야 받을 수 있다", n)
+		m.Attachments = keep
+	}
 }
 
 func (s *Server) filesDisabled(w http.ResponseWriter) bool {
@@ -248,7 +272,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, c *reqCtx)
 	sid := c.sess.ID
 	if !s.acquireUpload(sid, c.person) {
 		s.rejectNoTx(c, "attachment.rate_limited", map[string]any{"via": "inflight"})
-		writeErr(w, errf(http.StatusTooManyRequests, "rate_limited", "동시 업로드가 한도(세션 1, 사람 2, 서버 4)를 넘었다"))
+		writeErr(w, errf(http.StatusTooManyRequests, "rate_limited", "동시 업로드가 한도(세션 1, 사람 1, 서버 6)를 넘었다"))
 		return
 	}
 	defer s.releaseUpload(sid, c.person)
@@ -377,7 +401,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, c *reqCtx)
 		internalErr(w, s.cfg.Logger, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, uploadResp{ID: id, Name: name, Size: a.Size, SHA256: sum, Type: mimeType, ExpiresAt: fmtTime(a.ExpiresAt)})
+	writeJSON(w, http.StatusCreated, uploadResp{ID: id, Name: name, Size: a.Size, SHA256: sum, Type: mimeType, ExpiresAt: fmtTime(a.ExpiresAt), Class: store.ClassNormal})
 }
 
 // uploadRateCheck 는 진척을 확인하는 주기다(시험이 줄인다).
@@ -385,39 +409,60 @@ var uploadRateCheck = 10 * time.Second
 
 var errUploadSlow = errors.New("upload too slow")
 
-// readUploadBody 는 size 바이트를 읽는다. 전체 기한(uploadReadWindow)과 별개로 10초마다 진척을 보고 초당 64KiB 에 못 미치면 끊는다.
-func readUploadBody(rc *http.ResponseController, body io.Reader, size int64) ([]byte, error) {
+// errDst 는 readUploadStream 이 본문이 아니라 목적지(dst)에 쓰다 난 오류를 감싼다(디스크 가득 참 등).
+type errDst struct{ err error }
+
+func (e *errDst) Error() string { return e.err.Error() }
+func (e *errDst) Unwrap() error { return e.err }
+
+// readUploadStream 은 body 에서 size 바이트를 읽어 dst 에 흘려 쓴다(32KiB 버퍼 하나만 쓴다). 전체 기한(window)과 별개로
+// 10초마다 진척을 보고 초당 64KiB 에 못 미치면 끊는다. 본문이 size 보다 길면 *http.MaxBytesError, dst 오류는 *errDst 다.
+func readUploadStream(rc *http.ResponseController, body io.Reader, size int64, window time.Duration, dst io.Writer) error {
 	start := time.Now()
-	overall := start.Add(uploadReadWindow(size))
-	buf := make([]byte, 0, size)
+	overall := start.Add(window)
 	chunk := make([]byte, 32<<10)
-	for int64(len(buf)) < size {
+	var got int64
+	for got < size {
 		next := time.Now().Add(uploadRateCheck)
 		if next.After(overall) {
 			next = overall
 		}
 		_ = rc.SetReadDeadline(next)
 		n, err := body.Read(chunk)
-		buf = append(buf, chunk[:n]...)
-		if int64(len(buf)) >= size {
+		if n > 0 {
+			if _, werr := dst.Write(chunk[:n]); werr != nil {
+				return &errDst{werr}
+			}
+			got += int64(n)
+		}
+		if got >= size {
 			break
 		}
-		if el := time.Since(start); el >= uploadRateCheck && float64(len(buf)) < minUploadRate*el.Seconds() {
-			return nil, errUploadSlow
+		if el := time.Since(start); el >= uploadRateCheck && float64(got) < minUploadRate*el.Seconds() {
+			return errUploadSlow
 		}
 		if err != nil {
 			if errors.Is(err, os.ErrDeadlineExceeded) && time.Now().Before(overall) {
-				return nil, errUploadSlow
+				return errUploadSlow
 			}
-			return nil, err
+			return err
 		}
 	}
 	_ = rc.SetReadDeadline(overall)
 	var one [1]byte
 	if n, _ := body.Read(one[:]); n > 0 { // Content-Length 보다 길다
-		return nil, &http.MaxBytesError{Limit: size}
+		return &http.MaxBytesError{Limit: size}
 	}
-	return buf, nil
+	return nil
+}
+
+// readUploadBody 는 size 바이트를 메모리로 읽는다(일반 첨부).
+func readUploadBody(rc *http.ResponseController, body io.Reader, size int64) ([]byte, error) {
+	buf := bytes.NewBuffer(make([]byte, 0, size))
+	if err := readUploadStream(rc, body, size, uploadReadWindow(size), buf); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // gifFrames 는 GIF 블록을 훑어 프레임(이미지 설명자) 수를 센다. 형식이 깨졌으면 ok=false.
@@ -536,7 +581,11 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, c *reqCt
 		writeErr(w, errf(http.StatusNotFound, "not_found", "없는 첨부"))
 		return
 	}
-	s.serveAttachment(w, r, a)
+	if a.Class == store.ClassLarge && !c.sess.HasFeature("files-large") { // 옛 플러그인이 대용량을 메모리로 받지 못하게 한다
+		writeErr(w, errf(http.StatusConflict, "upgrade_required", "대용량 첨부는 플러그인을 업데이트해야 받을 수 있다"))
+		return
+	}
+	s.serveAttachment(w, r, a, c.person, true)
 }
 
 // handleConsoleAttachment 는 GET /console/api/attachments/{id} 다. `<a download>` 로 쓰므로 CSRF 헤더는 면제하고
@@ -577,14 +626,23 @@ func (s *Server) handleConsoleAttachment(w http.ResponseWriter, r *http.Request,
 		writeErr(w, errf(http.StatusNotFound, "not_found", "없는 첨부"))
 		return
 	}
-	s.serveAttachment(w, r, a)
+	s.serveAttachment(w, r, a, c.person, false)
 }
 
 // serveAttachment 는 권한을 통과한 첨부를 내려준다. 내용은 항상 내려받기용(octet-stream, attachment)이고 브라우저가 해석하지 못하게 막는다.
-func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, a store.Attachment) {
+func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, a store.Attachment, person string, capped bool) {
 	if a.Expired(s.db.Now()) || !attachIDRe.MatchString(a.ID) {
 		writeErr(w, errf(http.StatusGone, "attachment_expired", "보존 기간이 지나 내용이 지워졌다"))
 		return
+	}
+	large := a.Class == store.ClassLarge
+	if large {
+		if !s.large.acquireDownload(person) {
+			w.Header().Set("Retry-After", "5")
+			writeErr(w, errf(http.StatusTooManyRequests, "rate_limited", "대용량 내려받기 동시 처리 한도를 넘었다"))
+			return
+		}
+		defer s.large.releaseDownload(person)
 	}
 	f, err := os.Open(s.attachPath(a.ID))
 	if err != nil {
@@ -609,6 +667,14 @@ func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, a store
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("ETag", `"`+a.SHA256+`"`)
 	h.Set("X-Attachment-SHA256", a.SHA256)
+	if large { // 크기에 비례한 고정 기한은 1GiB 에 맞지 않는다: 쓸 때마다 기한을 늘리고 평균 속도가 모자라면 끊는다
+		pw := &progressWriter{ResponseWriter: w, rc: http.NewResponseController(w), start: time.Now()}
+		if capped { // /v1 세션은 Range 로 이어 받으니 요청당 상한을 둔다. 브라우저(콘솔)는 이어받기가 보장되지 않아 진척 기한만 쓴다
+			pw.max = largeDownloadMax
+		}
+		http.ServeContent(pw, r, "", a.Created, f)
+		return
+	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(distWriteWindow(a.Size)))
 	http.ServeContent(w, r, "", a.Created, f)
 }
@@ -618,9 +684,12 @@ func (s *Server) sweepFiles() {
 	if s.cfg.FilesDir == "" {
 		return
 	}
-	var files []string
+	var files, parts []string
 	err := s.db.Update(func(tx *store.Tx) (err error) {
-		files, err = tx.SweepAttachments() // 한 번에 store.SweepAttachmentBatch 건까지(나머지는 다음 스윕)
+		if files, err = tx.SweepAttachments(); err != nil { // 한 번에 store.SweepAttachmentBatch 건까지(나머지는 다음 스윕)
+			return err
+		}
+		parts, err = tx.SweepUploads() // 만료한 대용량 업로드(예약 쿼터가 풀린다)
 		return err
 	})
 	if err != nil {
@@ -630,6 +699,11 @@ func (s *Server) sweepFiles() {
 	for _, id := range files {
 		if attachIDRe.MatchString(id) {
 			_ = os.Remove(s.attachPath(id))
+		}
+	}
+	for _, id := range parts {
+		if attachIDRe.MatchString(id) && !s.large.isBusy(id) { // 처리 중이면 두고, 1시간 고아 정리가 맡는다
+			_ = os.Remove(s.partPath(id))
 		}
 	}
 	// 고아 파일 정리는 디렉터리 전체를 읽으므로 쓰기 트랜잭션 밖에서, 1시간에 한 번만 한다.
@@ -643,8 +717,14 @@ func (s *Server) sweepFiles() {
 	if !due {
 		return
 	}
-	var live map[string]bool
-	if err := s.db.View(func(tx *store.Tx) (err error) { live, err = tx.LiveAttachmentIDs(); return }); err != nil {
+	var live, liveUp map[string]bool
+	if err := s.db.View(func(tx *store.Tx) (err error) {
+		if live, err = tx.LiveAttachmentIDs(); err != nil {
+			return err
+		}
+		liveUp, err = tx.LiveUploadIDs()
+		return err
+	}); err != nil {
 		s.cfg.Logger.Printf("첨부 정리 실패: %v", err)
 		return
 	}
@@ -656,11 +736,25 @@ func (s *Server) sweepFiles() {
 	for _, e := range ents {
 		name := e.Name()
 		id := strings.TrimSuffix(name, ".tmp")
-		if e.IsDir() || !attachIDRe.MatchString(id) || live[id] && name == id {
+		if e.IsDir() || !attachIDRe.MatchString(id) || live[id] && name == id || s.large.isBusy(id) { // 완료 중인 대용량(rename 뒤 행 삽입 전)은 건드리지 않는다
 			continue
 		}
 		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
 			_ = os.Remove(filepath.Join(s.cfg.FilesDir, name))
+		}
+	}
+	// 대용량 조각 파일: 업로드 행이 없고 1시간 넘게 묵은 .part 를 지운다.
+	ents, err = os.ReadDir(s.uploadsDir())
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		id, ok := strings.CutSuffix(e.Name(), ".part")
+		if e.IsDir() || !ok || !attachIDRe.MatchString(id) || liveUp[id] || s.large.isBusy(id) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(s.uploadsDir(), e.Name()))
 		}
 	}
 }
@@ -711,7 +805,9 @@ func (s *Server) validateLinks(tx *store.Tx, c *reqCtx, sess store.Session, ids 
 	}
 	var total int64
 	for _, a := range as {
-		total += a.Size
+		if a.Class != store.ClassLarge { // 합계 20MiB 는 일반 첨부끼리만 센다(대용량은 개수 상한과 사람·서버 쿼터가 막는다)
+			total += a.Size
+		}
 	}
 	if total > maxAttachTotalMsg {
 		return nil, errf(http.StatusRequestEntityTooLarge, "too_large", "첨부 합계는 20MiB 이하여야 한다")

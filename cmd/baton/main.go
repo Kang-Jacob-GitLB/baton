@@ -103,12 +103,14 @@ func runServe(args []string) int {
 	filesDir := fs.String("files-dir", "", "첨부 파일 저장 디렉터리(기본: DB 옆 files/, off 이면 파일 전송을 끈다)")
 	filesMax := fs.Int64("files-max", 4<<30, "첨부 파일 서버 전체 보관 상한(바이트)")
 	filesRetention := fs.Duration("files-retention", 30*24*time.Hour, "메시지에 단 첨부의 보존 기간(지나면 내용만 지운다)")
+	filesLargeMax := fs.Int64("files-large-max", 50<<30, "대용량 첨부 서버 전체 상한(바이트, 올리는 중인 예약 포함)")
+	filesLargeRetention := fs.Duration("files-large-retention", 168*time.Hour, "메시지에 단 대용량 첨부의 보존 기간(지나면 내용만 지운다)")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return 2
 	}
-	if len(pos) > 0 || *dbPath == "" || *tlsDir == "" || *filesMax <= 0 || *filesRetention <= 0 {
-		fmt.Fprintln(os.Stderr, "사용법: baton serve --db PATH --tls-dir DIR [--listen 127.0.0.1:7443] [--dist-dir DIR] [--files-dir DIR|off] [--files-max BYTES] [--files-retention 720h]")
+	if len(pos) > 0 || *dbPath == "" || *tlsDir == "" || *filesMax <= 0 || *filesRetention <= 0 || *filesLargeMax <= 0 || *filesLargeRetention <= 0 {
+		fmt.Fprintln(os.Stderr, "사용법: baton serve --db PATH --tls-dir DIR [--listen 127.0.0.1:7443] [--dist-dir DIR] [--files-dir DIR|off] [--files-max BYTES] [--files-retention 720h] [--files-large-max BYTES] [--files-large-retention 168h]")
 		return 2
 	}
 	cert, err := tls.LoadX509KeyPair(*tlsDir+"/"+pki.ServerCert, *tlsDir+"/"+pki.ServerKey)
@@ -140,7 +142,8 @@ func runServe(args []string) int {
 		*filesDir = "" // 서버는 FilesDir 가 비면 첨부 API 를 404 files_disabled 로 닫는다
 	}
 	srv := server.New(server.Config{DB: db, Logger: logger, DistDir: *distDir, CAPEM: caPEM, Version: version, Commit: commit,
-		FilesDir: *filesDir, FilesMax: *filesMax, FilesRetention: *filesRetention})
+		FilesDir: *filesDir, FilesMax: *filesMax, FilesRetention: *filesRetention,
+		FilesLargeMax: *filesLargeMax, FilesLargeRetention: *filesLargeRetention})
 	if fp := srv.CAFingerprint(); fp != "" {
 		logger.Printf("CA 지문(ca_sha256)=%s", fp)
 	}

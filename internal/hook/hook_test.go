@@ -101,7 +101,7 @@ func TestPromptHeartbeat(t *testing.T) {
 			Features []string `json:"features"`
 		}
 		json.NewDecoder(r.Body).Decode(&b)
-		if len(b.Features) != 2 || b.Features[0] != "rooms" || b.Features[1] != "files" {
+		if len(b.Features) != 3 || b.Features[0] != "rooms" || b.Features[1] != "files" || b.Features[2] != "files-large" {
 			t.Errorf("heartbeat features: %v", b.Features)
 		}
 		gotHuman = append(gotHuman, b.Human)

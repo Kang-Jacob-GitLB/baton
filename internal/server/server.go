@@ -33,6 +33,9 @@ type Config struct {
 	FilesMax       int64         // 첨부 서버 전체 보관 상한 바이트(기본 4GiB)
 	FilesRetention time.Duration // 메시지에 단 첨부의 보존 기간(기본 30일). 지나면 내용만 지운다
 
+	FilesLargeMax       int64         // 대용량 첨부 서버 전체 상한 바이트(올리는 중인 예약 포함, 기본 50GiB)
+	FilesLargeRetention time.Duration // 메시지에 단 대용량 첨부의 보존 기간(기본 168시간)
+
 	HashConcurrency int // 비밀번호 해시(PBKDF2)를 동시에 계산할 수 있는 요청 수(기본 2). 넘으면 429
 }
 
@@ -58,6 +61,7 @@ type Server struct {
 	uploadingPerson map[string]int // 사람별 진행 중인 업로드 수
 	uploadingTotal  int            // 서버 전체 진행 중인 업로드 수
 	lastOrphanSweep time.Time      // 행 없는 첨부 파일을 마지막으로 훑은 시각
+	large           largeGate      // 대용량 첨부의 동시 처리 표시(uploads.go)
 	tc              tokenCache     // 활성 토큰 해시 집합(DLP 실재 토큰 판정)
 	dist            *distState     // /dist 인덱스·동시 제한
 	consoleRL       consoleLimits  // 콘솔 로그인·초대·재발급 속도 제한
@@ -73,6 +77,8 @@ type Server struct {
 	afterInsertHook func() error
 	// beforeAttachInsert 는 시험에서 첨부 행 삽입 직전에 끼어드는 용도다(운영에서는 nil).
 	beforeAttachInsert func()
+	// chunkHook 은 시험에서 조각 본문을 읽기 직전에 끼어드는 용도다(운영에서는 nil).
+	chunkHook func(id string)
 	// beforeSetWakeHook 은 테스트에서 wake 확정 직전에 끼어드는 용도다(운영에서는 nil).
 	beforeSetWakeHook func()
 }
@@ -109,6 +115,12 @@ func New(cfg Config) *Server {
 	if cfg.FilesRetention <= 0 {
 		cfg.FilesRetention = 30 * 24 * time.Hour
 	}
+	if cfg.FilesLargeMax <= 0 {
+		cfg.FilesLargeMax = 50 << 30
+	}
+	if cfg.FilesLargeRetention <= 0 {
+		cfg.FilesLargeRetention = 168 * time.Hour
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = log.New(io.Discard, "", 0)
 	}
@@ -134,6 +146,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/wait", s.session(s.handleWait))
 	mux.HandleFunc("POST /v1/attachments", s.session(s.handleUpload))
 	mux.HandleFunc("GET /v1/attachments/{id}", s.session(s.handleDownload))
+	mux.HandleFunc("POST /v1/uploads", s.session(s.handleUploadStart))
+	mux.HandleFunc("GET /v1/uploads/{id}", s.session(s.handleUploadGet))
+	mux.HandleFunc("PUT /v1/uploads/{id}/chunks/{index}", s.session(s.handleChunkPut))
+	mux.HandleFunc("POST /v1/uploads/{id}/complete", s.session(s.handleUploadComplete))
+	mux.HandleFunc("DELETE /v1/uploads/{id}", s.session(s.handleUploadDelete))
 	// 방 조회: 세션 인증으로 콘솔 방 조회와 같은 핸들러·응답을 쓴다(브리지의 baton_rooms·baton_room_history 용).
 	mux.HandleFunc("GET /v1/rooms", s.session(s.handleConsoleRooms))
 	mux.HandleFunc("GET /v1/rooms/{slug}", s.session(s.handleConsoleRoom))

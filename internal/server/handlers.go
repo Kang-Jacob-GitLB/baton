@@ -795,7 +795,7 @@ func (s *Server) doSend(tx *store.Tx, c *reqCtx, req sendReq, prep sendPrep, ove
 		for i, a := range links {
 			ids[i] = a.ID
 		}
-		if err := tx.LinkAttachments(ids, id, c.person, sess.ID, now.Add(s.cfg.FilesRetention), now); err != nil {
+		if err := tx.LinkAttachments(ids, id, c.person, sess.ID, now.Add(s.cfg.FilesRetention), now.Add(s.cfg.FilesLargeRetention), now); err != nil {
 			return dberr(err)
 		}
 	}
