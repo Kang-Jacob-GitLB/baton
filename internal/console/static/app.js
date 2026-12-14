@@ -702,6 +702,7 @@
     flag: ['M5 21V4', 'M5 4h12l-2.5 4 2.5 4H5'],
     book: ['M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z', 'M5 17a3 3 0 0 1 3-3h11'],
     shield: ['M12 3l8 3v6c0 4.5-3.2 8-8 9-4.8-1-8-4.5-8-9V6z'],
+    sliders: ['M4 7h9', 'M17 7h3', 'M15 5v4', 'M4 12h3', 'M11 12h9', 'M9 10v4', 'M4 17h11', 'M19 17h1', 'M17 15v4'],
     bell: ['M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z', 'M10 21.5h4'],
     belloff: ['M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15z', 'M10 21.5h4', 'M3.5 3.5l17 17']
   };
@@ -1895,13 +1896,16 @@
       return h('button', { type: 'button', class: 'bt-tab', text: label, 'aria-current': active === key ? 'page' : null, on: { click: function () { go(hash); } } });
     }
     var tabs = [];
+    // 관리는 자주 쓰지 않으므로 주 메뉴 탭이 아니라 오른쪽 아이콘 줄에 둔다(관리 화면이면 현재 위치로 표시).
+    var adminBtn = iconBtn('sliders', '관리', function () { go('#/admin'); });
+    if (active === 'admin') adminBtn.setAttribute('aria-current', 'page');
     if (S.person) tabs.push(tab('팀 현황', '#/team', 'team'), tab('내 메시지', '#/mine/all', 'mine'), roomTab(tab('방', '#/rooms', 'rooms')));
-    tabs.push(tab('관리', '#/admin', 'admin'));
     if (S.person) tabs.push(tab('계정', '#/account', 'account'), tab('설치 안내', '#/setup', 'setup'));
     // 바 버튼은 처음부터 아이콘만 쓰고 이름은 aria-label·title 로 준다(관리 칩이 붙어도 글자가 세로로 꺾이지 않는다).
     var me = h('div', { class: 'bt-me' }, [
       S.person ? h('span', { class: 'bt-who', title: S.person + ' 님으로 로그인' }, [avatar(S.person, 'sm'), h('span', { class: 'uid', text: S.person })]) : null,
       S.adm ? h('span', { class: 'bt-who is-adm', title: '관리 세션: ' + S.adm.id }, [avatar(S.adm.id, 'sm'), h('span', { class: 'uid', text: S.adm.id }), h('span', { class: 'bt-adm', text: '관리' })]) : null,
+      adminBtn,
       S.adm ? iconBtn('shield', '관리 종료', doAdminLogout) : null,
       S.person ? (NW.btn = iconBtn('belloff', '알림 켜기', notifyToggle)) : null,
       guideLink('bt-btn is-icon', svg('book'), { 'aria-label': '구조 안내', title: '구조 안내' }),
