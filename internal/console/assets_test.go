@@ -22,7 +22,7 @@ func readAsset(t *testing.T, name string) string {
 	return string(b)
 }
 
-// app.js 는 DOM 을 textContent 로만 만든다. localStorage 는 알림 켬 표시(notifyWanted/notifyRemember, 값 "1" 하나)와 릴리스 노트 마지막 확인 버전(seenGet/seenSet, 키 baton.releases.seen)에만 허용한다.
+// app.js 는 DOM 을 textContent 로만 만든다. localStorage 는 알림 켬 표시(notifyWanted/notifyRemember, 값 "1" 하나)와 릴리스 노트 마지막 확인 버전(seenGet/seenSet, 키 baton.releases.seen), 설치 안내 띠 '나중에' 시각(setupLaterOn/setupLaterSet, 키 baton.setup.later|<사람>)에만 허용한다.
 // sessionStorage 는 답장 초안(draft*) 한 곳에만 허용한다.
 func TestAppJSForbiddenPatterns(t *testing.T) {
 	js := readAsset(t, "app.js")
@@ -30,10 +30,10 @@ func TestAppJSForbiddenPatterns(t *testing.T) {
 	if found := re.FindAllString(js, -1); len(found) > 0 {
 		t.Errorf("app.js 에 금지 패턴: %v", found)
 	}
-	okLS := regexp.MustCompile(`^\s*function (notify(Wanted|Remember|Deferred|Defer)|seen(Get|Set))\(`)
+	okLS := regexp.MustCompile(`^\s*function (notify(Wanted|Remember|Deferred|Defer)|seen(Get|Set)|setupLater(On|Set))\(`)
 	for _, line := range strings.Split(js, "\n") {
 		if strings.Contains(line, "localStorage") && !okLS.MatchString(line) {
-			t.Errorf("localStorage 는 알림 표시 헬퍼(notifyWanted·Remember·Deferred·Defer, 릴리스 노트 seenGet·seenSet)에서만 쓴다: %q", strings.TrimSpace(line))
+			t.Errorf("localStorage 는 알림 표시 헬퍼(notifyWanted·Remember·Deferred·Defer, 릴리스 노트 seenGet·seenSet, 설치 띠 setupLaterOn·Set)에서만 쓴다: %q", strings.TrimSpace(line))
 		}
 	}
 	// sessionStorage 는 답장 초안 헬퍼(draftSave/draftLoad/draftClearAll/draftPurgeOthers) 안에서만, 토큰·비밀번호는 절대 넣지 않는다.
