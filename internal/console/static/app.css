@@ -1316,3 +1316,5 @@ html.has-new-release .bt-newdot { display: inline-block; }
   .bt-setupban { flex-wrap: wrap; }
   .bt-setupban__a { width: 100%; justify-content: flex-start; }
 }
+/* 오른쪽 아이콘 줄의 관리 단추: 관리 화면에 있을 때 현재 위치 표시 */
+.bt-bar .bt-btn.is-icon[aria-current="page"] { background: var(--soft); border-color: var(--rule); color: var(--route-d); }
