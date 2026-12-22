@@ -1170,6 +1170,9 @@ html.has-new-release .bt-newdot { display: inline-block; }
   .spr.walk .fb { animation: btFrameB .56s steps(1, end) infinite; }
   /* 걷는 러너는 두 걸음(.56s)에 한 번, 발이 지나가는 순간(둘째 장)에만 살짝 뜬다 */
   .bt-track .spr.walk { animation: btStroll .56s infinite; }
+  /* 바통 장면에서 전력으로 따라붙거나 치고 나가는 동안은 발구름이 빨라진다 */
+  .bt-track .tk-act.is-fast .spr.run .fa, .bt-track .tk-act.is-fast .spr.run .fb { animation-duration: .2s; }
+  .bt-track .tk-act.is-fast .spr.run { animation-duration: .1s; }
 }
 @keyframes btStroll { 0%, 50%, 100% { transform: translateY(0); } 75% { transform: translateY(-1px); } }
 @keyframes btFrameA { 0% { opacity: 1; } 50% { opacity: 0; } }

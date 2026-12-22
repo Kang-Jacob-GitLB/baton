@@ -5637,12 +5637,13 @@
   // ---- 바통 릴레이: 최근 메시지를 트랙 위의 바통으로 그린다 -------------------------------------------------
   // 데이터는 GET /team?limit=50(필터 없는 가벼운 조회)을 변경 커서가 바뀔 때만 받는다. 수신 행(메시지×받는 세션) 하나가 바통 하나다.
   //   출발 대기(pend)  : 받는 주자가 달리는 중이면 보낸 주자가 그 뒤 RL_ESC px 에서 바통을 내밀고 나란히 달린다. 아니면 보낸 주자가 바통을 든다.
-  //   전달됨(done)     : 건네기 장면 1회 뒤 받는 주자가 든다(확인 요청 없음 RL_HOLD_MS, 있음 확인·답장까지 최대 RL_ACKHOLD_MS).
+  //   전달됨(done)     : 건네기 장면 1회(보낸 주자가 레인을 옮기며 따라붙어 건넨다) 뒤 받는 주자가 든다(확인 요청 없음 RL_HOLD_MS, 있음 확인·답장까지 최대 RL_ACKHOLD_MS).
   //   만료·거부(dead)  : 들고 있던 보낸 주자가 떨어뜨리는 장면 1회.
   // 장면은 상태 전이를 볼 때만 재생한다(처음 연 화면의 오래된 것·탭이 가려졌다 돌아온 것은 정적). 장면 배우는 requestAnimationFrame 으로 그리고,
   // 그동안 원래 주행 노드는 숨긴다. 원래 노드의 위치는 SMIL 시간(svg.getCurrentTime)으로 그대로 계산할 수 있다.
-  var RL_ESC = 42, RL_NEAR = 14, RL_HAND = [14, -19], RL_BUMP = 34, RL_BUMPA = 0.8, RL_BUMPT = 4.4, RL_AFTER = 1.4;
-  var RL_HOLD_MS = 8000, RL_ACKHOLD_MS = 30 * 60000, RL_QUEUE_MS = 12000, RL_MAXSC = 2, RL_DROP_S = 1.6;
+  // 배우는 트랙 구간 좌표(q) 위에서만 움직인다(tkChase·tkFree). 장면이 끝나면 옛 자리로 돌아가지 않고, 자기 레인으로 옮긴 자리를 새 기준점으로 확정한다(rlyCommit).
+  var RL_ESC = 42, RL_NEAR = 14, RL_HAND = [14, -19], RL_BUMPT = 4.4, RL_AFTER = 1.4, RL_CHASE_MS = 10000;
+  var RL_HOLD_MS = 8000, RL_ACKHOLD_MS = 30 * 60000, RL_QUEUE_MS = 20000, RL_MAXSC = 2, RL_DROP_S = 1.6;
   var RLY = { rows: Object.create(null), init: false, gap: false, gapAt: 0, pollDone: false, view: false, off: 0, again: false, dirty: true, inView: true, io: null, nfb: 0, busy: null, svg: null, nodes: null, lyrB: null, lyrT: null, still: false, ov: Object.create(null), act: Object.create(null), cur: Object.create(null), fb: [], rings: [], raf: 0, tmr: 0, err: 0, vis: false };
   function rlyMs(v) { var d = toDate(v); return d ? d.getTime() : 0; }
   function rlyEase(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
@@ -5840,13 +5841,6 @@
     relayKick();
   }
 
-  // 장면 하나가 이 프레임에 요구하는 배우·바통을 W·FB 에 적는다.
-  function rlyBehind(rname, gapOf) {
-    return function (n2) {
-      var rp = rlyNat(rname, n2);
-      return rp ? lanePos(rp.lane, rp.u - gapOf(n2) / tkGeom(rp.lane).per) : null;
-    };
-  }
   function rlyNat(name, now) {
     var n = RLY.nodes && RLY.nodes[name];
     if (!n) return null;
@@ -5855,7 +5849,30 @@
     var tau = RLY.svg && RLY.svg.getCurrentTime ? RLY.svg.getCurrentTime() : NaN;
     return lanePos(n.lane, isFinite(tau) ? (tau - n.bg) / n.dur : tkMoAt(TKM.mo[name], now));
   }
-  function rlyBump(tt) { return tt <= 0 ? 0 : RL_BUMP * (tt / RL_BUMPA) * Math.exp(1 - tt / RL_BUMPA); }
+  // 건네기 장면은 건넨 시각(tA)부터 RL_BUMPT 초, 떨어뜨리기는 시작부터 dur 초 뒤에 끝난다.
+  function rlyScDone(sc, now) { return sc.type === 'drop' ? now - sc.t0 >= sc.dur * 1000 : !!sc.tA && now >= sc.tA + RL_BUMPT * 1000; }
+  // 쫓을 상대의 실제 자리: 배우면 배우 상태, 아니면 원래 노드
+  function rlyAt(name, now) {
+    var o = RLY.ov[name], n = RLY.nodes[name], p;
+    if (!n) return null;
+    if (o && n.mover) return { lane: o.lane, q: o.q, v: o.v };
+    p = rlyNat(name, now);
+    return { lane: p.lane, q: tkQ(p.lane, p.u), v: n.mover ? n.v : 0 };
+  }
+  // 배우를 끝내고 지금 자리를 새 기준점으로 확정한다. 노드만 갈아 끼우므로 다른 주자는 건드리지 않는다.
+  function rlyCommit(name, now) {
+    var o = RLY.ov[name], n = RLY.nodes[name], nat = rlyNat(name, now);
+    var u = tkU(n.lane, o.q), d = tkMod(u - nat.u + 0.5, 1) - 0.5;
+    if (Math.abs(d) * tkGeom(n.lane).per > 0.5) {
+      n.q.mo = TKM.mo[name] = { lane: n.lane, u: u, at: now, v: n.v };
+      var nd = tkMoverNode(n.q, RLY.svg.getCurrentTime(), now, false);
+      n.fig.parentNode.replaceChild(nd.fig, n.fig);
+      n.bub[0].parentNode.replaceChild(nd.bub, n.bub[0]);
+      n.fig = nd.fig; n.bub = [nd.bub]; n.slots = nd.slots; n.dur = nd.dur; n.bg = nd.bg; n.hid = false;
+      RLY.svg.setCurrentTime(RLY.svg.getCurrentTime()); // 끼운 SMIL 을 바로 적용한다. 없으면 한 프레임 동안 원점에 그려진다
+    }
+    delete RLY.ov[name]; rlyActorDrop(name);
+  }
 
   function rlyBubble(name, person, status) {
     var g = sv('g', { 'class': 'tk-bub is-mv', 'data-p': person });
@@ -5891,14 +5908,14 @@
     if (a) return a;
     var T = TK, body = sv('g', { 'class': 'tk-fig tk-act', 'data-p': n.person, 'shape-rendering': 'crispEdges' });
     body.appendChild(sv('ellipse', { 'class': 'tk-sh', cx: '0', cy: '0', rx: '14', ry: '3.5' }));
-    var fi = sv('g', {});
-    sprFill(fi, runnerOf(n.person), 'run');
+    var fi = sv('g', {}), k = runnerOf(n.person), pose = n.v > 28 ? 'run' : 'walk';
+    sprFill(fi, k, pose);
     body.appendChild(fi);
     var sl = tkBatSlot(1);
     body.appendChild(sl.hand);
     var bub = rlyBubble(name, n.person, n.status);
     RLY.lyrB.appendChild(body); RLY.lyrT.appendChild(bub.g);
-    a = RLY.act[name] = { body: body, fi: fi, sl: sl, bub: bub, fl: 0, tf: '' };
+    a = RLY.act[name] = { body: body, fi: fi, k: k, pose: pose, sl: sl, bub: bub, fl: 0, tf: '' };
     return a;
   }
   function rlyActorDrop(name) {
@@ -5907,6 +5924,12 @@
     if (a.body.parentNode) a.body.parentNode.removeChild(a.body);
     if (a.bub.g.parentNode) a.bub.g.parentNode.removeChild(a.bub.g);
     delete RLY.act[name];
+  }
+  // 배우의 자세는 보이는 속도를 따른다. 경계에서 깜빡이지 않게 28~34 px/s 에서는 그대로 둔다. 빠르면 발구름도 빨라진다(is-fast).
+  function rlyPose(a, v) {
+    var p = v > 34 ? 'run' : (v < 28 ? 'walk' : a.pose);
+    if (p !== a.pose) { a.pose = p; clear(a.fi); sprFill(a.fi, a.k, p); }
+    a.body.classList.toggle('is-fast', v > 120);
   }
   function rlyHide(n, on) {
     if (!!n.hid === on) return;
@@ -5933,8 +5956,19 @@
     var rows = kk.map(function (k) { return RLY.rows[k]; }).sort(function (a, b) { return a.created - b.created; });
     // 1) 끝난 장면 정리, 기다리던 장면 시작
     rows.forEach(function (r) {
-      if (r.mode === 'scene' && now - r.sc.t0 >= r.sc.dur * 1000) rlyEnd(r, now);
-      if (r.mode === 'scene') { act++; if (r.sc.type === 'drop') used[r.sc.holder] = 1; else { used[r.to] = 1; if (r.sc.f) used[r.from] = 1; } }
+      var sc = r.sc, of;
+      if (r.mode !== 'scene') return;
+      if (sc.type === 'hand') {
+        if (!N[r.to]) { rlyEnd(r, now); return; } // 받는 주자가 떠났다
+        if (sc.f && (!N[r.from] || !N[r.from].mover)) { // 보낸 주자가 떠났거나 멈췄다 → 지금 던진다
+          sc.f = false; sc.sf = N[r.from] ? r.from : ''; if (!sc.tA) sc.tA = now;
+        }
+        of = sc.f ? RLY.ov[r.from] : null;
+        if (!sc.tA && ((of && of.arr === r.to) || now - sc.t0 >= RL_CHASE_MS)) sc.tA = now; // 따라붙었거나 너무 오래 걸렸다
+      }
+      if (rlyScDone(sc, now)) { rlyEnd(r, now); return; }
+      act++;
+      if (sc.type === 'drop') used[sc.holder] = 1; else { used[r.to] = 1; if (sc.f) used[r.from] = 1; }
     });
     rows.forEach(function (r) {
       if (!r.want) return;
@@ -5944,12 +5978,12 @@
         if (act < RL_MAXSC && !used[w.holder]) { r.mode = 'scene'; r.sc = { type: 'drop', t0: now, dur: RL_DROP_S, f: true, holder: w.holder }; r.want = null; act++; used[w.holder] = 1; }
         return;
       }
-      if (still || late || !nr || !nr.mover) { rlyResolve(r, now); return; }
+      if (still || late || !nr) { rlyResolve(r, now); return; }
       var hasF = !!nf && nf.mover && r.from !== r.to, sf = !!nf && !nf.mover && r.from !== r.to ? r.from : '';
       if (act < RL_MAXSC && !used[r.to] && !(hasF && used[r.from])) {
-        var o = RLY.ov[r.from], g0 = o && !o.tOut && o.esc ? RL_ESC : 150, A = Math.max(1, (g0 - RL_NEAR) / 100);
         r.mode = 'scene'; r.want = null; act++; used[r.to] = 1; if (hasF) used[r.from] = 1;
-        r.sc = { type: 'hand', t0: now, A: A, g0: g0, dur: A + RL_BUMPT, f: hasF, sf: sf, ring: false };
+        // tA: 건네는 시각. 보낸 주자가 달리면 따라붙었을 때 정하고, 아니면 1초 뒤다.
+        r.sc = { type: 'hand', t0: now, tA: hasF ? 0 : now + 1000, f: hasF, sf: sf, ring: false, fly: 0 };
       }
     });
     // 2) 진행 중인 장면
@@ -5960,19 +5994,16 @@
         free.push({ k: 'drop', r: r, t: t });
         return;
       }
-      var A = sc.A, g0 = sc.g0;
-      if (sc.sf && t < A) cnt[sc.sf] = (cnt[sc.sf] || 0) + 1; // 달리지 않는 보낸 주자는 제자리에서 바통을 들고 있다가 건넨다
-      W[to] = { kind: 'R', esc: true, tgt: function (n2) {
-        var tt = (n2 - sc.t0) / 1000 - A, rp = rlyNat(to, n2);
-        return rp && tt > 0 ? lanePos(rp.lane, rp.u + rlyBump(tt) / tkGeom(rp.lane).per) : null;
-      }, inMs: 0, outMs: 250, bat: t >= A + 0.3, pair: sc.f && t < A + RL_AFTER ? from : '', role: 'front' };
-      if (sc.f && t < A + RL_AFTER) {
-        W[from] = { kind: 'F', esc: true, tgt: rlyBehind(to, function (n2) {
-          var tt = (n2 - sc.t0) / 1000;
-          return tt < A ? g0 + (RL_NEAR - g0) * rlyEase(tt / A) : RL_NEAR;
-        }), inMs: 700, outMs: 1200, bat: t < A, pair: to, role: 'rear' };
-      }
-      free.push({ k: 'hand', r: r, t: t });
+      var pre = !sc.tA || now < sc.tA, s = pre ? 0 : (now - sc.tA) / 1000, got = !pre && s >= (sc.fly || 0.3);
+      if (sc.sf && pre) cnt[sc.sf] = (cnt[sc.sf] || 0) + 1; // 달리지 않는 보낸 주자는 제자리에서 바통을 들고 있다가 건넨다
+      // 달리는 받는 주자는 받은 뒤 치고 나간다. 제자리 받는 주자는 자기 손에 든다.
+      if (N[to].mover) W[to] = { goal: 'free', surge: s, bat: got, pair: sc.f && s < RL_AFTER ? from : '', role: 'front' };
+      else if (got) cnt[to] = (cnt[to] || 0) + 1;
+      // 건넨 순간부터 보낸 주자는 따라가지 않고 자기 레인으로 돌아간다.
+      if (sc.f && s < RL_AFTER) W[from] = pre
+        ? { goal: 'chase', to: to, gap: RL_NEAR, bat: true, pair: to, role: 'rear' }
+        : { goal: 'free', surge: 0, bat: false, pair: to, role: 'rear' };
+      free.push({ k: 'hand', r: r, pre: pre, s: s });
     });
     // 3) 대기 중(출발 대기) 바통: 나란히 달리기(에스코트) 또는 보낸 주자가 든다. 전달된 바통: 받는 주자가 든다.
     rows.forEach(function (r) {
@@ -5988,30 +6019,47 @@
         if (!still && !used[r.from]) {
           if (nf.mover && nr && nr.mover && !used[r.to] && r.from !== r.to) {
             used[r.from] = 1; used[r.to] = 1;
-            W[r.from] = { kind: 'F', esc: true, tgt: rlyBehind(r.to, function () { return RL_ESC; }), inMs: 700, outMs: 1200, bat: false, pair: r.to, role: 'rear' };
-            W[r.to] = { kind: 'R', esc: true, tgt: null, inMs: 0, outMs: 0, bat: false, pair: r.from, role: 'front' };
+            W[r.from] = { goal: 'chase', to: r.to, gap: RL_ESC, bat: false, pair: r.to, role: 'rear' };
+            W[r.to] = { goal: 'free', surge: 0, bat: false, pair: r.from, role: 'front' };
           }
         }
       } else if (nr) aside[r.to] = (aside[r.to] || 0) + 1;
     });
-    // 4) 배우(override) 갱신
+    // 4) 배우(override) 갱신: ov[name] = { q, lane, v, home, at, key, e, vc, arr, sg, vis }
     Object.keys(W).forEach(function (name) {
-      if (!N[name]) return;
-      var w = W[name], o = RLY.ov[name];
-      if (!o) o = RLY.ov[name] = { t0: now, tIn: now, tOut: 0, w0: 0 };
-      else if (o.tOut) { var cw = rlyWeight(o, now); o.tOut = 0; o.tIn = now - (o.inMs || 0) * cw; }
-      o.tgt = w.tgt; o.inMs = w.inMs; o.outMs = w.outMs; o.esc = w.esc;
+      var n = N[name], w = W[name], p;
+      if (!n || !n.mover || RLY.ov[name]) return;
+      p = rlyNat(name, now);
+      RLY.ov[name] = { q: tkQ(p.lane, p.u), lane: p.lane, home: p.lane, v: n.v, at: now, key: '', arr: '', sg: tkSurge(w.surge || 0), vis: n.v };
     });
-    Object.keys(RLY.ov).forEach(function (name) {
-      var o = RLY.ov[name];
-      if (!W[name] && !o.tOut) { o.w0 = rlyWeight(o, now); o.tOut = now; }
-      if (!N[name] || (o.tOut && (!o.outMs || now - o.tOut >= o.outMs))) { delete RLY.ov[name]; rlyActorDrop(name); }
+    Object.keys(RLY.ov).forEach(function (name) { if (!N[name] || !N[name].mover) { delete RLY.ov[name]; rlyActorDrop(name); } });
+    var names = Object.keys(RLY.ov);
+    // 혼자 달리는 배우를 먼저 옮긴다: 쫓는 쪽이 상대의 이번 프레임 자리를 본다.
+    names.forEach(function (name) {
+      var o = RLY.ov[name], w = W[name], n = N[name], dt, sg, add;
+      if (w && w.goal === 'chase' && N[w.to]) return;
+      dt = Math.max(0, now - o.at) / 1000; o.at = now;
+      sg = w && w.surge ? tkSurge(w.surge) : 0;
+      add = sg ? Math.max(0, sg - o.sg) : 0; o.sg = sg;
+      tkFree(o, n.v, add, dt);
+      o.vis = o.v + (dt > 0 ? add / dt : 0);
+      o.key = ''; o.arr = ''; o.e = undefined; o.vc = undefined;
+    });
+    names.forEach(function (name) {
+      var o = RLY.ov[name], w = W[name], tp, tg, dt;
+      if (!w || w.goal !== 'chase' || !N[w.to]) return;
+      dt = Math.max(0, now - o.at) / 1000; o.at = now;
+      if (o.key !== w.to) { o.key = w.to; o.e = undefined; o.vc = undefined; }
+      tp = rlyAt(w.to, now); tg = { lane: tp.lane, v: tp.v, q: tkAdv(tp.lane, tp.q, -w.gap) };
+      tkChase(o, tg, dt);
+      o.vis = o.v; o.arr = w.gap === RL_NEAR && tkArrived(o, tg) ? w.to : '';
     });
     var f = SESS.focus;
-    Object.keys(RLY.ov).forEach(function (name) {
-      var o = RLY.ov[name], n = N[name], nat = rlyNat(name, now), w = rlyWeight(o, now), t = (o.tgt && o.tgt(now)) || nat;
-      var pos = { x: nat.x + (t.x - nat.x) * w, y: nat.y + (t.y - nat.y) * w }, src = w >= 0.5 ? t : nat;
-      pos.dx = src.dx; pos.lane = src.lane; pos.u = src.u;
+    names.forEach(function (name) {
+      var o = RLY.ov[name], n = N[name], u, pos;
+      // 할 일이 없고 자기 레인·자기 속도로 돌아왔으면 배우를 끝낸다.
+      if (!W[name] && o.lane === o.home && Math.abs(o.v - n.v) < 1) { rlyCommit(name, now); return; }
+      u = tkU(o.lane, o.q); pos = tkPt(o.lane, u); pos.lane = o.lane; pos.u = u;
       cur[name] = pos;
       var a = rlyActor(name), fl = pos.dx < -0.05 ? -1 : 1;
       a.body.setAttribute('transform', 'translate(' + pos.x.toFixed(1) + ' ' + pos.y.toFixed(1) + ')');
@@ -6026,16 +6074,19 @@
       a.body.classList.toggle('is-dim', !!f && f !== n.person);
       a.bub.g.classList.toggle('is-dim', !!f && f !== n.person);
       a.bub.g.classList.toggle('is-me', !!f && f === n.person);
+      rlyPose(a, o.vis);
     });
     // 배우 말풍선: 구간별 여섯 변형. 나란히 달리는 한 쌍은 뒤 주자는 뒤쪽, 앞 주자는 앞쪽으로 갈라 겹치지 않게 한다.
     Object.keys(cur).forEach(function (name) {
-      var pos = cur[name], a = RLY.act[name], w = a.bub.w, v = TK_VARS[tkMoverVar(pos.lane, pos.u)], box = tkMoverBox(v, w, pos.lane);
+      var pos = cur[name], a = RLY.act[name], w = a.bub.w, L = Math.round(pos.lane), v = TK_VARS[tkMoverVar(L, pos.u)], box = tkMoverBox(v, w, L);
       var ww = W[name];
       if (ww && ww.role && ww.pair && cur[ww.pair]) {
-        var pp = cur[ww.pair], front = ww.role === 'front' ? pos : pp;
+        var ch = RLY.ov[ww.role === 'rear' ? name : ww.pair], swap = !!ch && ch.e < -30; // 쫓는 쪽이 아직 앞에 있다
+        var rear = (ww.role === 'rear') !== swap, pp = cur[ww.pair], front = rear ? pp : pos;
         if (Math.abs(front.dx) >= 0.05) a.bub.d = front.dx > 0 ? 1 : -1;
-        var d = a.bub.d, g = Math.min(RL_ESC, Math.hypot(pos.x - pp.x, pos.y - pp.y));
-        if (ww.role === 'rear') box.x = d > 0 ? g - 18 - w : -(g - 18); else box.x = d > 0 ? -14 : -w + 14;
+        var d = a.bub.d, dist = Math.hypot(pos.x - pp.x, pos.y - pp.y), g = Math.min(RL_ESC, dist);
+        var pairX = rear ? (d > 0 ? g - 18 - w : -(g - 18)) : (d > 0 ? -14 : -w + 14);
+        box.x += (pairX - box.x) * tkClamp((260 - dist) / 100, 0, 1); // 멀면 평소 자리, 가까우면 쌍 배치
       }
       box.x = tkClamp(box.x, 6 - pos.x, T.vw - 6 - w - pos.x);
       rlyBubSet(a.bub, box, v.side, pos.x, pos.y);
@@ -6057,7 +6108,7 @@
       return { x: c.x + sx * RL_HAND[0], y: c.y + RL_HAND[1], sx: sx, bx: c.x, by: c.y };
     };
     free.forEach(function (e) {
-      var r = e.r, sc = r.sc, t = e.t, A = sc.A;
+      var r = e.r, sc = r.sc, t = e.t;
       if (e.k === 'drop') {
         if (!sc.h0) sc.h0 = hp(sc.holder); // 떨어뜨린 자리는 처음 손 위치에 고정한다(보낸 주자는 계속 달린다)
         var h0 = sc.h0;
@@ -6068,13 +6119,20 @@
       }
       var hr = hp(r.to);
       if (!hr) return;
-      if (t < A) {
+      if (e.pre) {
         if (sc.f || sc.sf) return; // 보낸 주자 손의 바통은 배우 자리·제자리 바통 자리가 그린다
         rlyFree(fi++, hr.bx + hr.sx * 34, hr.by - 30, 0, 1); // 콘솔이 보낸 바통은 받는 주자 옆에 떠 있다
-      } else if (t < A + 0.3) {
-        var k = (t - A) / 0.3, hf = sc.f || sc.sf ? hp(r.from) : null;
-        var sx0 = hf ? hf.x : hr.bx + hr.sx * 34, sy0 = hf ? hf.y : hr.by - 30;
-        rlyFree(fi++, sx0 + (hr.x - sx0) * rlyEase(k), sy0 + (hr.y - sy0) * rlyEase(k) - 8 * Math.sin(Math.PI * k), 0, 1);
+        return;
+      }
+      var hf = sc.f || sc.sf ? hp(r.from) : null;
+      var sx0 = hf ? hf.x : hr.bx + hr.sx * 34, sy0 = hf ? hf.y : hr.by - 30;
+      if (!sc.fly) { // 멀리서 던질수록 오래, 높이 난다
+        var far = Math.hypot(hr.x - sx0, hr.y - sy0);
+        sc.fly = tkClamp(far / 700, 0.3, 0.8); sc.lift = Math.min(40, 8 + far / 12);
+      }
+      if (e.s < sc.fly) {
+        var k = e.s / sc.fly;
+        rlyFree(fi++, sx0 + (hr.x - sx0) * rlyEase(k), sy0 + (hr.y - sy0) * rlyEase(k) - sc.lift * Math.sin(Math.PI * k), 0, 1);
       } else if (!sc.ring) {
         sc.ring = true;
         RLY.rings.push({ t0: now, x: hr.x, y: hr.y, el: sv('circle', { 'class': 'tk-ring', r: '6', opacity: '0' }) });
@@ -6090,10 +6148,6 @@
       rg.el.setAttribute('r', (6 + 24 * rlyEase(k)).toFixed(1)); rg.el.setAttribute('opacity', (0.95 * (1 - k)).toFixed(2));
       return true;
     });
-  }
-  function rlyWeight(o, now) {
-    if (o.tOut) return o.outMs ? o.w0 * (1 - rlyEase((now - o.tOut) / o.outMs)) : 0;
-    return o.inMs ? rlyEase((now - o.tIn) / o.inMs) : 1;
   }
 
   // 트랙 아래: 사람 칩(누르면 그 사람의 주자만 밝게) + 고른 사람의 세션 줄. 고른 사람은 다시 그려도 유지한다(SESS.focus).
