@@ -5745,9 +5745,11 @@
     Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (r.mode === 'hold' && isFinite(r.until)) { var d = Math.max(50, r.until - now); if (w < 0 || d < w) w = d; } });
     return w;
   }
+  // 트랙이 펼쳐진 채 문서에 있는가. Chromium 은 접힌 details 안의 요소에도 사각형을 주므로 접힘은 따로 본다.
+  function rlyShown() { return RLY.svg.getClientRects().length > 0 && !RLY.svg.closest('details:not([open])'); }
   function relaySched() {
     if (!RLY.svg) return;
-    if (!RLY.inView || !RLY.svg.getClientRects().length) { RLY.tmr = setTimeout(relayLoop, 1000); return; } // 안 보이면 그리지 않고 가끔만 살핀다
+    if (!RLY.inView || !rlyShown()) { RLY.tmr = setTimeout(relayLoop, 1000); return; } // 안 보이면 그리지 않고 가끔만 살핀다
     if (!RLY.still && rlyActive()) { RLY.raf = requestAnimationFrame(relayLoop); return; }
     if (RLY.dirty) { RLY.raf = requestAnimationFrame(relayLoop); return; }
     var w = rlyNextWake(Date.now());
@@ -5756,7 +5758,9 @@
   function relayLoop() {
     RLY.raf = 0; RLY.tmr = 0;
     if (!RLY.svg || !RLY.svg.isConnected) { relayHalt(); return; }
-    if (RLY.inView && RLY.svg.getClientRects().length) {
+    // dirty 면 inView 가 아니어도 그린다: 새 svg 를 붙이기 전에 건 IntersectionObserver 는 첫 통지가 '안 보임'이라,
+    // 거르면 숨겨야 할 원래 노드가 한 프레임 비친다.
+    if ((RLY.inView || RLY.dirty) && rlyShown()) {
       try { RLY.dirty = false; relayRender(Date.now()); RLY.err = 0; } catch (x) { if (++RLY.err > 5) { relayHalt(); return; } }
     }
     relaySched();
