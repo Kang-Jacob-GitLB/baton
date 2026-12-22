@@ -5776,6 +5776,9 @@
   function rlyDiscard(now) {
     Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (r.mode === 'scene') rlyEnd(r, now); });
     Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (r.want) rlyResolve(r, now); });
+    // 끝나지 않은 배우는 지금 자리를 확정하고 원래 노드를 그 자리로 갈아 끼운다. 버리기만 하면 돌아왔을 때 장면 전 자리에 선다.
+    // 줄인 동작 트랙(still)은 시드 자리에 세우므로 확정하지 않는다.
+    if (RLY.svg && !RLY.still) Object.keys(RLY.ov).forEach(function (name) { if (RLY.nodes[name] && RLY.nodes[name].mover) rlyCommit(name, now); });
     RLY.ov = Object.create(null);
     rlyClearDom();
     RLY.dirty = true;
@@ -5884,9 +5887,10 @@
   // 배우를 끝내고 지금 자리를 새 기준점으로 확정한다. 노드만 갈아 끼우므로 다른 주자는 건드리지 않는다.
   function rlyCommit(name, now) {
     var o = RLY.ov[name], n = RLY.nodes[name], nat = rlyNat(name, now);
-    var u = tkU(n.lane, o.q), d = tkMod(u - nat.u + 0.5, 1) - 0.5;
+    // o.q 는 마지막으로 옮긴 시각(o.at)의 자리다. 그린 직후면 now 와 같고, 안 보여 멈춰 있었으면 그 뒤를 v 로 이어 간다.
+    var mo = { lane: n.lane, u: tkU(n.lane, o.q), at: o.at, v: n.v }, d = tkMod(tkMoAt(mo, now) - nat.u + 0.5, 1) - 0.5;
     if (Math.abs(d) * tkGeom(n.lane).per > 0.5) {
-      n.q.mo = TKM.mo[name] = { lane: n.lane, u: u, at: now, v: n.v };
+      n.q.mo = TKM.mo[name] = mo;
       var nd = tkMoverNode(n.q, RLY.svg.getCurrentTime(), now, false);
       n.fig.parentNode.replaceChild(nd.fig, n.fig);
       n.bub[0].parentNode.replaceChild(nd.bub, n.bub[0]);
