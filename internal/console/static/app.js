@@ -5490,10 +5490,11 @@
   // 주자별 움직임 기억(세션 이름 → 값). 화면을 옮겨도 남고 로그아웃 때 비운다.
   //   mo: 달리는 주자의 기준점 {lane,u,at,v}, st: 마지막으로 선 자리 {lane,t}, run: 이 탭이 본 출발 시각(ms)
   var TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null) };
-  // 이 주자가 지금 있는 자기 레인 위 자리. 장면 중이면 배우 자리, 달리면 기준점, 서 있었으면 그 자리.
-  function tkHere(name, now) {
-    var o = RLY.ov[name], mo = TKM.mo[name];
-    if (o && o.q !== undefined) return { lane: o.home, t: tkU(o.home, o.q) };
+  // 이 주자가 지금 있는 자리. 장면 중이면 배우 자리, 달리면 기준점, 서 있었으면 그 자리.
+  // 배우는 자기 레인(home)을 잇되, 제자리로 바뀌는(stop) 배우는 지금 달리던 레인에 선다: 남의 레인까지 쫓던 중이면 home 은 튄다.
+  function tkHere(name, now, stop) {
+    var o = RLY.ov[name], mo = TKM.mo[name], lane;
+    if (o && o.q !== undefined) { lane = stop ? Math.round(o.lane) : o.home; return { lane: lane, t: tkU(lane, o.q) }; }
     if (mo) return { lane: mo.lane, t: tkMoAt(mo, now) };
     return TKM.st[name] || null;
   }
@@ -5574,7 +5575,7 @@
   function sessTrack(rows) {
     var T = TK, still = reducedMotion(), now = Date.now(), hints = Object.create(null);
     // 움직임을 줄이는 설정이면 기억(TKM)을 읽지도 쓰지도 않고 시드 자리에 세운다.
-    if (!still) rows.forEach(function (r) { var at = tkHere(r.name, now); if (at) hints[r.name] = at; });
+    if (!still) rows.forEach(function (r) { var at = tkHere(r.name, now, r.status !== 'waiting'); if (at) hints[r.name] = at; });
     var lay = tkLayout(rows, hints);
     var cnt = { waiting: 0, working: 0, quiet: 0 }, people = Object.create(null);
     rows.forEach(function (r) { if (Object.prototype.hasOwnProperty.call(cnt, r.status)) cnt[r.status]++; people[r.person] = 1; });
@@ -5601,7 +5602,8 @@
       g.appendChild(sw);
       NI[q.row.name] = { person: q.row.person, status: q.row.status, row: q.row, mover: false, v: 0, p: p, fig: g, slots: [sl], bub: [] };
       s.appendChild(g);
-      if (!still) { TKM.st[q.row.name] = { lane: p.lane, t: p.t }; delete TKM.mo[q.row.name]; }
+      // 선 주자의 배우는 여기서 끝이다: 그리기 전에 다시 달리면 옛 home 이 새 노드의 레인과 어긋난다.
+      if (!still) { TKM.st[q.row.name] = { lane: p.lane, t: p.t }; delete TKM.mo[q.row.name]; delete RLY.ov[q.row.name]; }
     });
     // 달리는 주자: 자기 레인을 반시계로 돈다. 위치는 기준점(TKM.mo)에서 나온다: 다시 그려도 주자가 제자리에서 이어서 달리고, 서 있던 주자는 그 자리에서 출발한다.
     var bubs = [];
@@ -5712,6 +5714,12 @@
     if (RLY.tmr) { clearTimeout(RLY.tmr); RLY.tmr = 0; }
     if (RLY.svg) { rlyClearDom(); rlyGapOn(Date.now()); } // 트랙이 사라졌다 돌아오면 그 사이 전이의 장면은 재생하지 않는다
     if (RLY.io) { RLY.io.disconnect(); RLY.io = null; }
+    // 끝나지 않은 배우는 지금 자리를 기준점으로 확정하고 비운다. 남겨 두면 돌아왔을 때 떠날 때의 자리에 선다.
+    Object.keys(RLY.ov).forEach(function (name) {
+      var o = RLY.ov[name], n = RLY.nodes && RLY.nodes[name];
+      if (n && n.mover) TKM.mo[name] = { lane: o.home, u: tkU(o.home, o.q), at: o.at, v: n.v };
+    });
+    RLY.ov = Object.create(null);
     RLY.svg = null; RLY.nodes = null;
   }
   function relayKick() { RLY.dirty = true; rlyWake(); }
