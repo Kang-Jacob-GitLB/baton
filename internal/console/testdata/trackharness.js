@@ -13,9 +13,8 @@ function check(name, ok, info) { if (!ok) { bad++; console.log('FAIL ' + name + 
 // 항목 하나가 던져도(함수가 없는 옛 코드 등) 나머지는 계속 본다.
 function group(name, fn) { try { fn(); } catch (x) { check(name, false, String(x.message || x)); } }
 
-// 트랙 띠: 가운데 선분에서의 거리가 안쪽 반지름~바깥 반지름 안
+// 가운데 선분에서의 거리(대조 항목에서 띠를 벗어남을 본다)
 const rad = (p) => { const x = Math.max(g.TK.cx - g.TK.hl, Math.min(g.TK.cx + g.TK.hl, p.x)); return Math.hypot(p.x - x, p.y - g.TK.cy); };
-const inBand = (r) => r >= g.TK.r0 - 0.1 && r <= g.TK.r0 + g.TK.nl * g.TK.lw + 0.1;
 
 group('구간 좌표 왕복', () => {
   let m = 0;
@@ -34,37 +33,38 @@ group('기준점', () => {
   check('그대로면 같은 객체', g.tkMoNext(mo, null, 2, 0.1, 46, now) === mo);
 });
 
-// 추격: 받는 쪽 14px 뒤를 10초 안에 따라잡고, 뒤로 가지 않고, 트랙 띠를 벗어나지 않는다.
+// 추격: 받는 쪽 14px 뒤를 10초 안에 따라잡는다. 트랙을 벗어나지 않는다는 것은 상태로 본다:
+// 레인 값이 출발 레인과 목표 레인 사이이고(트랙 점은 레인 값에서 나온다), 구간 좌표 q 가 뒤로 가지 않는다(가로지르지 않고 따라 돈다).
+const fwd = (from, to) => g.tkMod(to - from + 1e-9, 4) < 2; // 한 걸음에 반 바퀴 넘게 가지 않으므로 2 이상이면 뒤로 간 것(1e-9 는 왕복 오차)
+const between = (x, a, b) => x >= Math.min(a, b) - 1e-9 && x <= Math.max(a, b) + 1e-9;
 group('추격', () => {
   for (const fps of [60, 20]) {
-    let neg = 0, lo = 1e9, hi = 0, late = 0, n = 0;
+    let neg = 0, out = 0, back = 0, late = 0, n = 0;
     for (const tv of [46, 20, 0]) for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) for (let k = 0; k < 20; k++) {
       const dt = 1 / fps, st = { q: g.tkQ(a, 0.13), lane: a, v: 46, home: a };
       let u = k / 20, t = 0, ok = false;
       for (; t < 10 && !ok; t += dt) {
         u += tv * dt / g.tkGeom(b).per;
-        const tg = { lane: b, v: tv, q: g.tkQ(b, u - 14 / g.tkGeom(b).per) };
+        const tg = { lane: b, v: tv, q: g.tkQ(b, u - 14 / g.tkGeom(b).per) }, was = st.q;
         g.tkChase(st, tg, dt);
         if (st.v < 0) neg++;
-        const r = rad(g.tkPt(st.lane, g.tkU(st.lane, st.q)));
-        lo = Math.min(lo, r); hi = Math.max(hi, r);
+        if (!between(st.lane, a, b)) out++;
+        if (!fwd(was, st.q)) back++;
         ok = g.tkArrived(st, tg);
       }
       if (!ok) late++;
       n++;
     }
-    check('추격 ' + fps + 'fps', n === 2160 && late === 0 && neg === 0 && inBand(lo) && inBand(hi), { n, late, neg, lo, hi });
+    check('추격 ' + fps + 'fps', n === 2160 && late === 0 && neg === 0 && out === 0 && back === 0, { n, late, neg, out, back });
   }
 });
 
-// 대조: 옛 방식(두 자리의 x,y 를 직선으로 잇기)은 같은 띠 조건을 어긴다.
+// 대조: 옛 방식은 원래 자리와 목표 자리의 x,y 를 가중치로 섞었다. 그 식은 인필드를 가로지른다.
 group('대조', () => {
+  const blend = (p, q, w) => ({ x: p.x + (q.x - p.x) * w, y: p.y + (q.y - p.y) * w });
   let lo = 1e9;
-  for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) for (let k = 0; k < 20; k++) {
-    const p = g.tkPt(a, 0.13), q = g.tkPt(b, k / 20);
-    lo = Math.min(lo, rad({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }));
-  }
-  check('직선 보간은 띠를 벗어난다', !inBand(lo), lo);
+  for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) for (let k = 0; k < 20; k++) lo = Math.min(lo, rad(blend(g.tkPt(a, 0.13), g.tkPt(b, k / 20), 0.5)));
+  check('직선 보간은 띠를 벗어난다', lo < g.TK.r0, lo);
 });
 
 group('긴 간격', () => {
@@ -73,10 +73,25 @@ group('긴 간격', () => {
   check('dt > 0.5 는 목표 자리', st.q === 2.5 && st.lane === 1 && st.v === 20 && g.tkArrived(st, tg), st);
 });
 
+// 귀환: 남의 레인에서 빠르게 달리던 배우가 뒤로 가지 않고 자기 레인·원래 속도로 돌아온다.
 group('복귀', () => {
-  const st = { q: 0.5, lane: 4, v: 46, home: 1 };
-  for (let t = 0; t < 5; t += 1 / 60) g.tkFree(st, 20, 0, 1 / 60);
-  check('5초 안에 자기 레인·자기 속도', st.lane === 1 && Math.abs(st.v - 20) < 1, st);
+  let bad = [];
+  for (let home = 0; home < 6; home++) for (let lane = 0; lane < 6; lane++) for (const v of [0, 46, 380]) for (const vn of [46, 20]) {
+    const st = { q: 0.5, lane, v, home };
+    let out = 0, back = 0, gap = Math.abs(v - vn), grew = 0;
+    for (let t = 0; t < 5; t += 1 / 60) {
+      const was = st.q;
+      g.tkFree(st, vn, 0, 1 / 60);
+      if (!between(st.lane, lane, home)) out++;
+      if (!fwd(was, st.q)) back++;
+      if (Math.abs(st.v - vn) > gap + 1e-9) grew++;
+      gap = Math.abs(st.v - vn);
+    }
+    if (out || back || grew || st.lane !== home || Math.abs(st.v - vn) >= 1) bad.push({ home, lane, v, vn, out, back, grew, end: st });
+  }
+  check('5초 안에 자기 레인·자기 속도', bad.length === 0, [bad.length, bad[0]]);
+});
+group('치고 나가기', () => {
   check('치고 나가기 합계', Math.abs(g.tkSurge(4.4) - 160) <= 2 && g.tkSurge(0) === 0, g.tkSurge(4.4));
 });
 

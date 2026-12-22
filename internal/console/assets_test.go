@@ -26,7 +26,7 @@ func readAsset(t *testing.T, name string) string {
 // sessionStorage 는 답장 초안(draft*) 한 곳에만 허용한다.
 func TestAppJSForbiddenPatterns(t *testing.T) {
 	js := readAsset(t, "app.js")
-	re := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|\bFunction\s*\(`)
+	re := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|\bFunction\s*\(|setAttribute\('style'`)
 	if found := re.FindAllString(js, -1); len(found) > 0 {
 		t.Errorf("app.js 에 금지 패턴: %v", found)
 	}
@@ -547,10 +547,6 @@ func TestTrackMotionWiring(t *testing.T) {
 	feed := body("function lifeFeed(rows, now) {", "  ")
 	if !strings.Contains(feed, "if (!prev) tkForget(next);") || !strings.Contains(feed, "tkStart(") {
 		t.Error("lifeFeed 가 기준 목록에서 기억을 정리하지 않거나 출발 시각을 tkStart 로 정하지 않는다")
-	}
-	// CSP: style 속성을 쓰지 않는다.
-	if strings.Contains(js, ".setAttribute('style'") {
-		t.Error("app.js 가 style 속성을 쓴다")
 	}
 	css := readAsset(t, "app.css")
 	for _, want := range []string{".spr.walk", ".bt-stage", "html.has-stage .bt-stadium::before"} {
