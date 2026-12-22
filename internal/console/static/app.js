@@ -5210,10 +5210,10 @@
   }
   // rows: [{name, person, status, created, last_seen}], opt.group: 팀 현황(트랙 + 사람 칩. 좁은 화면에서는 사람별 표), opt.empty: 빈 안내 노드
   // ---- 접속된 세션 트랙 ---------------------------------------------------------
-  // 6레인 경기장형 트랙(viewBox 고정, 폭에 맞춰 줄어든다). 자리는 세션 이름 시드(FNV + mulberry32)로 정한다. 같은 세션 집합이면 다시 그려도 그대로이고, 세션이 늘거나 줄면 이름 순으로 뒤쪽 제자리 주자의 자리는 바뀔 수 있다.
+  // 6레인 경기장형 트랙(viewBox 고정, 폭에 맞춰 줄어든다). 자리는 세션 이름 시드(FNV + mulberry32)로 정하되, 이 탭에서 움직인 주자는 그 자리를 잇는다(TKM). 같은 세션 집합이면 다시 그려도 그대로이고, 세션이 늘거나 줄면 이름 순으로 뒤쪽 제자리 주자의 자리는 바뀔 수 있다.
   //   달리는 중(waiting) = run 자세로 자기 레인을 반시계로 돈다, 잠시 멈춤(working) = hold 자세로 제자리, 신호 없음(quiet) = stand 자세로 흐리게 제자리.
-  // <track-layout> 순수 계산 구간(DOM 을 쓰지 않는다). 저장소에 자동 시험은 없고, 개발 중 이 구간만 node 로 떼어 말풍선 겹침 수를 확인했다.
-  var TK = { cx: 680, cy: 268, hl: 400, r0: 64, lw: 20, nl: 6, vw: 1360, vh: 500, k: 2.5, speed: 46, bh: 24 };
+  // <track-layout> 순수 계산 구간(DOM 을 쓰지 않는다). internal/console/testdata/trackharness.js 가 이 구간만 node 로 떼어 시험한다.
+  var TK = { cx: 680, cy: 268, hl: 400, r0: 64, lw: 20, nl: 6, vw: 1360, vh: 500, k: 2.5, speed: 46, walk: 20, bh: 24 };
   function mulberry32(seed) {
     var a = seed >>> 0;
     return function () { a = (a + 0x6D2B79F5) >>> 0; var t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -5291,25 +5291,38 @@
     }
     return v.side === 'top' ? { x: x, y: a[1] - 8 - h, w: w, h: h } : { x: x, y: a[1] + 8, w: w, h: h };
   }
-  function tkLayout(rows) {
+  // hints: 이름 → {lane, t}. 이 탭이 기억하는 자리로, 달리는 주자는 레인만 잇고 제자리 주자는 첫 후보로 쓴다.
+  function tkLayout(rows, hints) {
     var T = TK, stills = [], movers = [];
     var list = rows.slice().sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0); });
     list.forEach(function (r) {
       var rnd = mulberry32(fnv32(r.name)), it = { row: r }, best = null, bd = -1, i;
       if (r.status === 'waiting') {
-        // 달리는 주자의 레인·위상은 자기 세션 이름 시드만으로 정한다(다른 세션과 무관). 어차피 움직여서 충돌 회피가 의미 없고,
-        // 세션이 늘거나 줄어도 기존 달리는 주자가 순간이동하지 않는다.
+        // 달리는 주자의 레인·위상 시드는 자기 세션 이름만으로 정한다(다른 세션과 무관). 어차피 움직여서 충돌 회피가 의미 없고,
+        // 세션이 늘거나 줄어도 기존 달리는 주자가 순간이동하지 않는다. 기억한 자리(hints)가 있으면 레인만 잇는다(위상은 기준점이 갖는다).
         best = { lane: Math.floor(rnd() * T.nl), t: rnd() };
-        it.lane = best.lane; it.t = best.t; it.p = tkPt(it.lane, it.t);
+        var was = hints && hints[r.name];
+        it.lane = was ? was.lane : best.lane; it.t = best.t; it.p = tkPt(it.lane, it.t);
         movers.push(it);
       } else {
         // 제자리 주자끼리 64px 이상(세로는 1.4배로 쳐서) 떨어진 자리
-        for (i = 0; i < 60; i++) {
-          var ln2 = Math.floor(rnd() * T.nl), t2 = rnd(), p = tkPt(ln2, t2), dm2 = 1e9;
+        var far = function (p) { // 가장 가까운 제자리 주자까지의 거리(세로 1.4배). 몸(40x52)이 겹치면 0
+          var dm = 1e9;
           stills.forEach(function (q) {
             var ddx = Math.abs(q.p.x - p.x), ddy = Math.abs(q.p.y - p.y);
-            dm2 = Math.min(dm2, ddx < 36 && ddy < 44 ? 0 : Math.hypot(ddx, ddy * 1.4)); // 몸(40x52)이 겹치면 탈락
+            dm = Math.min(dm, ddx < 36 && ddy < 44 ? 0 : Math.hypot(ddx, ddy * 1.4));
           });
+          return dm;
+        };
+        var hint = hints && hints[r.name];
+        if (hint) {
+          var hp = tkPt(hint.lane, hint.t);
+          hp.lane = hint.lane; hp.t = hint.t;
+          if (far(hp) >= 64) best = hp;
+        }
+        var kept = !!best;
+        for (i = 0; !kept && i < 60; i++) {
+          var ln2 = Math.floor(rnd() * T.nl), t2 = rnd(), p = tkPt(ln2, t2), dm2 = far(p);
           p.lane = ln2; p.t = t2;
           if (dm2 >= 64) { best = p; break; }
           if (dm2 > bd) { bd = dm2; best = p; }
@@ -5358,6 +5371,91 @@
     });
     return { stills: stills, movers: movers, boxes: boxes };
   }
+  var WALK_MS = 3600000, LF_MAX = 8;
+  function tkMod(a, n) { return ((a % n) + n) % n; }
+  // 구간 좌표 q(0~4): 0 아래 직선, 1 오른쪽 곡선, 2 위 직선, 3 왼쪽 곡선. 소수부는 구간 안 비율이다. q 가 같으면 레인이 달라도 같은 법선 위에 있다.
+  function tkQ(lane, u) {
+    var g = tkGeom(lane), s = tkMod(u, 1) * g.per;
+    if (s < g.L) return s / g.L;
+    s -= g.L;
+    if (s < g.A) return 1 + s / g.A;
+    s -= g.A;
+    if (s < g.L) return 2 + s / g.L;
+    return 3 + (s - g.L) / g.A;
+  }
+  // 구간 좌표 → 그 레인 위 거리(px)와 한 바퀴 비율
+  function tkS(lane, q) {
+    var g = tkGeom(lane), k, f;
+    q = tkMod(q, 4); k = Math.floor(q); f = q - k;
+    return [0, g.L, g.L + g.A, 2 * g.L + g.A][k] + f * (k % 2 ? g.A : g.L);
+  }
+  function tkU(lane, q) { return tkS(lane, q) / tkGeom(lane).per; }
+  function tkAdv(lane, q, px) { return tkQ(lane, tkU(lane, q) + px / tkGeom(lane).per); }
+  // 속도 v(px/s)로 한 바퀴 도는 시간(초). SMIL dur 에 적는 값과 위치 계산이 같은 값을 쓴다.
+  function tkDur(lane, v) { return +(tkGeom(lane).per / v).toFixed(2); }
+  // 달리는 주자의 기준점 {lane,u,at,v}: at(ms) 에 u 자리였고 v px/s 로 돈다.
+  function tkMoAt(mo, now) { return tkMod(mo.u + (now - mo.at) / 1000 / tkDur(mo.lane, mo.v), 1); }
+  // 다음 기준점: 서 있었으면(still) 그 자리에서 출발, 처음이면 벽시계 위상, 속도가 바뀌면 지금 자리에서 잇고, 아니면 그대로.
+  function tkMoNext(mo, still, lane, t, v, now) {
+    if (still) return { lane: still.lane, u: still.t, at: now, v: v };
+    if (!mo) return { lane: lane, u: tkMod(now / 1000 / tkDur(lane, v) + t, 1), at: now, v: v };
+    if (mo.v !== v) return { lane: mo.lane, u: tkMoAt(mo, now), at: now, v: v };
+    return mo;
+  }
+  // 한 시간 넘게 달린 주자는 걷는다. runMs 는 이 탭이 본 출발 시각(없으면 0).
+  function tkWalks(status, createdMs, runMs, now) {
+    return status === 'waiting' && createdMs > 0 && now - Math.max(createdMs, runMs || 0) >= WALK_MS;
+  }
+  // 추격 한 걸음. st {q,lane,v,home,e,vc} 를 제자리에서 바꾼다. tg {lane,q,v} 는 따라갈 자리다.
+  // e 는 남은 거리(px, 음수면 지나쳤다), vc 는 상대 속도보다 빠르게 낼 수 있는 한도(처음 거리에 비례).
+  function tkChase1(st, tg, dt) {
+    var per = tkGeom(tg.lane).per, raw = tkMod(tkS(tg.lane, tg.q) - tkS(tg.lane, st.q), per), e = st.e, vc = st.vc;
+    if (e === undefined) e = raw > per - 4.5 * tg.v ? raw - per : raw; // 조금 앞이면 한 바퀴 돌지 않고 기다린다
+    else e = raw + per * Math.round((e - raw) / per);
+    if (vc === undefined) vc = tkClamp(Math.abs(e) / 3.5, 110, 380);
+    var want = Math.max(0, tg.v + Math.min(e / 0.45, vc)), v = st.v + tkClamp(want - st.v, -900 * dt, 900 * dt);
+    st.q = tkAdv(st.lane, st.q, v * dt);
+    st.lane += ((Math.abs(e) < 160 ? tg.lane : st.home) - st.lane) * (1 - Math.exp(-dt / 0.3));
+    st.v = v; st.e = e; st.vc = vc;
+  }
+  // dt 가 길면(탭이 멈췄던 경우) 목표 자리로 바로 둔다. 아니면 1/30초 이하로 나눠 푼다.
+  function tkChase(st, tg, dt) {
+    var n, i, h;
+    if (dt > 0.5) { st.q = tg.q; st.lane = tg.lane; st.v = tg.v; st.e = 0; if (st.vc === undefined) st.vc = 110; return; }
+    n = Math.max(1, Math.ceil(dt * 30)); h = dt / n;
+    for (i = 0; i < n; i++) tkChase1(st, { lane: tg.lane, v: tg.v, q: tkAdv(tg.lane, tg.q, -tg.v * h * (n - 1 - i)) }, h);
+  }
+  // 혼자 달리기: 속도는 vn 으로, 레인은 home 으로 돌아간다. add 는 이번에 더 나아갈 거리(px).
+  function tkFree(st, vn, add, dt) {
+    var v0 = st.v;
+    st.v += tkClamp(vn - st.v, -150 * dt, 150 * dt);
+    st.q = tkAdv(st.lane, st.q, dt > 0.5 ? vn * dt + add : (v0 + st.v) / 2 * dt + add);
+    st.lane = Math.abs(st.home - st.lane) < 0.02 ? st.home : st.lane + (st.home - st.lane) * (1 - Math.exp(-dt / 0.6));
+  }
+  // 바통을 받고 치고 나가는 누적 거리(px). 프레임마다 지난 값과의 차를 tkFree 의 add 로 준다.
+  function tkSurge(s) { return s <= 0 ? 0 : 160 * (1 - (1 + s / 0.6) * Math.exp(-s / 0.6)); }
+  function tkArrived(st, tg) { return st.e !== undefined && Math.abs(st.e) <= 6 && Math.abs(st.lane - tg.lane) <= 0.2; }
+  // 직전 목록(이름 → 값)과 새 목록의 차이. 이름 끝 #번호만 바뀐 것은 같은 주자로 보고 뺀다.
+  function lifeDiff(prev, rows) {
+    var cur = Object.create(null), join = [], leave = [], base = function (n) { return n.replace(/#\d+$/, ''); };
+    rows.forEach(function (r) { cur[r.name] = true; if (!prev[r.name]) join.push(r.name); });
+    Object.keys(prev).forEach(function (n) { if (!cur[n]) leave.push(n); });
+    leave = leave.filter(function (n) {
+      for (var i = 0; i < join.length; i++) if (base(join[i]) === base(n)) { join.splice(i, 1); return false; }
+      return true;
+    });
+    return { join: join, leave: leave };
+  }
+  // 로그인 확대 구도(k=0)에서 화면의 실제 트랙 사각형 r(k=1)로. r 이 없으면 확대 구도 그대로.
+  function tkStageMat(W, H, r, k) {
+    var fx = 1040, fy = 268, s0 = Math.max(W / 620, H / 400), s = s0, px = W / 2, py = H / 2;
+    if (r) {
+      var s1 = r.width / TK.vw;
+      s = s0 * Math.pow(s1 / s0, k);
+      px += (r.left + fx * s1 - px) * k; py += (r.top + fy * s1 - py) * k;
+    }
+    return { s: s, x: px - fx * s, y: py - fy * s };
+  }
   // </track-layout>
   function reducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
   // 말풍선 하나(세션 이름 + 상태 점). 제자리 주자는 트랙 좌표로, 달리는 주자는 주자 발 중앙을 원점으로 한 상대 좌표로 그린다.
@@ -5375,13 +5473,25 @@
     g.appendChild(t);
     return g;
   }
-  function sessTrack(rows) {
-    var T = TK, lay = tkLayout(rows), still = reducedMotion(), wall = Date.now() / 1000, i;
-    var cnt = { waiting: 0, working: 0, quiet: 0 }, people = Object.create(null);
-    rows.forEach(function (r) { if (Object.prototype.hasOwnProperty.call(cnt, r.status)) cnt[r.status]++; people[r.person] = 1; });
-    var np = Object.keys(people).length;
-    var sum = '사람 ' + np + '명 · 달리는 중 ' + cnt.waiting + ' · 잠시 멈춤 ' + cnt.working + ' · 신호 없음 ' + cnt.quiet;
-    var s = sv('svg', { viewBox: '0 0 ' + T.vw + ' ' + T.vh, 'class': 'bt-track', role: 'img', 'aria-label': '접속된 세션 ' + rows.length + '개: 달리는 중 ' + cnt.waiting + ', 잠시 멈춤 ' + cnt.working + ', 신호 없음 ' + cnt.quiet + '. 사람 이름 단추를 누르면 세션 이름을 볼 수 있습니다.', focusable: 'false' });
+  // 주자별 움직임 기억(세션 이름 → 값). 화면을 옮겨도 남고 로그아웃 때 비운다.
+  //   mo: 달리는 주자의 기준점 {lane,u,at,v}, st: 마지막으로 선 자리 {lane,t}, run: 이 탭이 본 출발 시각(ms)
+  var TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null) };
+  // 이 주자가 지금 있는 자기 레인 위 자리. 장면 중이면 배우 자리, 달리면 기준점, 서 있었으면 그 자리.
+  function tkHere(name, now) {
+    var o = RLY.ov[name], mo = TKM.mo[name];
+    if (o && o.q !== undefined) return { lane: o.home, t: tkU(o.home, o.q) };
+    if (mo) return { lane: mo.lane, t: tkMoAt(mo, now) };
+    return TKM.st[name] || null;
+  }
+  // 사람 칩에서 고른 사람의 것만 밝게 둔다.
+  function tkFocusMark(el) {
+    var f = SESS.focus, p = el.getAttribute('data-p');
+    el.classList.toggle('is-dim', !!f && p !== f);
+    el.classList.toggle('is-me', !!f && p === f);
+  }
+  // 움직이지 않는 트랙 바닥(경계·레인·결승선·레인 번호)
+  function tkStatic(s) {
+    var T = TK, i;
     s.appendChild(sv('path', { 'class': 'tk-out', d: tkStad(T.r0 + T.nl * T.lw) }));
     for (i = 0; i <= T.nl; i++) s.appendChild(sv('path', { 'class': 'tk-lane', d: tkStad(T.r0 + i * T.lw) }));
     s.appendChild(sv('path', { 'class': 'tk-in', d: tkStad(T.r0) }));
@@ -5392,6 +5502,70 @@
       nt.textContent = String(i + 1);
       s.appendChild(nt);
     }
+  }
+  // 달리는 주자 하나의 몸(fig)과 말풍선(bub). q = {row, lane, t, p, v, pose, mo}. tau 는 끼워 넣을 svg 의 지금 시각(새 svg 면 0).
+  // 아래·오른쪽 곡선 전반은 오른쪽을, 위쪽 직선 근처는 왼쪽을 보는 그림으로 바꾼다(opacity 이산 전환).
+  // 말풍선은 구간에 따라 모양이 바뀐다(TK_VARS 여섯 가지: 발 아래/머리 위 × 가운데/바깥쪽으로 비킴). 여섯 풍선을 한 이동 그룹에 넣고 하나만 보인다.
+  function tkMoverNode(q, tau, now, still) {
+    var T = TK, ky = T.k * 20.5, p = q.p, k = runnerOf(q.row.person), gm = tkGeom(q.lane), path = tkLanePath(gm.r);
+    var u = still ? q.t : tkMoAt(q.mo, now), dur = tkDur(q.lane, q.v), bg = +(tau - u * dur).toFixed(3);
+    var durS = dur.toFixed(2) + 's', bgS = bg.toFixed(3) + 's';
+    var move = function () { return sv('animateMotion', { path: path, dur: durS, begin: bgS, repeatCount: 'indefinite', rotate: '0' }); };
+    var blink = function (values, keyTimes) { return sv('animate', { attributeName: 'opacity', values: values, keyTimes: keyTimes, calcMode: 'discrete', dur: durS, begin: bgS, repeatCount: 'indefinite' }); };
+    var kt = '0;' + ((gm.L + gm.A / 2) / gm.per).toFixed(4) + ';' + ((2 * gm.L + 1.5 * gm.A) / gm.per).toFixed(4);
+    var g = sv('g', { 'class': 'tk-fig', 'data-p': q.row.person, 'shape-rendering': 'crispEdges' });
+    var m = sv('g', {});
+    var face = [['translate(-20 ' + (-ky) + ') scale(' + T.k + ')', '1;0;1', '1', 1], ['translate(20 ' + (-ky) + ') scale(' + (-T.k) + ' ' + T.k + ')', '0;1;0', '0', -1]];
+    var slots = [];
+    if (still) {
+      m.setAttribute('transform', 'translate(' + p.x.toFixed(1) + ' ' + p.y.toFixed(1) + ')');
+      face = [face[p.dx < -0.05 ? 1 : 0]];
+      face[0][2] = '1';
+    } else {
+      m.appendChild(move());
+    }
+    m.appendChild(sv('ellipse', { 'class': 'tk-sh', cx: '0', cy: '0', rx: '14', ry: '3.5' }));
+    face.forEach(function (fc) {
+      var fg = sv('g', { opacity: fc[2] });
+      if (!still) fg.appendChild(blink(fc[1], kt));
+      var fi = sv('g', { transform: fc[0] });
+      sprFill(fi, k, q.pose);
+      fg.appendChild(fi);
+      var sl = tkBatSlot(fc[3]);
+      fg.appendChild(sl.aside); fg.appendChild(sl.hand);
+      slots.push(sl);
+      m.appendChild(fg);
+    });
+    g.appendChild(m);
+    var w = tkBubW(q.row.name), mv = sv('g', {}), first = tkMoverVar(q.lane, u);
+    var kt2 = '0;' + tkBreaks(q.lane).map(function (v) { return v.toFixed(4); }).join(';');
+    if (still) mv.setAttribute('transform', 'translate(' + p.x.toFixed(1) + ' ' + p.y.toFixed(1) + ')');
+    else mv.appendChild(move());
+    TK_VARS.forEach(function (v, vi) {
+      if (still && vi !== first) return;
+      var bx = tkMoverBox(v, w, q.lane), an = TK_ANCHOR[v.side], tl = tkTail(v.side, bx, an[0], an[1]);
+      var vg = sv('g', { opacity: vi === first ? '1' : '0' });
+      if (!still) vg.appendChild(blink([0, 1, 2, 3, 4, 5].map(function (n) { return n === vi ? '1' : '0'; }).join(';'), kt2));
+      vg.appendChild(tkBubble({ person: q.row.person, name: q.row.name, status: 'waiting', x: bx.x, y: bx.y, w: w, tail: tl.tail, lead: tl.lead, mv: true }));
+      mv.appendChild(vg);
+    });
+    [g, mv].forEach(function (root) {
+      if (root.hasAttribute('data-p')) tkFocusMark(root);
+      Array.prototype.forEach.call(root.querySelectorAll('[data-p]'), tkFocusMark);
+    });
+    return { fig: g, bub: mv, slots: slots, dur: dur, bg: bg };
+  }
+  function sessTrack(rows) {
+    var T = TK, still = reducedMotion(), now = Date.now(), hints = Object.create(null);
+    // 움직임을 줄이는 설정이면 기억(TKM)을 읽지도 쓰지도 않고 시드 자리에 세운다.
+    if (!still) rows.forEach(function (r) { var at = tkHere(r.name, now); if (at) hints[r.name] = at; });
+    var lay = tkLayout(rows, hints);
+    var cnt = { waiting: 0, working: 0, quiet: 0 }, people = Object.create(null);
+    rows.forEach(function (r) { if (Object.prototype.hasOwnProperty.call(cnt, r.status)) cnt[r.status]++; people[r.person] = 1; });
+    var np = Object.keys(people).length;
+    var sum = '사람 ' + np + '명 · 달리는 중 ' + cnt.waiting + ' · 잠시 멈춤 ' + cnt.working + ' · 신호 없음 ' + cnt.quiet;
+    var s = sv('svg', { viewBox: '0 0 ' + T.vw + ' ' + T.vh, 'class': 'bt-track', role: 'img', 'aria-label': '접속된 세션 ' + rows.length + '개: 달리는 중 ' + cnt.waiting + ', 잠시 멈춤 ' + cnt.working + ', 신호 없음 ' + cnt.quiet + '. 사람 이름 단추를 누르면 세션 이름을 볼 수 있습니다.', focusable: 'false' });
+    tkStatic(s);
     var big = sv('text', { 'class': 'tk-big', x: String(T.cx), y: String(T.cy + 4), 'text-anchor': 'middle' });
     big.textContent = String(rows.length);
     var small = sv('text', { 'class': 'tk-sum', x: String(T.cx), y: String(T.cy + 30), 'text-anchor': 'middle' });
@@ -5409,43 +5583,24 @@
       var sl = tkBatSlot(p.dx < -0.05 ? -1 : 1), sw = sv('g', { transform: 'translate(' + p.x.toFixed(1) + ' ' + p.y.toFixed(1) + ')' });
       sw.appendChild(sl.aside); sw.appendChild(sl.hand);
       g.appendChild(sw);
-      NI[q.row.name] = { person: q.row.person, status: q.row.status, mover: false, p: p, fig: g, slots: [sl], bub: [] };
+      NI[q.row.name] = { person: q.row.person, status: q.row.status, row: q.row, mover: false, v: 0, p: p, fig: g, slots: [sl], bub: [] };
       s.appendChild(g);
+      if (!still) { TKM.st[q.row.name] = { lane: p.lane, t: p.t }; delete TKM.mo[q.row.name]; }
     });
-    // 달리는 주자: 같은 속도로 반시계 한 바퀴. 아래·오른쪽 곡선 전반은 오른쪽을, 위쪽 직선 근처는 왼쪽을 보는 그림으로 바꾼다(opacity 이산 전환).
-    // 위상은 벽시계로 맞춘다(SVG 시간은 이 svg 를 만든 시점이 0): 다시 그려도 주자가 제자리에서 이어서 달린다.
-    var begins = Object.create(null);
+    // 달리는 주자: 자기 레인을 반시계로 돈다. 위치는 기준점(TKM.mo)에서 나온다: 다시 그려도 주자가 제자리에서 이어서 달리고, 서 있던 주자는 그 자리에서 출발한다.
+    var bubs = [];
     lay.movers.forEach(function (q) {
-      var p = q.p, k = runnerOf(q.row.person), gm = tkGeom(q.lane);
-      var dur = gm.per / T.speed, bg = -(((wall + q.t * dur) % dur));
-      var kt = '0;' + ((gm.L + gm.A / 2) / gm.per).toFixed(4) + ';' + ((2 * gm.L + 1.5 * gm.A) / gm.per).toFixed(4);
-      begins[q.row.name] = { dur: dur, bg: bg, path: tkLanePath(gm.r) };
-      var g = sv('g', { 'class': 'tk-fig', 'data-p': q.row.person, 'shape-rendering': 'crispEdges' });
-      var m = sv('g', {});
-      var face = [['translate(-20 ' + (-ky) + ') scale(' + T.k + ')', '1;0;1', '1', 1], ['translate(20 ' + (-ky) + ') scale(' + (-T.k) + ' ' + T.k + ')', '0;1;0', '0', -1]];
-      var nslots = [];
-      if (still) {
-        m.setAttribute('transform', 'translate(' + p.x.toFixed(1) + ' ' + p.y.toFixed(1) + ')');
-        face = [face[p.dx < -0.05 ? 1 : 0]];
-        face[0][2] = '1';
-      } else {
-        m.appendChild(sv('animateMotion', { path: begins[q.row.name].path, dur: dur.toFixed(2) + 's', begin: bg.toFixed(3) + 's', repeatCount: 'indefinite', rotate: '0' }));
+      var name = q.row.name;
+      q.v = TK.speed; q.pose = 'run';
+      if (!still) {
+        q.mo = TKM.mo[name] = tkMoNext(TKM.mo[name], TKM.st[name], q.lane, q.t, q.v, now);
+        delete TKM.st[name];
+        q.lane = q.mo.lane;
       }
-      m.appendChild(sv('ellipse', { 'class': 'tk-sh', cx: '0', cy: '0', rx: '14', ry: '3.5' }));
-      face.forEach(function (fc) {
-        var fg = sv('g', { opacity: fc[2] });
-        if (!still) fg.appendChild(sv('animate', { attributeName: 'opacity', values: fc[1], keyTimes: kt, calcMode: 'discrete', dur: dur.toFixed(2) + 's', begin: bg.toFixed(3) + 's', repeatCount: 'indefinite' }));
-        var fi = sv('g', { transform: fc[0] });
-        sprFill(fi, k, 'run');
-        fg.appendChild(fi);
-        var sl = tkBatSlot(fc[3]);
-        fg.appendChild(sl.aside); fg.appendChild(sl.hand);
-        nslots.push(sl);
-        m.appendChild(fg);
-      });
-      g.appendChild(m);
-      NI[q.row.name] = { person: q.row.person, status: q.row.status, mover: true, lane: q.lane, t: q.t, dur: dur, bg: bg, p: p, fig: g, slots: nslots, bub: [] };
-      s.appendChild(g);
+      var nd = tkMoverNode(q, 0, now, still);
+      NI[name] = { person: q.row.person, status: q.row.status, row: q.row, mover: true, lane: q.lane, t: q.t, v: q.v, q: q, dur: nd.dur, bg: nd.bg, p: q.p, fig: nd.fig, slots: nd.slots, bub: [nd.bub] };
+      s.appendChild(nd.fig);
+      bubs.push(nd.bub);
     });
     // 릴레이 배우(장면 중 따로 그리는 주자)는 제자리·달리는 주자 위, 말풍선 아래에 그린다.
     var lyrB = sv('g', { 'class': 'tk-lyr' }), lyrT;
@@ -5456,28 +5611,7 @@
       NI[q.row.name].bub.push(bg0);
       s.appendChild(bg0);
     });
-    // 달리는 주자의 말풍선은 구간에 따라 모양이 바뀐다(TK_VARS 여섯 가지: 발 아래/머리 위 × 가운데/바깥쪽으로 비킴).
-    // 여섯 풍선을 한 이동 그룹에 넣고, 구간에 맞는 하나만 보이게 opacity 를 이산 전환한다(이동·전환 모두 같은 벽시계 begin).
-    lay.movers.forEach(function (q) {
-      var w = tkBubW(q.row.name), bgn = begins[q.row.name], mv = sv('g', {});
-      var u0 = still ? q.t : (-bgn.bg / bgn.dur) % 1, first = tkMoverVar(q.lane, u0), br = tkBreaks(q.lane);
-      var kt2 = '0;' + br.map(function (v) { return v.toFixed(4); }).join(';');
-      if (still) mv.setAttribute('transform', 'translate(' + q.p.x.toFixed(1) + ' ' + q.p.y.toFixed(1) + ')');
-      else mv.appendChild(sv('animateMotion', { path: bgn.path, dur: bgn.dur.toFixed(2) + 's', begin: bgn.bg.toFixed(3) + 's', repeatCount: 'indefinite', rotate: '0' }));
-      TK_VARS.forEach(function (v, vi) {
-        if (still && vi !== first) return;
-        var bx = tkMoverBox(v, w, q.lane), an = TK_ANCHOR[v.side], tl = tkTail(v.side, bx, an[0], an[1]);
-        var vg = sv('g', { opacity: vi === first ? '1' : '0' });
-        if (!still) {
-          var vals = [0, 1, 2, 3, 4, 5].map(function (k) { return k === vi ? '1' : '0'; }).join(';');
-          vg.appendChild(sv('animate', { attributeName: 'opacity', values: vals, keyTimes: kt2, calcMode: 'discrete', dur: bgn.dur.toFixed(2) + 's', begin: bgn.bg.toFixed(3) + 's', repeatCount: 'indefinite' }));
-        }
-        vg.appendChild(tkBubble({ person: q.row.person, name: q.row.name, status: 'waiting', x: bx.x, y: bx.y, w: w, tail: tl.tail, lead: tl.lead, mv: true }));
-        mv.appendChild(vg);
-      });
-      NI[q.row.name].bub.push(mv);
-      s.appendChild(mv);
-    });
+    bubs.forEach(function (e) { s.appendChild(e); }); // 달리는 주자의 말풍선(함께 움직인다)
     lyrT = sv('g', { 'class': 'tk-lyr' });
     s.appendChild(lyrT);
     relayBind(s, NI, lyrB, lyrT, still);
@@ -5543,6 +5677,7 @@
   function relayLeave() { RLY.view = false; rlyGapOn(Date.now()); relayHalt(); }
   function relayReset() {
     RLY.rows = Object.create(null); RLY.init = false; RLY.gap = false; RLY.pollDone = false; RLY.view = false; RLY.ov = Object.create(null); RLY.cur = Object.create(null); RLY.busy = null; RLY.again = false;
+    TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null) };
     relayHalt();
   }
   // 그려 둔 배우·고리·떠 있는 바통을 지우고 숨겼던 원래 노드를 되돌린다.
@@ -5701,7 +5836,7 @@
     if (!n.mover) return { x: n.p.x, y: n.p.y, dx: n.p.dx, lane: n.p.lane, u: n.p.t };
     if (RLY.still) return { x: n.p.x, y: n.p.y, dx: n.p.dx, lane: n.lane, u: n.t };
     var tau = RLY.svg && RLY.svg.getCurrentTime ? RLY.svg.getCurrentTime() : NaN;
-    return lanePos(n.lane, isFinite(tau) ? (tau - n.bg) / n.dur : (now / 1000 + n.t * n.dur) / n.dur);
+    return lanePos(n.lane, isFinite(tau) ? (tau - n.bg) / n.dur : tkMoAt(TKM.mo[name], now));
   }
   function rlyBump(tt) { return tt <= 0 ? 0 : RL_BUMP * (tt / RL_BUMPA) * Math.exp(1 - tt / RL_BUMPA); }
 
@@ -5962,10 +6097,7 @@
     function apply() {
       var f = SESS.focus;
       people.forEach(function (p) { chipEls[p].setAttribute('aria-pressed', f === p ? 'true' : 'false'); });
-      Array.prototype.forEach.call(track.querySelectorAll('[data-p]'), function (el) {
-        el.classList.toggle('is-dim', !!f && el.getAttribute('data-p') !== f);
-        el.classList.toggle('is-me', !!f && el.getAttribute('data-p') === f);
-      });
+      Array.prototype.forEach.call(track.querySelectorAll('[data-p]'), tkFocusMark);
       clear(detail);
       if (!f) { add(detail, h('p', { class: 'bt-hint', text: '사람을 누르면 그 사람의 주자만 밝게 남고, 세션별 활동·등록 시각과 복사 버튼이 여기 나옵니다. 달리는 중인 주자는 자기 레인을 돌고, 잠시 멈춤·신호 없음은 제자리에 있습니다. 바통은 최근 메시지입니다: 보내면 받을 주자 옆에서 나란히 달리다가 전달되면 건네고, 받은 주자는 처리할 때까지 들고 있습니다.' })); return; }
       by[f].forEach(function (r) {

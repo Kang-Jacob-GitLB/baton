@@ -1,0 +1,133 @@
+// 트랙 순수 계산 구간(<track-layout>~</track-layout>)을 떼어 돌려 확인한다. 사용: node trackharness.js <app.js 경로>
+'use strict';
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const i = src.indexOf('// <track-layout>'), j = src.indexOf('// </track-layout>');
+if (i < 0 || j < i) { console.log('FAIL 표식 없음'); process.exit(1); }
+// fnv32 는 구간 밖에 있어 app.js 와 같은 구현을 앞에 붙인다.
+vm.runInThisContext('function fnv32(s){var n=2166136261,i;for(i=0;i<s.length;i++)n=Math.imul(n^s.charCodeAt(i),16777619);return n>>>0}' + src.slice(i, j));
+const g = globalThis;
+let bad = 0;
+function check(name, ok, info) { if (!ok) { bad++; console.log('FAIL ' + name + (info === undefined ? '' : ' ' + JSON.stringify(info))); } }
+// 항목 하나가 던져도(함수가 없는 옛 코드 등) 나머지는 계속 본다.
+function group(name, fn) { try { fn(); } catch (x) { check(name, false, String(x.message || x)); } }
+
+// 트랙 띠: 가운데 선분에서의 거리가 안쪽 반지름~바깥 반지름 안
+const rad = (p) => { const x = Math.max(g.TK.cx - g.TK.hl, Math.min(g.TK.cx + g.TK.hl, p.x)); return Math.hypot(p.x - x, p.y - g.TK.cy); };
+const inBand = (r) => r >= g.TK.r0 - 0.1 && r <= g.TK.r0 + g.TK.nl * g.TK.lw + 0.1;
+
+group('구간 좌표 왕복', () => {
+  let m = 0;
+  for (let l = 0; l < 6; l++) for (let k = 0; k < 1000; k++) m = Math.max(m, Math.abs(g.tkU(l, g.tkQ(l, k / 1000)) - k / 1000));
+  check('구간 좌표 왕복', m < 1e-9, m);
+});
+
+group('기준점', () => {
+  const now = 1e12 + 777777, mo = { lane: 2, u: 0.3, at: 1e12, v: 46 };
+  const slow = g.tkMoNext(mo, null, 2, 0.1, 20, now);
+  check('속도 전환 전후 같은 자리', Math.abs(g.tkMoAt(slow, now) - g.tkMoAt(mo, now)) < 1e-9 && slow.v === 20 && slow.lane === 2, slow);
+  const st = g.tkMoNext(mo, { lane: 4, t: 0.7 }, 2, 0.1, 46, now);
+  check('선 자리에서 출발', st.lane === 4 && st.u === 0.7 && st.at === now, st);
+  const first = g.tkMoNext(undefined, null, 3, 0.25, 46, now);
+  check('처음은 벽시계', first.lane === 3 && Math.abs(first.u - g.tkMod(now / 1000 / g.tkDur(3, 46) + 0.25, 1)) < 1e-9, first);
+  check('그대로면 같은 객체', g.tkMoNext(mo, null, 2, 0.1, 46, now) === mo);
+});
+
+// 추격: 받는 쪽 14px 뒤를 10초 안에 따라잡고, 뒤로 가지 않고, 트랙 띠를 벗어나지 않는다.
+group('추격', () => {
+  for (const fps of [60, 20]) {
+    let neg = 0, lo = 1e9, hi = 0, late = 0, n = 0;
+    for (const tv of [46, 20, 0]) for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) for (let k = 0; k < 20; k++) {
+      const dt = 1 / fps, st = { q: g.tkQ(a, 0.13), lane: a, v: 46, home: a };
+      let u = k / 20, t = 0, ok = false;
+      for (; t < 10 && !ok; t += dt) {
+        u += tv * dt / g.tkGeom(b).per;
+        const tg = { lane: b, v: tv, q: g.tkQ(b, u - 14 / g.tkGeom(b).per) };
+        g.tkChase(st, tg, dt);
+        if (st.v < 0) neg++;
+        const r = rad(g.tkPt(st.lane, g.tkU(st.lane, st.q)));
+        lo = Math.min(lo, r); hi = Math.max(hi, r);
+        ok = g.tkArrived(st, tg);
+      }
+      if (!ok) late++;
+      n++;
+    }
+    check('추격 ' + fps + 'fps', n === 2160 && late === 0 && neg === 0 && inBand(lo) && inBand(hi), { n, late, neg, lo, hi });
+  }
+});
+
+// 대조: 옛 방식(두 자리의 x,y 를 직선으로 잇기)은 같은 띠 조건을 어긴다.
+group('대조', () => {
+  let lo = 1e9;
+  for (let a = 0; a < 6; a++) for (let b = 0; b < 6; b++) for (let k = 0; k < 20; k++) {
+    const p = g.tkPt(a, 0.13), q = g.tkPt(b, k / 20);
+    lo = Math.min(lo, rad({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }));
+  }
+  check('직선 보간은 띠를 벗어난다', !inBand(lo), lo);
+});
+
+group('긴 간격', () => {
+  const st = { q: 0.5, lane: 4, v: 46, home: 4 }, tg = { lane: 1, v: 20, q: 2.5 };
+  g.tkChase(st, tg, 3);
+  check('dt > 0.5 는 목표 자리', st.q === 2.5 && st.lane === 1 && st.v === 20 && g.tkArrived(st, tg), st);
+});
+
+group('복귀', () => {
+  const st = { q: 0.5, lane: 4, v: 46, home: 1 };
+  for (let t = 0; t < 5; t += 1 / 60) g.tkFree(st, 20, 0, 1 / 60);
+  check('5초 안에 자기 레인·자기 속도', st.lane === 1 && Math.abs(st.v - 20) < 1, st);
+  check('치고 나가기 합계', Math.abs(g.tkSurge(4.4) - 160) <= 2 && g.tkSurge(0) === 0, g.tkSurge(4.4));
+});
+
+group('목록 차이', () => {
+  const mk = (...a) => a.map((n) => ({ name: n }));
+  const P = (...a) => { const o = Object.create(null); a.forEach((n) => { o[n] = 1; }); return o; };
+  const eq = (x, y) => JSON.stringify(x) === JSON.stringify(y);
+  const d = g.lifeDiff(P('a.h.p#1', 'b.h.p#1'), mk('b.h.p#1', 'c.h.p#1'));
+  check('추가·삭제', eq(d, { join: ['c.h.p#1'], leave: ['a.h.p#1'] }), d);
+  check('#번호 교체는 뺀다', eq(g.lifeDiff(P('a.h.p#1'), mk('a.h.p#2')), { join: [], leave: [] }));
+  check('constructor 이름', g.lifeDiff(P(), mk('constructor')).join.length === 1);
+});
+
+group('걷기 판정', () => {
+  const H = 3600000;
+  check('1시간 직전', !g.tkWalks('waiting', 1, 0, H));
+  check('1시간 정각', g.tkWalks('waiting', 1, 0, H + 1));
+  check('출발 시각 우선', !g.tkWalks('waiting', 1, 5e6, 6e6));
+  check('created 0', !g.tkWalks('waiting', 0, 0, 1e12));
+  check('달리는 중이 아니면 걷지 않는다', !g.tkWalks('working', 1, 0, 1e12));
+});
+
+group('로그인 구도', () => {
+  const r = { left: 123, top: 329.5, width: 1194 }, m = g.tkStageMat(1440, 900, r, 1);
+  check('k=1 은 목표 사각형', Math.abs(m.x - r.left) < 1e-6 && Math.abs(m.y - r.top) < 1e-6 && Math.abs(m.s - r.width / g.TK.vw) < 1e-9, m);
+});
+
+// 자리 배치: hints 가 없으면 위치 기억을 넣기 전(커밋 db7f510)과 완전히 같다.
+const ROWS = ['alice.ws.app#1', 'alice.ws.app#2', 'bob.ws.app#1', 'bob.ws.api#1', 'carol.ws.x#1', 'carol.ws.y#1', 'dave.ws.app#1', 'dave.ws.web#1', 'erin.ws.app#1', 'erin.ws.app#2', 'frank.ws.z#1', 'grace.ws.z#1']
+  .map((n, k) => ({ name: n, person: n.split('.')[0], status: ['waiting', 'working', 'quiet'][k % 3] }));
+const WANT = {
+  stills: [['alice.ws.app#2', 1, 0.867, 209.066, 87.063, 135], ['bob.ws.app#1', 2, 0.564, 871.965, 67, 120], ['carol.ws.x#1', 3, 0.951, 115.521, 363.906, 120], ['carol.ws.y#1', 1, 0.787, 390.911, 87, 120],
+    ['dave.ws.web#1', 2, 0.195, 666.777, 394, 128], ['erin.ws.app#1', 5, 0.06, 376.48, 454, 128], ['frank.ws.z#1', 2, 0.598, 745.016, 67, 120], ['grace.ws.z#1', 1, 0.145, 537.045, 374, 120]],
+  movers: [['alice.ws.app#1', 0, 0.566], ['bob.ws.api#1', 3, 0.026], ['dave.ws.app#1', 3, 0.177], ['erin.ws.app#2', 1, 0.194]]
+};
+const r3 = (x) => Math.round(x * 1000) / 1000;
+const shape = (l) => ({
+  stills: l.stills.map((q) => [q.row.name, q.p.lane, r3(q.p.t), r3(q.b.x), r3(q.b.y), q.b.w]),
+  movers: l.movers.map((q) => [q.row.name, q.lane, r3(q.t)])
+});
+group('자리 배치', () => {
+  const a = shape(g.tkLayout(ROWS)), b = shape(g.tkLayout(ROWS, {}));
+  check('기대값과 같음', JSON.stringify(a) === JSON.stringify(WANT), a);
+  check('빈 hints 와 같음', JSON.stringify(a) === JSON.stringify(b), b);
+});
+group('위치 기억', () => {
+  const l = g.tkLayout(ROWS, { 'alice.ws.app#2': { lane: 4, t: 0.3 }, 'alice.ws.app#1': { lane: 5, t: 0.9 } });
+  const still = l.stills.find((q) => q.row.name === 'alice.ws.app#2'), mover = l.movers.find((q) => q.row.name === 'alice.ws.app#1');
+  check('제자리 주자의 첫 후보', still.p.lane === 4 && still.p.t === 0.3, still.p);
+  check('달리는 주자는 레인만', mover.lane === 5 && r3(mover.t) === 0.566, [mover.lane, mover.t]);
+  check('달리는 주자의 점은 그 레인', mover.p.x === g.tkPt(5, mover.t).x && mover.p.y === g.tkPt(5, mover.t).y);
+});
+
+process.exit(bad ? 1 : 0);

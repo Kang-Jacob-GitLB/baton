@@ -495,6 +495,17 @@ func TestCmpVerNode(t *testing.T) {
 	}
 }
 
+func TestTrackNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node 가 없다")
+	}
+	out, err := exec.Command(node, "testdata/trackharness.js", "static/app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("트랙 계산 시험 실패: %v\n%s", err, out)
+	}
+}
+
 func TestAttachmentChips(t *testing.T) {
 	js := readAsset(t, "app.js")
 	css := readAsset(t, "app.css")
