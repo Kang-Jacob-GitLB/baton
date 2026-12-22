@@ -26,7 +26,7 @@ func readAsset(t *testing.T, name string) string {
 // sessionStorage 는 답장 초안(draft*) 한 곳에만 허용한다.
 func TestAppJSForbiddenPatterns(t *testing.T) {
 	js := readAsset(t, "app.js")
-	re := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|\bFunction\s*\(`)
+	re := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|\bFunction\s*\(|setAttribute\('style'`)
 	if found := re.FindAllString(js, -1); len(found) > 0 {
 		t.Errorf("app.js 에 금지 패턴: %v", found)
 	}
@@ -492,6 +492,67 @@ func TestCmpVerNode(t *testing.T) {
 	out, err := exec.Command(node, "testdata/verharness.js", "static/app.js").CombinedOutput()
 	if err != nil {
 		t.Fatalf("cmpVer 시험 실패: %v\n%s", err, out)
+	}
+}
+
+func TestTrackNode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node 가 없다")
+	}
+	out, err := exec.Command(node, "testdata/trackharness.js", "static/app.js").CombinedOutput()
+	if err != nil {
+		t.Fatalf("트랙 계산 시험 실패: %v\n%s", err, out)
+	}
+}
+
+// 트랙 움직임의 배선: 브라우저 없이는 돌려 볼 수 없는 순서·연결을 문자열로 고정한다.
+func TestTrackMotionWiring(t *testing.T) {
+	js := readAsset(t, "app.js")
+	// 함수 하나의 본문: 선언부터 같은 들여쓰기의 닫는 중괄호까지
+	body := func(head, indent string) string {
+		i := strings.Index(js, head)
+		if i < 0 {
+			t.Errorf("app.js 에 %q 가 없다", head)
+			return ""
+		}
+		end := strings.Index(js[i:], "\n"+indent+"}\n")
+		if end < 0 {
+			t.Errorf("app.js 의 %q 끝을 찾지 못했다", head)
+			return ""
+		}
+		return js[i : i+end]
+	}
+	// 나간 주자의 자리는 다시 그리기 전의 트랙에서 읽는다.
+	load := body("function loadSess() {", "    ")
+	if feed, paint := strings.Index(load, "lifeFeed("), strings.Index(load, "paintSess()"); feed < 0 || paint < 0 || feed > paint {
+		t.Errorf("loadSess 에서 lifeFeed( 가 paintSess() 보다 앞이어야 한다: %d, %d", feed, paint)
+	}
+	if !strings.Contains(js, "function mount(node) { if (STG.mode === 'login') stageOff();") {
+		t.Error("mount 가 로그인 화면의 확대 트랙을 걷지 않는다")
+	}
+	// 새 svg 에 건 IntersectionObserver 의 첫 통지(안 보임)가 첫 그리기를 거르면 숨길 노드가 비친다.
+	if !strings.Contains(body("function relayLoop() {", "  "), "(RLY.inView || RLY.dirty) && rlyShown()") {
+		t.Error("relayLoop 가 dirty 인 첫 프레임을 거른다")
+	}
+	// 내려오는 주자는 배우를 두지 않는다: 착지점을 재기 전에 배우를 끝내고, 장면도 새로 만들지 않는다. 겹치면 주자가 둘로 보이고 착지 뒤에 튄다.
+	bind := body("function lifeBind(now) {", "  ")
+	if commit, spot := strings.Index(bind, "rlyCommit(name, now)"), strings.Index(bind, "lifeSpot("); commit < 0 || spot < 0 || commit > spot {
+		t.Errorf("lifeBind 는 착지점을 재기 전에 배우를 끝내야 한다: %d, %d", commit, spot)
+	}
+	if !strings.Contains(js, "if (!n || !n.mover || RLY.ov[name] || lifeAir(name, now)) return;") {
+		t.Error("내려오는 주자에게 장면 배우를 만든다")
+	}
+	// 팀 화면을 떠난 사이 나간 세션의 기억은 기준 목록을 다시 받을 때 지운다.
+	feed := body("function lifeFeed(rows, now) {", "  ")
+	if !strings.Contains(feed, "if (!prev) tkForget(next);") || !strings.Contains(feed, "tkStart(") {
+		t.Error("lifeFeed 가 기준 목록에서 기억을 정리하지 않거나 출발 시각을 tkStart 로 정하지 않는다")
+	}
+	css := readAsset(t, "app.css")
+	for _, want := range []string{".spr.walk", ".bt-stage", "html.has-stage .bt-stadium::before"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css 에 %q 가 없다", want)
+		}
 	}
 }
 
