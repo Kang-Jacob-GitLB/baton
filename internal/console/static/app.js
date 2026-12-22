@@ -845,7 +845,7 @@
       return '#' + ((1 << 24) + (f(r) << 16) + (f(gg) << 8) + f(b)).toString(16).slice(1);
     }
 
-    // 몸: 자세별 팔·다리. pose: stand | run0 | run1 | hold0 | hold1 | crouch
+    // 몸: 자세별 팔·다리. pose: stand | run0 | run1 | hold0 | hold1 | crouch | walk0 | walk1
     // 2등신: 몸통 12~15, 반바지 16, 다리 17~18, 신발 19 (머리 4~11 과 같은 8줄)
     function body(g, d, pose) {
       var sh = d.shirt, ac = d.acc || shade(sh, -0.25), limb = d.limb || d.skin, legC = d.legC || limb, pants = d.pants, shoe = d.shoe;
@@ -903,6 +903,19 @@
         put(g, 4, 12, sh); put(g, 4, 13, limb);
         rect(g, 9, 17, 11, 17, legC); put(g, 11, 18, sock); rect(g, 11, 19, 13, 19, shoe);
         rect(g, 4, 17, 6, 17, legC); put(g, 4, 18, sock); rect(g, 2, 19, 4, 19, shoe);
+      } else if (pose === 'walk0' || pose === 'walk1') {
+        put(g, 11, 12, sh); put(g, 11, 13, limb); put(g, 4, 12, sh); put(g, 4, 13, limb);
+        if (pose === 'walk0') {
+          // 두 발이 앞뒤로 벌어져 닿은 순간
+          put(g, 12, 14, hand); put(g, 3, 14, hand);
+          rect(g, 8, 17, 9, 17, legC); rect(g, 9, 18, 10, 18, sock); rect(g, 9, 19, 11, 19, shoe);
+          rect(g, 6, 17, 7, 17, legC); rect(g, 5, 18, 6, 18, sock); rect(g, 4, 19, 6, 19, shoe);
+        } else {
+          // 뒷발이 디딤발 옆을 지나는 순간
+          put(g, 11, 14, hand); put(g, 4, 14, hand);
+          rect(g, 7, 17, 9, 17, legC); rect(g, 8, 18, 9, 18, sock); rect(g, 8, 19, 10, 19, shoe);
+          rect(g, 5, 18, 6, 18, shoe);
+        }
       }
     }
 
@@ -1027,7 +1040,7 @@
   var RUNNER_N = RUNNER.C.length;
   var RN = { at: 0, busy: null, sig: '', hooks: Object.create(null) }; // hooks: 러너 맵이 바뀔 때 다시 그릴 화면들(이름 → 함수, false 를 돌려주면 해제)
   var SPR_DEFS = null, SPR_MADE = {}, TINTS = {};
-  var POSES = { stand: ['stand'], crouch: ['crouch'], run: ['run0', 'run1'], hold: ['hold0', 'hold1'] };
+  var POSES = { stand: ['stand'], crouch: ['crouch'], run: ['run0', 'run1'], hold: ['hold0', 'hold1'], walk: ['walk0', 'walk1'] };
   function fnv32(s) {
     var n = 2166136261, i;
     for (i = 0; i < s.length; i++) n = Math.imul(n ^ s.charCodeAt(i), 16777619); // FNV-1a: 문자열 전체를 섞는다(첫 글자·글자 합이 같아도 갈린다)
@@ -1067,7 +1080,7 @@
     if (cls) o['class'] = cls;
     return sv('use', o);
   }
-  // 자세 하나를 parent 에 그린다. 두 프레임 자세(run·hold)는 다리·팔 프레임을 CSS 애니메이션(.spr .fa/.fb)으로 번갈아 보인다.
+  // 자세 하나를 parent 에 그린다. 두 프레임 자세(run·hold·walk)는 다리·팔 프레임을 CSS 애니메이션(.spr .fa/.fb)으로 번갈아 보인다.
   function sprFill(parent, k, pose) {
     var ps = POSES[pose];
     if (ps.length === 1) { parent.appendChild(sprUse(k, ps[0])); return; }
@@ -2411,7 +2424,8 @@
       });
     }
     function loadSessQuiet() { loadSess().then(null, function () {}); }
-    var agoTimer = setInterval(function () { if (!live()) { clearInterval(agoTimer); return; } tickAgo(sessBody); }, 20000);
+    // 걷기 전환은 폴링 변화가 없어도 시간이 흐르면 생긴다: paintSess 는 서명이 같으면 시각만 고친다.
+    var agoTimer = setInterval(function () { if (!live()) { clearInterval(agoTimer); return; } tickAgo(sessBody); paintSess(); }, 20000);
 
     // 상태 칩 (+ 내 메시지는 받은/보낸 전환)
     var chipBtns = [];
@@ -5483,6 +5497,8 @@
     if (mo) return { lane: mo.lane, t: tkMoAt(mo, now) };
     return TKM.st[name] || null;
   }
+  // 한 시간 넘게 달린 주자인가. created 는 서버 시각 그대로 쓴다(시계 차 보정값은 첫 조회 뒤에 바뀌고, 1시간 기준에서 몇 초는 의미가 없다).
+  function runnerWalks(r, now) { return tkWalks(r.status, rlyMs(r.created), TKM.run[r.name] || 0, now); }
   // 사람 칩에서 고른 사람의 것만 밝게 둔다.
   function tkFocusMark(el) {
     var f = SESS.focus, p = el.getAttribute('data-p');
@@ -5591,7 +5607,8 @@
     var bubs = [];
     lay.movers.forEach(function (q) {
       var name = q.row.name;
-      q.v = TK.speed; q.pose = 'run';
+      var walk = runnerWalks(q.row, now);
+      q.v = walk ? TK.walk : TK.speed; q.pose = walk ? 'walk' : 'run';
       if (!still) {
         q.mo = TKM.mo[name] = tkMoNext(TKM.mo[name], TKM.st[name], q.lane, q.t, q.v, now);
         delete TKM.st[name];
@@ -6099,7 +6116,7 @@
       people.forEach(function (p) { chipEls[p].setAttribute('aria-pressed', f === p ? 'true' : 'false'); });
       Array.prototype.forEach.call(track.querySelectorAll('[data-p]'), tkFocusMark);
       clear(detail);
-      if (!f) { add(detail, h('p', { class: 'bt-hint', text: '사람을 누르면 그 사람의 주자만 밝게 남고, 세션별 활동·등록 시각과 복사 버튼이 여기 나옵니다. 달리는 중인 주자는 자기 레인을 돌고, 잠시 멈춤·신호 없음은 제자리에 있습니다. 바통은 최근 메시지입니다: 보내면 받을 주자 옆에서 나란히 달리다가 전달되면 건네고, 받은 주자는 처리할 때까지 들고 있습니다.' })); return; }
+      if (!f) { add(detail, h('p', { class: 'bt-hint', text: '사람을 누르면 그 사람의 주자만 밝게 남고, 세션별 활동·등록 시각과 복사 버튼이 여기 나옵니다. 달리는 중인 주자는 자기 레인을 돌고, 잠시 멈춤·신호 없음은 제자리에 있습니다. 바통은 최근 메시지입니다: 보내면 받을 주자 옆에서 나란히 달리다가 전달되면 건네고, 받은 주자는 처리할 때까지 들고 있습니다. 한 시간쯤 달린 주자는 걷습니다.' })); return; }
       by[f].forEach(function (r) {
         var nm = h('code', { class: 'sname', text: r.name });
         add(detail, h('div', { class: 'bt-sfrow' }, [
@@ -6121,9 +6138,10 @@
     apply();
     return h('div', { class: 'bt-sessboard' }, [h('div', { class: 'bt-trackbox' }, track), chipBox, detail]);
   }
-  // 그리기 서명: 이름·상태·사람·러너만. 활동 시각(heartbeat 마다 바뀐다)은 넣지 않는다 — 시각 표시는 refreshSessTimes 가 따로 갱신한다.
+  // 그리기 서명: 이름·상태·사람·러너·걷기 여부만. 활동 시각(heartbeat 마다 바뀐다)은 넣지 않는다 — 시각 표시는 refreshSessTimes 가 따로 갱신한다.
   function sessSig(rows) {
-    return rows.map(function (r) { return r.name + '|' + r.status + '|' + r.person + '|' + runnerOf(r.person); }).sort().join(';');
+    var now = Date.now();
+    return rows.map(function (r) { return r.name + '|' + r.status + '|' + r.person + '|' + runnerOf(r.person) + '|' + (runnerWalks(r, now) ? 'w' : ''); }).sort().join(';');
   }
   function refreshSessTimes(root, rows) {
     var by = Object.create(null);

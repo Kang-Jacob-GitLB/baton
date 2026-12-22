@@ -1166,7 +1166,12 @@ html.has-new-release .bt-newdot { display: inline-block; }
   /* 트랙의 달리는 러너는 발구름마다 몸이 살짝 떴다 내려앉는다. 프레임 한 장(.17s)이 한 걸음이라
      같은 시각에 시작하는 프레임 애니메이션과 맞물려, 프레임이 바뀌는 순간(발이 닿는 순간)에 바닥으로 온다. 그림자는 바닥에 남는다. */
   .bt-track .spr.run { animation: btBob .17s infinite; }
+  .spr.walk .fa { animation: btFrameA .56s steps(1, end) infinite; }
+  .spr.walk .fb { animation: btFrameB .56s steps(1, end) infinite; }
+  /* 걷는 러너는 두 걸음(.56s)에 한 번, 발이 지나가는 순간(둘째 장)에만 살짝 뜬다 */
+  .bt-track .spr.walk { animation: btStroll .56s infinite; }
 }
+@keyframes btStroll { 0%, 50%, 100% { transform: translateY(0); } 75% { transform: translateY(-1px); } }
 @keyframes btFrameA { 0% { opacity: 1; } 50% { opacity: 0; } }
 @keyframes btFrameB { 0% { opacity: 0; } 50% { opacity: 1; } }
 @keyframes btBob {
