@@ -1289,6 +1289,16 @@ html.has-new-release .bt-newdot { display: inline-block; }
 .bt-track .tk-bnt { fill: var(--lane); font: 800 10px var(--font-num); }
 .bt-track .tk-ring { fill: none; stroke: var(--baton); stroke-width: 3; }
 
+/* 로그인 화면의 확대 트랙. 로그인하면 본 화면 트랙 자리로 줄어든다(app.js: STG) */
+.bt-stage { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+.bt-stage.is-over { z-index: 15; }
+.bt-stage.is-out { opacity: 0; transition: opacity .35s ease; }
+.bt-stage .bt-track { width: 100%; height: 100%; }
+.bt-stage__bg { fill: var(--sand); }
+html.has-stage .bt-app { position: relative; z-index: 1; background: transparent; }
+html.has-stage .bt-stadium { background: transparent; }
+html.has-stage .bt-stadium::before { display: none; }
+
 /* ---- PC 연결(설치 안내, #/setup)·팀 현황 설치 띠 ---- */
 .bt-dialog p { white-space: pre-line; }
 .bt-setup .bt-ph { margin-bottom: 14px; }

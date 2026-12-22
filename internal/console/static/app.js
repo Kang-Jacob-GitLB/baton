@@ -97,7 +97,7 @@
     });
   }
   function clear(e) { while (e.firstChild) e.removeChild(e.firstChild); }
-  function mount(node) { runCleanup(); S.split = null; clear(APP); add(APP, node); }
+  function mount(node) { if (STG.mode === 'login') stageOff(); runCleanup(); S.split = null; clear(APP); add(APP, node); }
   // 결과 패널만 치운다(열려 있는 확인창은 그대로). 화면을 떠날 때는 runCleanup 이 확인창까지 닫는다.
   function runResultCleanup() { var f = S.cleanup; S.cleanup = null; if (f) f(); }
   function runCleanup() { closeDialog(); var f = S.cleanup; S.cleanup = null; if (f) f(); }
@@ -2039,7 +2039,7 @@
       if (!id || !pw) return;
       go1.disabled = true; clear(err);
       api('POST', '/login', { id: id, password: pw }, { nocsrf: true, noauth: true }).then(function (d) {
-        f2.input.value = ''; S.lgen = (S.lgen || 0) + 1; setSession(d); startApp();
+        f2.input.value = ''; S.lgen = (S.lgen || 0) + 1; setSession(d); stageHold(); startApp();
       }, function (e) { go1.disabled = false; add(err, notice(errText(e), 'err')); });
     }
     mount(authCard([
@@ -2050,6 +2050,7 @@
       h('p', { class: 'bt-hint', text: '비밀번호를 잊었으면 관리자에게 재설정 링크를 요청하세요.' }),
       h('div', { class: 'bt-bib__foot' }, [svg('shield'), btn('관리자 로그인', 'link', function () { go('#/admin'); }), h('span', { class: 'bt-sp' }), svg('book'), guideLink('bt-link', '구조 안내'), svg('flag'), releasesLink('bt-link', '릴리스 노트', null, true)])
     ], { sub: ['팀 콘솔', 'RELAY'] }));
+    stageOn();
     f1.input.focus();
   }
 
@@ -5063,6 +5064,7 @@
         break;
       default: openSplit('team', '');
     }
+    stageRouted();
   }
   function startApp(fromMe) {
     // 첫 화면의 얼굴이 해시 대체로 한 번 그려졌다 바뀌지 않게 러너 맵을 먼저 받는다(실패해도 해시 대체로 계속한다).
@@ -5506,7 +5508,7 @@
     el.classList.toggle('is-dim', !!f && p !== f);
     el.classList.toggle('is-me', !!f && p === f);
   }
-  // 움직이지 않는 트랙 바닥(경계·레인·결승선·레인 번호)
+  // 주자를 뺀 경기장(경계·레인·결승선·레인 번호). 본 트랙과 로그인 화면의 확대 트랙(stage*)이 같이 쓴다.
   function tkStatic(s) {
     var T = TK, i;
     s.appendChild(sv('path', { 'class': 'tk-out', d: tkStad(T.r0 + T.nl * T.lw) }));
@@ -5634,6 +5636,7 @@
     lyrT = sv('g', { 'class': 'tk-lyr' });
     s.appendChild(lyrT);
     relayBind(s, NI, lyrB, lyrT, still);
+    stageBind(s);
     return s;
   }
   // ---- 바통 릴레이: 최근 메시지를 트랙 위의 바통으로 그린다 -------------------------------------------------
@@ -6163,6 +6166,94 @@
   function timeEl(r, k) {
     var v = k === 'seen' ? r.last_seen : r.created;
     return h('time', { 'data-t': v, 'data-n': r.name, 'data-k': k, title: fmtTime(v), text: ago(v) });
+  }
+  // ---- 로그인 확대 트랙: 로그인 화면 뒤에 깔고, 로그인하면 본 화면 트랙 자리로 줄인다 --------------------------
+  var ST_HOLD = 2500, ST_MORPH = 900, ST_SAFE = 4000;
+  // mode: '' | 'login'(로그인 화면) | 'hold'(로그인 성공, 트랙 기다림) | 'morph' | 'out'
+  // 오버레이는 body 직속이라 mount() 가 #app 을 비워도 남는다.
+  var STG = { mode: '', el: null, g: null, bg: null, svg: null, t0: 0, routed: false, raf: 0, tmr: 0 };
+  function stagePlace(r, k) {
+    var m = tkStageMat(window.innerWidth, window.innerHeight, r, k);
+    STG.g.setAttribute('transform', 'translate(' + m.x.toFixed(2) + ' ' + m.y.toFixed(2) + ') scale(' + m.s.toFixed(5) + ')');
+  }
+  function stageResize() { if (STG.mode === 'login' || STG.mode === 'hold') stagePlace(null, 0); }
+  function stageOn() {
+    stageOff();
+    var s = sv('svg', { 'class': 'bt-track', focusable: 'false' }); // viewBox 없음: 사용자 단위 = CSS px
+    STG.bg = sv('rect', { 'class': 'bt-stage__bg', width: '100%', height: '100%' });
+    STG.g = sv('g', {});
+    tkStatic(STG.g);
+    s.appendChild(STG.bg); s.appendChild(STG.g);
+    STG.el = h('div', { class: 'bt-stage', 'aria-hidden': 'true' }, s);
+    document.body.appendChild(STG.el);
+    STG.mode = 'login'; stagePlace(null, 0);
+    document.documentElement.classList.add('has-stage');
+    window.addEventListener('resize', stageResize);
+  }
+  function stageHold() {
+    if (STG.mode !== 'login') return;
+    STG.mode = 'hold'; STG.t0 = Date.now(); STG.routed = false; STG.tmr = setTimeout(stageOff, ST_SAFE);
+    STG.raf = requestAnimationFrame(stageTick);
+  }
+  // route() 가 화면을 그린 뒤: 넓은 팀 화면이면 트랙을 기다려 줄이고, 아니면 흐려지며 사라진다.
+  function stageRouted() {
+    if (STG.mode !== 'hold') return;
+    document.documentElement.classList.remove('has-stage'); STG.el.classList.add('is-over');
+    if (reducedMotion()) { stageOff(); return; }
+    if (!(S.split && S.split.key === 'team') || window.matchMedia('(max-width: 1000px)').matches) { stageOut(); return; }
+    STG.routed = true;
+  }
+  // 새 트랙 svg: 오버레이가 그 자리에 닿을 때까지 숨긴다. 줄이는 중에 다시 그려지면 새 svg 로 갈아탄다.
+  function stageBind(svgEl) {
+    if (STG.mode !== 'hold' && STG.mode !== 'morph') return;
+    STG.svg = svgEl; svgEl.setAttribute('opacity', '0');
+  }
+  function stageTick() {
+    // Chromium 은 접힌 details 안의 요소에도 사각형을 주므로 접힘은 따로 본다.
+    var now = Date.now(), ok = STG.svg && STG.svg.isConnected && STG.svg.getClientRects().length && !STG.svg.closest('details:not([open])'), k;
+    STG.raf = 0;
+    if (STG.mode === 'hold') {
+      if (STG.routed && ok) { STG.mode = 'morph'; STG.t0 = now; }
+      else if (now - STG.t0 > ST_HOLD) { stageOut(); return; }
+    }
+    if (STG.mode === 'morph') {
+      if (!ok) { stageOut(); return; } // 다른 화면으로 갔거나 접속된 세션 칸을 접었다
+      k = Math.min(1, (now - STG.t0) / ST_MORPH);
+      stagePlace(STG.svg.getBoundingClientRect(), rlyEase(k)); // 매 프레임 다시 잰다(스크롤·레이아웃 이동)
+      STG.bg.setAttribute('opacity', (1 - Math.min(1, k / 0.6)).toFixed(3));
+      if (k >= 1) { stageDone(); return; }
+    }
+    STG.raf = requestAnimationFrame(stageTick);
+  }
+  // 다 줄었으면 오버레이를 걷고 주자들을 차례로 등장시킨다.
+  function stageDone() {
+    stageOff();
+    if (!RLY.nodes || RLY.still) return;
+    // 합칠 때 확인: lifeAdd·lifeBind 는 join/leave 효과 쪽 함수다. 없으면 주자는 그대로 보인다.
+    if (typeof lifeAdd === 'function') {
+      var ns = Object.keys(RLY.nodes).sort(), now = Date.now(), gap = Math.min(90, 1200 / Math.max(1, ns.length));
+      ns.forEach(function (name, i) {
+        var n = RLY.nodes[name];
+        lifeAdd('join', name, { person: n.person, status: n.status, t0: now + i * gap, lite: true });
+        rlyHide(n, true); // svg 를 다시 보인 순간 주자가 한 프레임 비치지 않게 바로 숨긴다
+      });
+      lifeBind(now); relayKick();
+    }
+  }
+  function stageOut() {
+    cancelAnimationFrame(STG.raf); STG.raf = 0;
+    if (STG.svg) STG.svg.removeAttribute('opacity');
+    clearTimeout(STG.tmr);
+    STG.mode = 'out'; STG.el.classList.add('is-out');
+    STG.tmr = setTimeout(stageOff, 350);
+  }
+  function stageOff() {
+    cancelAnimationFrame(STG.raf); clearTimeout(STG.tmr);
+    window.removeEventListener('resize', stageResize);
+    if (STG.svg) STG.svg.removeAttribute('opacity');
+    if (STG.el && STG.el.parentNode) STG.el.parentNode.removeChild(STG.el);
+    document.documentElement.classList.remove('has-stage');
+    STG.mode = ''; STG.el = STG.g = STG.bg = STG.svg = null; STG.routed = false; STG.raf = 0; STG.tmr = 0;
   }
   function sessBoard(rows) {
     var by = Object.create(null); // 사람 id 가 키 — 'constructor' 같은 이름도 안전하게

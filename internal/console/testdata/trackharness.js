@@ -100,8 +100,25 @@ group('걷기 판정', () => {
 });
 
 group('로그인 구도', () => {
-  const r = { left: 123, top: 329.5, width: 1194 }, m = g.tkStageMat(1440, 900, r, 1);
-  check('k=1 은 목표 사각형', Math.abs(m.x - r.left) < 1e-6 && Math.abs(m.y - r.top) < 1e-6 && Math.abs(m.s - r.width / g.TK.vw) < 1e-9, m);
+  const near = (x, y) => Math.abs(x - y) < 1e-9;
+  const fx = 1040, fy = 268, r = { left: 123, top: 329.5, width: 1194 };
+  // 화면에서의 초점 위치
+  const at = (m) => [m.x + fx * m.s, m.y + fy * m.s];
+  for (const [W, H] of [[1440, 900], [800, 1200]]) {
+    const s0 = Math.max(W / 620, H / 400), s1 = r.width / g.TK.vw, wide = g.tkStageMat(W, H, null, 0);
+    check('r 없음은 확대 구도', near(wide.s, s0) && near(at(wide)[0], W / 2) && near(at(wide)[1], H / 2), wide);
+    check('r 없음은 k 무관', [0.3, 1].every((k) => JSON.stringify(g.tkStageMat(W, H, null, k)) === JSON.stringify(wide)));
+    const k0 = g.tkStageMat(W, H, r, 0);
+    check('k=0 은 확대 구도', near(k0.s, wide.s) && near(k0.x, wide.x) && near(k0.y, wide.y), k0);
+    const k1 = g.tkStageMat(W, H, r, 1);
+    check('k=1 은 목표 사각형', near(k1.s, s1) && near(k1.x, r.left) && near(k1.y, r.top), k1);
+    const mid = g.tkStageMat(W, H, r, 0.5);
+    check('k=0.5 배율은 기하평균', near(mid.s, Math.sqrt(s0 * s1)), mid);
+    check('k=0.5 초점은 중점', near(at(mid)[0], (W / 2 + r.left + fx * s1) / 2) && near(at(mid)[1], (H / 2 + r.top + fy * s1) / 2), at(mid));
+    let prev = s0, mono = true;
+    for (let i = 1; i <= 100; i++) { const s = g.tkStageMat(W, H, r, i / 100).s; if (!(s < prev)) mono = false; prev = s; } // 여기 사각형은 확대 구도보다 작아 줄기만 한다
+    check('k 가 늘면 배율 단조', mono);
+  }
 });
 
 // 자리 배치: hints 가 없으면 위치 기억을 넣기 전(커밋 db7f510)과 완전히 같다.
