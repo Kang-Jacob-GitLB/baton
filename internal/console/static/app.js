@@ -1534,7 +1534,7 @@
     function fin(ok) {
       busy = false;
       if (!alive()) return;
-      if (ok) relayPollDone(tickAt); // 바통 릴레이의 이탈 표시(복귀 뒤 첫 폴링 1회만 정적)를 끈다
+      if (ok) { relayPollDone(tickAt); lifePollDone(tickAt); } // 바통 릴레이·들고남 효과의 이탈 표시(복귀 뒤 첫 폴링 1회만 정적)를 끈다
       fails = ok ? 0 : Math.min(fails + 1, 6);
       sched();
     }
@@ -2421,6 +2421,7 @@
       return api('GET', '/team/sessions').then(function (d) {
         if (!live()) return;
         sessRows = (d && d.sessions) || [];
+        lifeFeed(sessRows, Date.now()); // 다시 그리기 전에: 옛 트랙에서 나간 주자의 자리를 읽는다
         paintSess();
       });
     }
@@ -5583,7 +5584,7 @@
     rows.forEach(function (r) { if (Object.prototype.hasOwnProperty.call(cnt, r.status)) cnt[r.status]++; people[r.person] = 1; });
     var np = Object.keys(people).length;
     var sum = '사람 ' + np + '명 · 달리는 중 ' + cnt.waiting + ' · 잠시 멈춤 ' + cnt.working + ' · 신호 없음 ' + cnt.quiet;
-    var s = sv('svg', { viewBox: '0 0 ' + T.vw + ' ' + T.vh, 'class': 'bt-track', role: 'img', 'aria-label': '접속된 세션 ' + rows.length + '개: 달리는 중 ' + cnt.waiting + ', 잠시 멈춤 ' + cnt.working + ', 신호 없음 ' + cnt.quiet + '. 사람 이름 단추를 누르면 세션 이름을 볼 수 있습니다.', focusable: 'false' });
+    var s = sv('svg', { viewBox: '0 0 ' + T.vw + ' ' + T.vh, 'class': 'bt-track', role: 'img', 'aria-label': '접속된 세션 ' + rows.length + '개: 달리는 중 ' + cnt.waiting + ', 잠시 멈춤 ' + cnt.working + ', 신호 없음 ' + cnt.quiet + (rows.length ? '. 사람 이름 단추를 누르면 세션 이름을 볼 수 있습니다.' : ''), focusable: 'false' });
     tkStatic(s);
     var big = sv('text', { 'class': 'tk-big', x: String(T.cx), y: String(T.cy + 4), 'text-anchor': 'middle' });
     big.textContent = String(rows.length);
@@ -5614,7 +5615,8 @@
       var walk = runnerWalks(q.row, now);
       q.v = walk ? TK.walk : TK.speed; q.pose = walk ? 'walk' : 'run';
       if (!still) {
-        q.mo = TKM.mo[name] = tkMoNext(TKM.mo[name], TKM.st[name], q.lane, q.t, q.v, now);
+        // 내려오는 중이면 착지 시각을 기준으로 잡는다: 선 자리에 착지한 뒤 그 자리에서 출발한다.
+        q.mo = TKM.mo[name] = tkMoNext(TKM.mo[name], TKM.st[name], q.lane, q.t, q.v, lifeAir(name, now) ? LIFE.fx[name].t0 + LF_SHOW : now);
         delete TKM.st[name];
         q.lane = q.mo.lane;
       }
@@ -5624,8 +5626,9 @@
       bubs.push(nd.bub);
     });
     // 릴레이 배우(장면 중 따로 그리는 주자)는 제자리·달리는 주자 위, 말풍선 아래에 그린다.
-    var lyrB = sv('g', { 'class': 'tk-lyr' }), lyrT;
+    var lyrB = sv('g', { 'class': 'tk-lyr' }), lyrF = sv('g', { 'class': 'tk-lyr' }), lyrT;
     s.appendChild(lyrB);
+    s.appendChild(lyrF); // 들어옴·나감 효과
     // 말풍선: 제자리 주자는 바깥쪽 방향으로 겹침을 피한 자리에, 달리는 주자는 구간별 방향으로 붙어 함께 움직인다. 모든 주자 위에 그린다.
     lay.stills.slice().sort(function (a, b) { return a.p.y - b.p.y; }).forEach(function (q) {
       var bg0 = tkBubble({ person: q.row.person, name: q.row.name, status: q.row.status, x: q.b.x, y: q.b.y, w: q.b.w, tail: q.tail, lead: q.lead });
@@ -5635,7 +5638,7 @@
     bubs.forEach(function (e) { s.appendChild(e); }); // 달리는 주자의 말풍선(함께 움직인다)
     lyrT = sv('g', { 'class': 'tk-lyr' });
     s.appendChild(lyrT);
-    relayBind(s, NI, lyrB, lyrT, still);
+    relayBind(s, NI, lyrB, lyrF, lyrT, still);
     stageBind(s);
     return s;
   }
@@ -5676,8 +5679,8 @@
     sl.aside.setAttribute('visibility', aside ? 'inherit' : 'hidden');
   }
   // 새 트랙 svg 가 만들어질 때마다 부른다. 진행 중인 행·장면 상태(RLY.rows·ov)는 그대로 두고 그릴 곳만 새 svg 로 옮긴다.
-  function relayBind(svgEl, nodes, lyrB, lyrT, still) {
-    RLY.svg = svgEl; RLY.nodes = nodes; RLY.lyrB = lyrB; RLY.lyrT = lyrT; RLY.still = still;
+  function relayBind(svgEl, nodes, lyrB, lyrF, lyrT, still) {
+    RLY.svg = svgEl; RLY.nodes = nodes; RLY.lyrB = lyrB; RLY.lyrF = lyrF; RLY.lyrT = lyrT; RLY.still = still;
     RLY.act = Object.create(null); RLY.fb = []; RLY.rings = []; RLY.err = 0; RLY.nfb = 0; RLY.inView = true;
     if (RLY.io) { RLY.io.disconnect(); RLY.io = null; }
     if (window.IntersectionObserver) {
@@ -5686,9 +5689,10 @@
     }
     if (!RLY.vis) {
       RLY.vis = true;
-      document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'visible') { rlyGapOn(Date.now()); rlyDiscard(Date.now()); } });
+      document.addEventListener('visibilitychange', function () { if (document.visibilityState !== 'visible') { rlyGapOn(Date.now()); lifeHide(); rlyDiscard(Date.now()); } });
     }
     if (still) rlyDiscard(Date.now()); // 장면 도중 줄인 동작 트랙으로 바뀌면 진행·대기 장면을 정적 상태로 넘긴다
+    if (still) lifeClear(); else lifeBind(Date.now());
     relayKick();
   }
   // 이탈 표시: 탭이 가려졌거나 팀 화면을 떠났다 돌아온 뒤 '첫 폴링 1회'(그 안의 ingest 포함)는 장면 없이 정적으로 처리한다.
@@ -5697,11 +5701,12 @@
   function rlyGapTry() { if (RLY.gap && RLY.pollDone && !RLY.busy) RLY.gap = false; }
   function relayPollDone(startedAt) { if (!RLY.view || !RLY.gap || startedAt <= RLY.gapAt) return; RLY.pollDone = true; rlyGapTry(); }
   function relayEnter() { RLY.view = true; }
-  function relayLeave() { RLY.view = false; rlyGapOn(Date.now()); relayHalt(); }
+  function relayLeave() { RLY.view = false; rlyGapOn(Date.now()); lifeLeave(); relayHalt(); }
   function relayReset() {
     RLY.rows = Object.create(null); RLY.init = false; RLY.gap = false; RLY.pollDone = false; RLY.view = false; RLY.ov = Object.create(null); RLY.cur = Object.create(null); RLY.busy = null; RLY.again = false;
     TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null) };
     relayHalt();
+    LIFE.prev = null; LIFE.gap = false;
   }
   // 그려 둔 배우·고리·떠 있는 바통을 지우고 숨겼던 원래 노드를 되돌린다.
   function rlyClearDom() {
@@ -5715,6 +5720,7 @@
   function relayHalt() {
     if (RLY.raf) { cancelAnimationFrame(RLY.raf); RLY.raf = 0; }
     if (RLY.tmr) { clearTimeout(RLY.tmr); RLY.tmr = 0; }
+    lifeClear();
     if (RLY.svg) { rlyClearDom(); rlyGapOn(Date.now()); } // 트랙이 사라졌다 돌아오면 그 사이 전이의 장면은 재생하지 않는다
     if (RLY.io) { RLY.io.disconnect(); RLY.io = null; }
     // 끝나지 않은 배우는 지금 자리를 기준점으로 확정하고 비운다. 남겨 두면 돌아왔을 때 떠날 때의 자리에 선다.
@@ -5734,7 +5740,7 @@
   // 움직일 것이 있는가(배우·진행 중 장면·기다리는 장면·고리·떠 있는 바통)
   function rlyActive() {
     if (RLY.dirty || RLY.rings.length || RLY.nfb) return true;
-    if (Object.keys(RLY.ov).length) return true;
+    if (Object.keys(RLY.ov).length || Object.keys(LIFE.fx).length) return true;
     var k = Object.keys(RLY.rows), i;
     for (i = 0; i < k.length; i++) { var r = RLY.rows[k[i]]; if (r.mode === 'scene' || r.want) return true; }
     return false;
@@ -5758,10 +5764,11 @@
   function relayLoop() {
     RLY.raf = 0; RLY.tmr = 0;
     if (!RLY.svg || !RLY.svg.isConnected) { relayHalt(); return; }
+    lifePrune(Date.now()); // 끝난 효과는 트랙이 안 보여도 지운다
     // dirty 면 inView 가 아니어도 그린다: 새 svg 를 붙이기 전에 건 IntersectionObserver 는 첫 통지가 '안 보임'이라,
     // 거르면 숨겨야 할 원래 노드가 한 프레임 비친다.
     if ((RLY.inView || RLY.dirty) && rlyShown()) {
-      try { RLY.dirty = false; relayRender(Date.now()); RLY.err = 0; } catch (x) { if (++RLY.err > 5) { relayHalt(); return; } }
+      try { RLY.dirty = false; relayRender(Date.now()); lifeRender(Date.now()); RLY.err = 0; } catch (x) { if (++RLY.err > 5) { relayHalt(); return; } }
     }
     relaySched();
   }
@@ -5965,10 +5972,185 @@
     f.setAttribute('visibility', 'visible');
   }
 
+  // ---- 들어옴·나감 효과: 들어온 세션의 주자는 하늘에서 내려오고, 나간 세션의 주자는 하늘로 올라간다 ----------------
+  // 세션 목록을 받을 때마다 직전 목록과 비교해(lifeFeed) 효과를 만들고, 릴레이의 rAF 루프에서 lyrF 에 그린다.
+  // 효과 상태(LIFE.fx)는 svg 를 다시 그려도 이어진다. 처음 받은 목록, 탭이 가려졌다 돌아온 직후, 화면을 떠났다 돌아온 직후,
+  // 움직임을 줄이는 설정에서는 효과가 없다.
+  var LF_SHOW = 1100, LF_JEND = 1400, LF_LEND = 1500;
+  // prev: 직전 목록(이름 → {status, person}), null 이면 다음 목록을 기준으로만 삼는다. gap: 탭이 가려졌다 돌아온 뒤 첫 폴링이 끝날 때까지 효과 없음
+  var LIFE = { prev: null, gap: false, gapAt: 0, fx: Object.create(null) };
+  // 지금 트랙에서 이 주자가 at 시각에 있을 자리 {x, y, dx, lane, u} (노드가 없으면 null)
+  function lifeSpot(name, at) {
+    var n = RLY.nodes && RLY.nodes[name];
+    if (!n) return null;
+    if (RLY.ov[name] && RLY.cur[name]) return RLY.cur[name]; // 장면 배우로 그리는 중이면 배우 자리
+    if (!n.mover || RLY.still) return rlyNat(name, at);
+    return lanePos(n.lane, tkMoAt(TKM.mo[name], at));
+  }
+  function lifeDrop(name) {
+    var f = LIFE.fx[name];
+    if (!f) return;
+    if (f.els && f.els.root.parentNode) f.els.root.parentNode.removeChild(f.els.root);
+    delete LIFE.fx[name];
+  }
+  function lifeClear() { Object.keys(LIFE.fx).forEach(lifeDrop); }
+  // 같은 이름의 기존 효과를 덮는다(올라가는 중에 돌아오면 퇴장을 취소하고 낙하로 바꾼다).
+  function lifeAdd(kind, name, o) {
+    lifeDrop(name);
+    o.kind = kind; o.name = name; o.els = null;
+    LIFE.fx[name] = o;
+  }
+  // 아직 내려오는 중이라 원래 노드를 숨겨야 하는가(시차 때문에 t0 이 미래여도 참)
+  function lifeAir(name, now) { var f = LIFE.fx[name]; return !!f && f.kind === 'join' && now < f.t0 + LF_SHOW; }
+  // 새 목록을 받았다. 떠난 주자의 자리를 읽어야 하므로 트랙을 다시 그리기 전에 부른다.
+  function lifeFeed(rows, now) {
+    var prev = LIFE.prev, next = Object.create(null), quiet, d;
+    rows.forEach(function (r) { next[r.name] = { status: r.status, person: r.person }; });
+    LIFE.prev = next;
+    if (!prev) return;
+    quiet = LIFE.gap || document.visibilityState !== 'visible' || reducedMotion();
+    d = lifeDiff(prev, rows);
+    // 출발 시각: 새로 들어왔거나, 신호가 끊겼다가 다시 달리기 시작했다
+    if (!LIFE.gap) rows.forEach(function (r) {
+      if (d.join.indexOf(r.name) >= 0 || (prev[r.name] && prev[r.name].status === 'quiet' && r.status === 'waiting')) TKM.run[r.name] = now;
+    });
+    d.join.forEach(lifeDrop); // 상한을 넘겨 효과 없이 돌아온 이름도 올라가던 효과는 지운다
+    if (!quiet) d.leave.slice(0, LF_MAX).forEach(function (name, i) {
+      var n = RLY.nodes && RLY.nodes[name], p = lifeSpot(name, now);
+      if (p) lifeAdd('leave', name, { person: n.person, status: n.status, t0: now + i * 90, p: { x: p.x, y: p.y, dx: p.dx, lane: p.lane, u: p.u } });
+    });
+    if (!quiet) d.join.slice(0, LF_MAX).forEach(function (name, i) {
+      lifeAdd('join', name, { person: next[name].person, status: next[name].status, t0: now + i * 90 });
+    });
+    Object.keys(prev).forEach(function (name) { if (!next[name]) { delete TKM.mo[name]; delete TKM.st[name]; delete TKM.run[name]; } });
+  }
+  // 새 트랙 svg 에 효과를 옮긴다. 착지점은 노드를 보일 시각(t0 + LF_SHOW)에 그 주자가 있을 자리다.
+  // 다음 프레임을 기다리지 않고 바로 숨기고 그린다: 새로 들어온 주자의 원래 노드가 한 프레임 비치지 않게.
+  function lifeBind(now) {
+    Object.keys(LIFE.fx).forEach(function (name) {
+      var f = LIFE.fx[name], n = RLY.nodes[name];
+      if (f.els && f.els.root.parentNode) f.els.root.parentNode.removeChild(f.els.root);
+      f.els = null;
+      if (f.kind !== 'join') return;
+      if (!n) { lifeDrop(name); return; }
+      f.p = lifeSpot(name, f.t0 + LF_SHOW);
+      if (lifeAir(name, now)) rlyHide(n, true);
+    });
+    lifeRender(now);
+  }
+  // 효과 하나의 DOM. 아래부터 빛기둥 → 그림자·몸 → 입자(·고리) → 말풍선(나감만). lite 는 빛기둥과 고리가 없다.
+  // 흐리게 하는 opacity 는 class 없는 바깥 g 에 준다(.tk-fig·.tk-bub 는 opacity 전환이 걸려 있다).
+  function lifeEls(f) {
+    var rnd = mulberry32(fnv32(f.name)), join = f.kind === 'join', dim = !!SESS.focus && SESS.focus !== f.person, p = f.p, i;
+    var e = { root: sv('g', {}), beams: [], bits: [], ring: null, bub: null, bwrap: null, pose: '' };
+    var x = lifeSnap(p.x), y = lifeSnap(p.y);
+    if (!f.lite) [[40, 0.18], [24, 0.28], [10, 0.5]].forEach(function (b) {
+      var el = sv('rect', { 'class': 'tk-beam', x: String(x - b[0] / 2), y: '0', width: String(b[0]), height: String(Math.max(0, y)), opacity: '0' });
+      e.root.appendChild(el); e.beams.push({ el: el, op: b[1] });
+    });
+    var fig = sv('g', { 'class': 'tk-fig' + (f.status === 'quiet' ? ' is-quiet' : '') + (dim ? ' is-dim' : ''), 'data-p': f.person, 'shape-rendering': 'crispEdges' });
+    e.sh = sv('ellipse', { 'class': 'tk-sh', cx: String(x), cy: String(y), rx: '14', ry: '3.5' });
+    e.body = sv('g', {});
+    e.fi = sv('g', { transform: p.dx < -0.05 ? 'translate(20 ' + (-TK.k * 20.5) + ') scale(' + (-TK.k) + ' ' + TK.k + ')' : 'translate(-20 ' + (-TK.k * 20.5) + ') scale(' + TK.k + ')' });
+    e.body.appendChild(e.fi);
+    fig.appendChild(e.sh); fig.appendChild(e.body);
+    e.wrap = sv('g', { visibility: 'hidden' });
+    e.wrap.appendChild(fig);
+    e.root.appendChild(e.wrap);
+    for (i = 0; i < (join ? 6 : 5); i++) {
+      var a = rnd(), b = rnd(), size = join || rnd() < 0.5 ? 5 : 2.5;
+      var bit = sv('rect', { 'class': join ? 'tk-dust' : 'tk-spark', width: String(size), height: String(size), visibility: 'hidden', 'shape-rendering': 'crispEdges' });
+      e.root.appendChild(bit); e.bits.push({ el: bit, a: a, b: b });
+    }
+    if (join && !f.lite) {
+      e.ring = sv('circle', { 'class': 'tk-ring', cx: String(x), cy: String(y), r: '6', visibility: 'hidden' });
+      e.root.appendChild(e.ring);
+    }
+    if (!join) {
+      e.bub = rlyBubble(f.name, f.person, f.status);
+      e.bub.g.classList.toggle('is-dim', dim);
+      e.bub.g.classList.toggle('is-me', !!SESS.focus && !dim);
+      e.bwrap = sv('g', {});
+      e.bwrap.appendChild(e.bub.g);
+      e.root.appendChild(e.bwrap);
+    }
+    RLY.lyrF.appendChild(e.root);
+    return e;
+  }
+  function lifeSnap(v) { return Math.round(v / 2.5) * 2.5; } // 도트 그림처럼 2.5px 단위로 끊는다
+  function lifePose(f, pose) {
+    if (f.els.pose === pose) return;
+    f.els.pose = pose;
+    clear(f.els.fi);
+    sprFill(f.els.fi, runnerOf(f.person), pose);
+  }
+  function lifeShow(el, on) { el.setAttribute('visibility', on ? 'visible' : 'hidden'); }
+  // 내려오기: 0~250 빛기둥 → 150~750 낙하 → 750~1100 웅크려 착지(빛기둥 꺼짐) → 750~1400 먼지·고리. LF_SHOW 부터는 원래 노드가 대신한다.
+  function lifeDrawJoin(f, t) {
+    var e = f.els, p = f.p, k = tkClamp((t - 150) / 600, 0, 1), s = (t - 750) / 650, on = s >= 0 && s < 1;
+    var beam = t < 250 ? t / 250 : tkClamp(1 - (t - 750) / 350, 0, 1);
+    e.beams.forEach(function (b) { b.el.setAttribute('opacity', (b.op * beam).toFixed(3)); });
+    lifeShow(e.wrap, t >= 150 && t < LF_SHOW);
+    if (t >= 150 && t < LF_SHOW) {
+      lifePose(f, t < 750 ? 'stand' : 'crouch');
+      e.body.setAttribute('transform', 'translate(' + lifeSnap(p.x) + ' ' + lifeSnap(p.y - (p.y + 60) * (1 - k * k)) + ')');
+      e.sh.setAttribute('rx', (4 + 10 * k).toFixed(1));
+    }
+    e.bits.forEach(function (d, i) {
+      lifeShow(d.el, on);
+      if (!on) return;
+      var x = p.x + (i < 3 ? -1 : 1) * (8 + d.a * 26 * s), y = p.y - (18 * s - 26 * s * s) * (0.6 + d.b * 0.6);
+      d.el.setAttribute('x', String(lifeSnap(x) - 2.5)); d.el.setAttribute('y', String(lifeSnap(y) - 5));
+      d.el.setAttribute('opacity', (1 - s).toFixed(2));
+    });
+    if (e.ring) {
+      lifeShow(e.ring, on);
+      if (on) { e.ring.setAttribute('r', (6 + 24 * s).toFixed(1)); e.ring.setAttribute('opacity', (0.9 * (1 - s)).toFixed(2)); }
+    }
+  }
+  // 올라가기: 0~300 웅크림(빛기둥 켜짐) → 300~1300 말풍선과 함께 상승·반짝이 → 1150~1500 흐려져 사라짐
+  function lifeDrawLeave(f, t) {
+    var e = f.els, p = f.p, T = TK, k = tkClamp((t - 300) / 1000, 0, 1), fade = tkClamp(1 - (t - 1150) / 350, 0, 1), on = t >= 300 && t < 1300;
+    var x = lifeSnap(p.x), y = lifeSnap(p.y - (p.y + 60) * k * k), lane = Math.round(p.lane), v = TK_VARS[tkMoverVar(lane, p.u)], w = e.bub.w;
+    e.beams.forEach(function (b) { b.el.setAttribute('opacity', (b.op * Math.min(1, t / 300) * fade).toFixed(3)); });
+    lifePose(f, t < 300 ? 'crouch' : 'stand');
+    lifeShow(e.wrap, true);
+    e.body.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
+    e.sh.setAttribute('rx', (14 - 10 * k).toFixed(1));
+    var box = tkMoverBox(v, w, lane);
+    box.x = tkClamp(box.x, 6 - x, T.vw - 6 - w - x);
+    rlyBubSet(e.bub, box, v.side, x, y);
+    e.wrap.setAttribute('opacity', fade.toFixed(2));
+    e.bwrap.setAttribute('opacity', fade.toFixed(2));
+    e.bits.forEach(function (d) {
+      lifeShow(d.el, on);
+      if (!on) return;
+      d.el.setAttribute('x', String(lifeSnap(p.x + (d.a - 0.5) * 32))); d.el.setAttribute('y', String(lifeSnap(y + (12 + d.b * 28) * k)));
+      d.el.setAttribute('opacity', (1 - k).toFixed(2));
+    });
+  }
+  function lifeRender(now) {
+    Object.keys(LIFE.fx).forEach(function (name) {
+      var f = LIFE.fx[name], t = now - f.t0;
+      if (t < 0) return; // 시차를 두고 시작한다
+      if (!f.els) f.els = lifeEls(f);
+      if (f.kind === 'join') lifeDrawJoin(f, t); else lifeDrawLeave(f, t);
+    });
+  }
+  function lifePrune(now) {
+    Object.keys(LIFE.fx).forEach(function (name) { var f = LIFE.fx[name]; if (now - f.t0 >= (f.kind === 'join' ? LF_JEND : LF_LEND)) lifeDrop(name); });
+  }
+  // 탭이 가려졌다: 효과를 버리고 복귀 뒤 첫 폴링까지 새 효과를 만들지 않는다(직전 목록은 둔다). 숨긴 노드는 rlyClearDom 이 되돌린다.
+  function lifeHide() { LIFE.gap = true; LIFE.gapAt = Date.now(); lifeClear(); }
+  function lifePollDone(startedAt) { if (LIFE.gap && startedAt > LIFE.gapAt) LIFE.gap = false; }
+  // 팀 화면을 떠났다: 다음에 처음 받는 목록은 기준으로만 삼는다.
+  function lifeLeave() { LIFE.prev = null; lifeClear(); }
+
   function relayRender(now) {
     var N = RLY.nodes, T = TK, still = RLY.still, W = Object.create(null), cnt = Object.create(null), aside = Object.create(null), used = Object.create(null), cur = Object.create(null);
     var free = [], act = 0, kk = Object.keys(RLY.rows);
     var rows = kk.map(function (k) { return RLY.rows[k]; }).sort(function (a, b) { return a.created - b.created; });
+    Object.keys(N).forEach(function (name) { if (lifeAir(name, now)) used[name] = 1; }); // 내려오는 중인 주자는 장면에 넣지 않는다
     // 1) 끝난 장면 정리, 기다리던 장면 시작
     rows.forEach(function (r) {
       var sc = r.sc, of;
@@ -6109,8 +6291,8 @@
     // 5) 원래 노드: 배우가 있으면 숨기고, 없으면 바통 자리를 갱신
     Object.keys(N).forEach(function (name) {
       var n = N[name], ovd = !!RLY.ov[name];
-      rlyHide(n, ovd);
-      if (ovd) return;
+      rlyHide(n, ovd || lifeAir(name, now));
+      if (ovd || lifeAir(name, now)) return;
       var c = cnt[name] || 0, as = aside[name] || 0;
       n.slots.forEach(function (sl) { slotSet(sl, c > 0, c, c === 0 && as > 0); });
     });
@@ -6233,16 +6415,13 @@
   function stageDone() {
     stageOff();
     if (!RLY.nodes || RLY.still) return;
-    // 합칠 때 확인: lifeAdd·lifeBind 는 join/leave 효과 쪽 함수다. 없으면 주자는 그대로 보인다.
-    if (typeof lifeAdd === 'function') {
-      var ns = Object.keys(RLY.nodes).sort(), now = Date.now(), gap = Math.min(90, 1200 / Math.max(1, ns.length));
-      ns.forEach(function (name, i) {
-        var n = RLY.nodes[name];
-        lifeAdd('join', name, { person: n.person, status: n.status, t0: now + i * gap, lite: true });
-        rlyHide(n, true); // svg 를 다시 보인 순간 주자가 한 프레임 비치지 않게 바로 숨긴다
-      });
-      lifeBind(now); relayKick();
-    }
+    var ns = Object.keys(RLY.nodes).sort(), now = Date.now(), gap = Math.min(90, 1200 / Math.max(1, ns.length));
+    ns.forEach(function (name, i) {
+      var n = RLY.nodes[name];
+      lifeAdd('join', name, { person: n.person, status: n.status, t0: now + i * gap, lite: true });
+      rlyHide(n, true); // svg 를 다시 보인 순간 주자가 한 프레임 비치지 않게 바로 숨긴다
+    });
+    lifeBind(now); relayKick();
   }
   function stageOut() {
     cancelAnimationFrame(STG.raf); STG.raf = 0;
@@ -6265,6 +6444,7 @@
     var people = Object.keys(by).sort();
     if (SESS.focus && !by[SESS.focus]) SESS.focus = '';
     var track = sessTrack(rows);
+    if (!people.length) return h('div', { class: 'bt-sessboard' }, [h('div', { class: 'bt-trackbox' }, track)]);
     var chipBox = h('div', { class: 'bt-pchips', role: 'group', 'aria-label': '사람별로 보기' });
     var detail = h('div', { class: 'bt-sfocus', 'aria-live': 'polite' });
     var chipEls = Object.create(null);
@@ -6310,7 +6490,7 @@
     tickAgo(root);
   }
   function sessTable(rows, opt) {
-    if (!rows.length) return opt.empty;
+    if (!rows.length) return opt.group ? h('div', null, [opt.empty, sessBoard([])]) : opt.empty; // 팀 현황은 세션이 없어도 빈 트랙을 보인다
     if (opt.group) rows = rows.map(function (r, i) { return { r: r, i: i }; }).sort(function (x, y) { return x.r.person < y.r.person ? -1 : (x.r.person > y.r.person ? 1 : x.i - y.i); }).map(function (x) { return x.r; });
     var tb = h('tbody');
     var last = null;

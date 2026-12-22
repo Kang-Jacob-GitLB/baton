@@ -1299,6 +1299,11 @@ html.has-stage .bt-app { position: relative; z-index: 1; background: transparent
 html.has-stage .bt-stadium { background: transparent; }
 html.has-stage .bt-stadium::before { display: none; }
 
+/* 들어옴·나감 효과: 빛기둥·먼지·반짝이 */
+.bt-track .tk-beam { fill: var(--baton-t); }
+.bt-track .tk-dust { fill: var(--sand); stroke: var(--rule-s); stroke-width: .6; }
+.bt-track .tk-spark { fill: var(--baton); }
+
 /* ---- PC 연결(설치 안내, #/setup)·팀 현황 설치 띠 ---- */
 .bt-dialog p { white-space: pre-line; }
 .bt-setup .bt-ph { margin-bottom: 14px; }

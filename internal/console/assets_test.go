@@ -506,6 +506,47 @@ func TestTrackNode(t *testing.T) {
 	}
 }
 
+// 트랙 움직임의 배선: 브라우저 없이는 돌려 볼 수 없는 순서·연결을 문자열로 고정한다.
+func TestTrackMotionWiring(t *testing.T) {
+	js := readAsset(t, "app.js")
+	// 함수 하나의 본문: 선언부터 같은 들여쓰기의 닫는 중괄호까지
+	body := func(head, indent string) string {
+		i := strings.Index(js, head)
+		if i < 0 {
+			t.Errorf("app.js 에 %q 가 없다", head)
+			return ""
+		}
+		end := strings.Index(js[i:], "\n"+indent+"}\n")
+		if end < 0 {
+			t.Errorf("app.js 의 %q 끝을 찾지 못했다", head)
+			return ""
+		}
+		return js[i : i+end]
+	}
+	// 나간 주자의 자리는 다시 그리기 전의 트랙에서 읽는다.
+	load := body("function loadSess() {", "    ")
+	if feed, paint := strings.Index(load, "lifeFeed("), strings.Index(load, "paintSess()"); feed < 0 || paint < 0 || feed > paint {
+		t.Errorf("loadSess 에서 lifeFeed( 가 paintSess() 보다 앞이어야 한다: %d, %d", feed, paint)
+	}
+	if !strings.Contains(js, "function mount(node) { if (STG.mode === 'login') stageOff();") {
+		t.Error("mount 가 로그인 화면의 확대 트랙을 걷지 않는다")
+	}
+	// 새 svg 에 건 IntersectionObserver 의 첫 통지(안 보임)가 첫 그리기를 거르면 숨길 노드가 비친다.
+	if !strings.Contains(body("function relayLoop() {", "  "), "(RLY.inView || RLY.dirty) && rlyShown()") {
+		t.Error("relayLoop 가 dirty 인 첫 프레임을 거른다")
+	}
+	// CSP: style 속성을 쓰지 않는다.
+	if strings.Contains(js, ".setAttribute('style'") {
+		t.Error("app.js 가 style 속성을 쓴다")
+	}
+	css := readAsset(t, "app.css")
+	for _, want := range []string{".spr.walk", ".bt-stage", "html.has-stage .bt-stadium::before"} {
+		if !strings.Contains(css, want) {
+			t.Errorf("app.css 에 %q 가 없다", want)
+		}
+	}
+}
+
 func TestAttachmentChips(t *testing.T) {
 	js := readAsset(t, "app.js")
 	css := readAsset(t, "app.css")

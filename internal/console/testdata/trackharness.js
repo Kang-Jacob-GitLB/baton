@@ -81,13 +81,21 @@ group('복귀', () => {
 });
 
 group('목록 차이', () => {
-  const mk = (...a) => a.map((n) => ({ name: n }));
-  const P = (...a) => { const o = Object.create(null); a.forEach((n) => { o[n] = 1; }); return o; };
-  const eq = (x, y) => JSON.stringify(x) === JSON.stringify(y);
-  const d = g.lifeDiff(P('a.h.p#1', 'b.h.p#1'), mk('b.h.p#1', 'c.h.p#1'));
-  check('추가·삭제', eq(d, { join: ['c.h.p#1'], leave: ['a.h.p#1'] }), d);
-  check('#번호 교체는 뺀다', eq(g.lifeDiff(P('a.h.p#1'), mk('a.h.p#2')), { join: [], leave: [] }));
-  check('constructor 이름', g.lifeDiff(P(), mk('constructor')).join.length === 1);
+  const P = (...a) => { const o = Object.create(null); a.forEach((n) => { o[n] = {}; }); return o; };
+  const rows = (...a) => a.map((n) => ({ name: n }));
+  const eq = (name, prev, now, join, leave) => {
+    const d = g.lifeDiff(prev, now);
+    check(name, JSON.stringify(d) === JSON.stringify({ join, leave }), d);
+  };
+  eq('추가', P('a'), rows('a', 'b'), ['b'], []);
+  eq('삭제', P('a', 'b'), rows('a'), [], ['b']);
+  eq('1→0', P('a'), rows(), [], ['a']);
+  eq('0→1', P(), rows('a'), ['a'], []);
+  eq('#1→#2 교체는 양쪽 없음', P('u.w.r#1'), rows('u.w.r#2'), [], []);
+  eq('교체에 새 #3 이 더해지면 #3 만', P('u.w.r#1'), rows('u.w.r#2', 'u.w.r#3'), ['u.w.r#3'], []);
+  eq('constructor·__proto__ 추가', P(), rows('constructor', '__proto__'), ['constructor', '__proto__'], []);
+  eq('constructor 삭제', P('constructor'), rows(), [], ['constructor']);
+  eq('constructor 유지', P('constructor'), rows('constructor'), [], []);
 });
 
 group('걷기 판정', () => {
