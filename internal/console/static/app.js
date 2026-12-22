@@ -5490,6 +5490,8 @@
     }
     return { s: s, x: px - fx * s, y: py - fy * s };
   }
+  // 효과의 지난 시간(ms). 시차를 둔 차례 전이면 나감은 0(떠날 자리에 서 있게 그린다), 들어옴은 아직 그리지 않는다(-1).
+  function lifeT(kind, t0, now) { return now >= t0 ? now - t0 : (kind === 'leave' ? 0 : -1); }
   // </track-layout>
   function reducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
   // 말풍선 하나(세션 이름 + 상태 점). 제자리 주자는 트랙 좌표로, 달리는 주자는 주자 발 중앙을 원점으로 한 상대 좌표로 그린다.
@@ -6054,6 +6056,8 @@
       f.els = null;
       if (f.kind !== 'join') return;
       if (!n) { lifeDrop(name); return; }
+      // 이미 장면 배우로 그리는 주자(로그인 모핑 중에 생긴 에스코트 등)는 배우를 끝낸다. 남기면 낙하체와 함께 보이고, 착지점이 배우 자리에 묶여 착지 뒤에 튄다.
+      if (lifeAir(name, now) && RLY.ov[name] && n.mover) rlyCommit(name, now);
       f.p = lifeSpot(name, f.t0 + LF_SHOW);
       if (lifeAir(name, now)) rlyHide(n, true);
     });
@@ -6152,8 +6156,8 @@
   }
   function lifeRender(now) {
     Object.keys(LIFE.fx).forEach(function (name) {
-      var f = LIFE.fx[name], t = now - f.t0;
-      if (t < 0) return; // 시차를 두고 시작한다
+      var f = LIFE.fx[name], t = lifeT(f.kind, f.t0, now);
+      if (t < 0) return; // 들어옴은 차례가 와야 보인다
       if (!f.els) f.els = lifeEls(f);
       if (f.kind === 'join') lifeDrawJoin(f, t); else lifeDrawLeave(f, t);
     });
@@ -6246,7 +6250,7 @@
     // 4) 배우(override) 갱신: ov[name] = { q, lane, v, home, at, key, e, vc, arr, sg, vis }
     Object.keys(W).forEach(function (name) {
       var n = N[name], w = W[name], p;
-      if (!n || !n.mover || RLY.ov[name]) return;
+      if (!n || !n.mover || RLY.ov[name] || lifeAir(name, now)) return;
       p = rlyNat(name, now);
       RLY.ov[name] = { q: tkQ(p.lane, p.u), lane: p.lane, home: p.lane, v: n.v, at: now, key: '', arr: '', sg: tkSurge(w.surge || 0), vis: n.v };
     });

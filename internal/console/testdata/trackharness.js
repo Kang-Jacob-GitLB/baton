@@ -98,6 +98,12 @@ group('목록 차이', () => {
   eq('constructor 유지', P('constructor'), rows('constructor'), [], []);
 });
 
+group('효과 차례', () => {
+  check('차례 전의 나감은 서 있는 모습(0)', g.lifeT('leave', 1000, 800) === 0);
+  check('차례 전의 들어옴은 그리지 않는다', g.lifeT('join', 1000, 800) < 0);
+  check('차례 뒤는 지난 시간', g.lifeT('leave', 1000, 1300) === 300 && g.lifeT('join', 1000, 1000) === 0);
+});
+
 group('걷기 판정', () => {
   const H = 3600000;
   check('1시간 직전', !g.tkWalks('waiting', 1, 0, H));

@@ -535,6 +535,14 @@ func TestTrackMotionWiring(t *testing.T) {
 	if !strings.Contains(body("function relayLoop() {", "  "), "(RLY.inView || RLY.dirty) && rlyShown()") {
 		t.Error("relayLoop 가 dirty 인 첫 프레임을 거른다")
 	}
+	// 내려오는 주자는 배우를 두지 않는다: 착지점을 재기 전에 배우를 끝내고, 장면도 새로 만들지 않는다. 겹치면 주자가 둘로 보이고 착지 뒤에 튄다.
+	bind := body("function lifeBind(now) {", "  ")
+	if commit, spot := strings.Index(bind, "rlyCommit(name, now)"), strings.Index(bind, "lifeSpot("); commit < 0 || spot < 0 || commit > spot {
+		t.Errorf("lifeBind 는 착지점을 재기 전에 배우를 끝내야 한다: %d, %d", commit, spot)
+	}
+	if !strings.Contains(js, "if (!n || !n.mover || RLY.ov[name] || lifeAir(name, now)) return;") {
+		t.Error("내려오는 주자에게 장면 배우를 만든다")
+	}
 	// CSP: style 속성을 쓰지 않는다.
 	if strings.Contains(js, ".setAttribute('style'") {
 		t.Error("app.js 가 style 속성을 쓴다")
