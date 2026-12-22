@@ -155,4 +155,32 @@ group('위치 기억', () => {
   check('달리는 주자의 점은 그 레인', mover.p.x === g.tkPt(5, mover.t).x && mover.p.y === g.tkPt(5, mover.t).y);
 });
 
+// 기억한 자리는 무작위 자리로 버리지 않는다. 이미 서 있던 주자(stood)는 그대로 두고, 새로 멈춘 주자만 겹칠 때 레인을 따라 조금 비킨다.
+group('멈춘 자리', () => {
+  const rows = (...n) => n.map((x) => ({ name: x, person: x.split('.')[0], status: 'working' }));
+  const dist = (p, h) => { const w = g.tkPt(h.lane, h.t); return Math.hypot(p.x - w.x, p.y - w.y); };
+  const two = rows('alice.ws.app#1', 'bob.ws.app#1');
+  const at = (l, n) => l.stills.find((q) => q.row.name === n).p;
+  let stoodMoved = 0, far = 0, piled = 0, n = 0;
+  // 서 있는 주자 바로 곁(14·42px 앞, 같은 자리, 14·30px 뒤, 같은 레인·옆 레인)에 다른 주자가 멈춘다. 이름 순서를 바꿔도 같다.
+  for (let lane = 0; lane < 6; lane++) for (let k = 0; k < 40; k++) for (const gap of [-42, -14, 0, 14, 30]) for (const dl of [0, 1]) {
+    if (lane + dl > 5) continue;
+    for (const [s, m] of [['alice.ws.app#1', 'bob.ws.app#1'], ['bob.ws.app#1', 'alice.ws.app#1']]) {
+      const stood = { lane, t: k / 40, stood: true };
+      const stop = { lane: lane + dl, t: g.tkU(lane + dl, g.tkAdv(lane, g.tkQ(lane, k / 40), -gap)) };
+      const l = g.tkLayout(two, { [s]: stood, [m]: stop });
+      if (dist(at(l, s), stood) > 1e-6) stoodMoved++;
+      if (dist(at(l, m), stop) > 24) far++;
+      if (Math.hypot(at(l, s).x - at(l, m).x, at(l, s).y - at(l, m).y) < 17.9) piled++;
+      n++;
+    }
+  }
+  check('서 있던 주자는 안 움직인다', stoodMoved === 0, [stoodMoved, n]);
+  check('새로 멈춘 주자는 24px 안에 선다', far === 0, [far, n]);
+  check('포개지지 않는다', piled === 0, [piled, n]);
+  const seed = g.tkLayout([two[0]]).stills[0].p;
+  const taken = g.tkLayout(two, { 'bob.ws.app#1': { lane: seed.lane, t: seed.t } });
+  check('처음 보는 주자가 기억한 자리를 뺏지 않는다', dist(at(taken, 'bob.ws.app#1'), seed) < 1e-6, at(taken, 'bob.ws.app#1'));
+});
+
 process.exit(bad ? 1 : 0);

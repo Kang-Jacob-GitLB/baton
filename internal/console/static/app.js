@@ -5308,10 +5308,14 @@
     }
     return v.side === 'top' ? { x: x, y: a[1] - 8 - h, w: w, h: h } : { x: x, y: a[1] + 8, w: w, h: h };
   }
-  // hints: 이름 → {lane, t}. 이 탭이 기억하는 자리로, 달리는 주자는 레인만 잇고 제자리 주자는 첫 후보로 쓴다.
+  // hints: 이름 → {lane, t, stood}. 이 탭이 기억하는 자리다. 달리는 주자는 레인만 잇는다. 제자리 주자는 그 자리에 세운다:
+  // 이미 서 있었으면(stood) 그대로, 방금 멈췄으면 다른 주자와 포개질 때만 레인을 따라 조금 비킨다.
   function tkLayout(rows, hints) {
     var T = TK, stills = [], movers = [];
     var list = rows.slice().sort(function (a, b) { return a.name < b.name ? -1 : (a.name > b.name ? 1 : 0); });
+    // 서 있던 주자 → 방금 멈춘 주자 → 처음 보는 주자 순으로 놓는다(정렬은 안정적이라 그 안에서는 이름 순). 뒤에 놓는 쪽이 비킨다.
+    var rank = function (r) { var was = hints && hints[r.name]; return was ? (was.stood ? 0 : 1) : 2; };
+    list.sort(function (a, b) { return rank(a) - rank(b); });
     list.forEach(function (r) {
       var rnd = mulberry32(fnv32(r.name)), it = { row: r }, best = null, bd = -1, i;
       if (r.status === 'waiting') {
@@ -5333,12 +5337,23 @@
         };
         var hint = hints && hints[r.name];
         if (hint) {
-          var hp = tkPt(hint.lane, hint.t);
-          hp.lane = hint.lane; hp.t = hint.t;
-          if (far(hp) >= 64) best = hp;
+          // 기억한 자리는 버리지 않는다. 방금 멈춘 주자가 누군가와 포개지면(발 사이 18px 미만: 레인 폭 20px 보다 좁고 머리가 절반 넘게 가려진다)
+          // 가까운 쪽부터 레인을 따라 2px 씩 비켜 본다. 24px 안에 자리가 없으면 겹친 채 기억한 자리에 선다.
+          var spot = function (d) {
+            var t = d ? tkMod(hint.t + d / tkGeom(hint.lane).per, 1) : hint.t, hp = tkPt(hint.lane, t);
+            hp.lane = hint.lane; hp.t = t;
+            return hp;
+          };
+          var clash = function (p) { return stills.some(function (q) { return Math.hypot(q.p.x - p.x, q.p.y - p.y) < 18; }); };
+          best = spot(0);
+          if (!hint.stood && clash(best)) {
+            for (i = 2; i <= 24; i += 2) {
+              if (!clash(spot(-i))) { best = spot(-i); break; }
+              if (!clash(spot(i))) { best = spot(i); break; }
+            }
+          }
         }
-        var kept = !!best;
-        for (i = 0; !kept && i < 60; i++) {
+        for (i = 0; !hint && i < 60; i++) {
           var ln2 = Math.floor(rnd() * T.nl), t2 = rnd(), p = tkPt(ln2, t2), dm2 = far(p);
           p.lane = ln2; p.t = t2;
           if (dm2 >= 64) { best = p; break; }
@@ -5348,6 +5363,8 @@
         stills.push(it);
       }
     });
+    // 놓는 순서와 상관없이 화면에 붙이는 순서(겹침·탭 순서)는 이름 순으로 둔다.
+    stills.sort(function (a, b) { return a.row.name < b.row.name ? -1 : 1; });
     // 말풍선: 트랙 바깥쪽부터 시도한다(발 아래 또는 머리 위에서 이어지고, 곡선에서는 바깥쪽으로 조금 비킨다). 다른 풍선·제자리 주자·가운데 글·레인 번호와
     // 겹치지 않고 지시선이 다른 주자 몸을 지나지 않는 후보 중, 바깥쪽에 가깝고 주자에 가까운 것을 고른다.
     var boxes = [{ x: T.cx - 170, y: T.cy - 48, w: 340, h: 84 }, { x: T.cx + T.hl - 28, y: T.cy + T.r0, w: 34, h: T.nl * T.lw }];
@@ -5606,7 +5623,7 @@
       NI[q.row.name] = { person: q.row.person, status: q.row.status, row: q.row, mover: false, v: 0, p: p, fig: g, slots: [sl], bub: [] };
       s.appendChild(g);
       // 선 주자의 배우는 여기서 끝이다: 그리기 전에 다시 달리면 옛 home 이 새 노드의 레인과 어긋난다.
-      if (!still) { TKM.st[q.row.name] = { lane: p.lane, t: p.t }; delete TKM.mo[q.row.name]; delete RLY.ov[q.row.name]; }
+      if (!still) { TKM.st[q.row.name] = { lane: p.lane, t: p.t, stood: true }; delete TKM.mo[q.row.name]; delete RLY.ov[q.row.name]; }
     });
     // 달리는 주자: 자기 레인을 반시계로 돈다. 위치는 기준점(TKM.mo)에서 나온다: 다시 그려도 주자가 제자리에서 이어서 달리고, 서 있던 주자는 그 자리에서 출발한다.
     var bubs = [];
