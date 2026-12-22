@@ -5440,6 +5440,15 @@
   function tkWalks(status, createdMs, runMs, now) {
     return status === 'waiting' && createdMs > 0 && now - Math.max(createdMs, runMs || 0) >= WALK_MS;
   }
+  // 달리는 중이 아닌 상태가 이만큼 이어지면 쉰 것으로 본다. 더 짧은 working 은 long-poll 재연결 틈이다.
+  var REST_MS = 60000;
+  // 출발 판정 한 번. was: 직전에 본 상태(처음이면 undefined), off: 달리는 중이 아닌 것을 처음 본 시각(없으면 0).
+  // 돌려주는 start 가 참이면 지금이 새 출발이고, off 는 다음에 넘길 값이다.
+  function tkStart(was, off, status, now) {
+    var wake = was === 'quiet' && status !== 'quiet';
+    if (status !== 'waiting') return { start: wake, off: off || now };
+    return { start: wake || (!!off && now - off >= REST_MS), off: 0 };
+  }
   // 추격 한 걸음. st {q,lane,v,home,e,vc} 를 제자리에서 바꾼다. tg {lane,q,v} 는 따라갈 자리다.
   // e 는 남은 거리(px, 음수면 지나쳤다), vc 는 상대 속도보다 빠르게 낼 수 있는 한도(처음 거리에 비례).
   function tkChase1(st, tg, dt) {
@@ -5510,8 +5519,9 @@
     return g;
   }
   // 주자별 움직임 기억(세션 이름 → 값). 화면을 옮겨도 남고 로그아웃 때 비운다.
-  //   mo: 달리는 주자의 기준점 {lane,u,at,v}, st: 마지막으로 선 자리 {lane,t}, run: 이 탭이 본 출발 시각(ms)
-  var TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null) };
+  //   mo: 달리는 주자의 기준점 {lane,u,at,v}, st: 마지막으로 선 자리 {lane,t,stood}, run: 이 탭이 본 출발 시각(ms),
+  //   off: 달리는 중이 아닌 것을 처음 본 시각(ms)
+  var TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null), off: Object.create(null) };
   // 이 주자가 지금 있는 자리. 장면 중이면 배우 자리, 달리면 기준점, 서 있었으면 그 자리.
   // 배우는 자기 레인(home)을 잇되, 제자리로 바뀌는(stop) 배우는 지금 달리던 레인에 선다: 남의 레인까지 쫓던 중이면 home 은 튄다.
   function tkHere(name, now, stop) {
@@ -5522,6 +5532,10 @@
   }
   // 한 시간 넘게 달린 주자인가. created 는 서버 시각 그대로 쓴다(시계 차 보정값은 첫 조회 뒤에 바뀌고, 1시간 기준에서 몇 초는 의미가 없다).
   function runnerWalks(r, now) { return tkWalks(r.status, rlyMs(r.created), TKM.run[r.name] || 0, now); }
+  // 목록(이름 → 값)에 없는 세션의 기억을 지운다.
+  function tkForget(names) {
+    [TKM.mo, TKM.st, TKM.run, TKM.off].forEach(function (map) { Object.keys(map).forEach(function (n) { if (!names[n]) delete map[n]; }); });
+  }
   // 사람 칩에서 고른 사람의 것만 밝게 둔다.
   function tkFocusMark(el) {
     var f = SESS.focus, p = el.getAttribute('data-p');
@@ -5723,7 +5737,7 @@
   function relayLeave() { RLY.view = false; rlyGapOn(Date.now()); lifeLeave(); relayHalt(); }
   function relayReset() {
     RLY.rows = Object.create(null); RLY.init = false; RLY.gap = false; RLY.pollDone = false; RLY.view = false; RLY.ov = Object.create(null); RLY.cur = Object.create(null); RLY.busy = null; RLY.again = false;
-    TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null) };
+    TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null), off: Object.create(null) };
     relayHalt();
     LIFE.prev = null; LIFE.gap = false;
   }
@@ -6030,13 +6044,17 @@
     var prev = LIFE.prev, next = Object.create(null), quiet, d;
     rows.forEach(function (r) { next[r.name] = { status: r.status, person: r.person }; });
     LIFE.prev = next;
+    // 처음 받는 목록(첫 로드, 팀 화면 복귀)과 탭 복귀 직후에는 그 사이를 못 봤다: 쉰 시간을 지금부터 다시 잰다.
+    if (!prev || LIFE.gap) TKM.off = Object.create(null);
+    if (!prev) tkForget(next); // 그 사이 나간 세션의 기억은 지운다
+    rows.forEach(function (r) {
+      var was = prev && prev[r.name], st = tkStart(was ? was.status : undefined, TKM.off[r.name] || 0, r.status, now);
+      if (st.off) TKM.off[r.name] = st.off; else delete TKM.off[r.name];
+      if (prev && !LIFE.gap && (!was || st.start)) TKM.run[r.name] = now; // 새로 들어온 것도 출발이다
+    });
     if (!prev) return;
     quiet = LIFE.gap || document.visibilityState !== 'visible' || reducedMotion();
     d = lifeDiff(prev, rows);
-    // 출발 시각: 새로 들어왔거나, 신호가 끊겼다가 다시 달리기 시작했다
-    if (!LIFE.gap) rows.forEach(function (r) {
-      if (d.join.indexOf(r.name) >= 0 || (prev[r.name] && prev[r.name].status === 'quiet' && r.status === 'waiting')) TKM.run[r.name] = now;
-    });
     d.join.forEach(lifeDrop); // 상한을 넘겨 효과 없이 돌아온 이름도 올라가던 효과는 지운다
     if (!quiet) d.leave.slice(0, LF_MAX).forEach(function (name, i) {
       var n = RLY.nodes && RLY.nodes[name], p = lifeSpot(name, now);
@@ -6045,7 +6063,7 @@
     if (!quiet) d.join.slice(0, LF_MAX).forEach(function (name, i) {
       lifeAdd('join', name, { person: next[name].person, status: next[name].status, t0: now + i * 90 });
     });
-    Object.keys(prev).forEach(function (name) { if (!next[name]) { delete TKM.mo[name]; delete TKM.st[name]; delete TKM.run[name]; } });
+    tkForget(next);
   }
   // 새 트랙 svg 에 효과를 옮긴다. 착지점은 노드를 보일 시각(t0 + LF_SHOW)에 그 주자가 있을 자리다.
   // 다음 프레임을 기다리지 않고 바로 숨기고 그린다: 새로 들어온 주자의 원래 노드가 한 프레임 비치지 않게.

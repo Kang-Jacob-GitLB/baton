@@ -543,6 +543,11 @@ func TestTrackMotionWiring(t *testing.T) {
 	if !strings.Contains(js, "if (!n || !n.mover || RLY.ov[name] || lifeAir(name, now)) return;") {
 		t.Error("내려오는 주자에게 장면 배우를 만든다")
 	}
+	// 팀 화면을 떠난 사이 나간 세션의 기억은 기준 목록을 다시 받을 때 지운다.
+	feed := body("function lifeFeed(rows, now) {", "  ")
+	if !strings.Contains(feed, "if (!prev) tkForget(next);") || !strings.Contains(feed, "tkStart(") {
+		t.Error("lifeFeed 가 기준 목록에서 기억을 정리하지 않거나 출발 시각을 tkStart 로 정하지 않는다")
+	}
 	// CSP: style 속성을 쓰지 않는다.
 	if strings.Contains(js, ".setAttribute('style'") {
 		t.Error("app.js 가 style 속성을 쓴다")

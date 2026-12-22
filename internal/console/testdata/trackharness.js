@@ -113,6 +113,27 @@ group('걷기 판정', () => {
   check('달리는 중이 아니면 걷지 않는다', !g.tkWalks('working', 1, 0, 1e12));
 });
 
+// 출발 시각: 달리는 중이 아닌 상태가 60초 넘게 이어진 뒤 다시 달리거나, 신호 없음에서 벗어나면 새 출발이다.
+group('출발 시각', () => {
+  const H = 3600000, T = 1e12, created = T - 4 * H;
+  // 관찰한 [상태, 시각] 을 차례로 넣어 마지막 출발 시각을 구한다. 첫 항목은 처음 받은 목록이다.
+  const feed = (seq, run) => {
+    let prev, off = 0;
+    for (const [status, at] of seq) { const r = g.tkStart(prev, off, status, at); off = r.off; if (r.start) run = at; prev = status; }
+    return run || 0;
+  };
+  const long = feed([['waiting', T], ['working', T + 1000], ['waiting', T + 301000]]);
+  check('5분 working 뒤는 새 출발', long === T + 301000 && !g.tkWalks('waiting', created, long, T + 302000), long);
+  const short = feed([['waiting', T], ['working', T + 1000], ['waiting', T + 31000]], T - 2 * H);
+  check('30초 working 은 기존 기록 유지', short === T - 2 * H && g.tkWalks('waiting', created, short, T + 32000), short);
+  check('출발 60분 뒤 걷기', !g.tkWalks('waiting', created, long, long + H - 1) && g.tkWalks('waiting', created, long, long + H));
+  check('60초 정각은 새 출발', feed([['waiting', T], ['working', T], ['waiting', T + 60000]]) === T + 60000);
+  check('여러 번 관찰해도 처음 본 시각부터 잰다', feed([['waiting', T], ['working', T], ['working', T + 40000], ['waiting', T + 70000]]) === T + 70000);
+  check('신호 없음에서 벗어나면 새 출발', feed([['quiet', T], ['working', T + 1000]]) === T + 1000 && feed([['quiet', T], ['waiting', T + 1000]]) === T + 1000);
+  check('처음 받은 목록의 waiting 은 기록 없음', feed([['waiting', T], ['waiting', T + H]]) === 0);
+  check('처음부터 working 이던 세션도 잰다', feed([['working', T], ['waiting', T + 90000]]) === T + 90000);
+});
+
 group('로그인 구도', () => {
   const near = (x, y) => Math.abs(x - y) < 1e-9;
   const fx = 1040, fy = 268, r = { left: 123, top: 329.5, width: 1194 };
