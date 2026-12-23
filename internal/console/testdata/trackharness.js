@@ -149,6 +149,25 @@ group('출발 시각', () => {
   check('처음부터 working 이던 세션도 잰다', feed([['working', T], ['waiting', T + 90000]]) === T + 90000);
 });
 
+// 바통을 보냈거나 전달받은 시각도 출발이다. 전달 안 된 것과 만료·거부는 받은 쪽에 치지 않는다.
+group('바통 출발', () => {
+  const H = 3600000, M = 60000, now = 1e12, created = now - 2 * H;
+  const row = (ago, ph, dl) => ({ from: 'a', to: 'b', created: now - ago, ph, dl: dl === undefined ? 0 : now - dl });
+  const walks = (name, rows) => g.tkWalks('waiting', created, g.tkBatons(Object.create(null), rows)[name] || 0, now);
+  check('바통 없음은 걷는다', walks('a', []) && walks('b', []));
+  check('30분 전에 보냄은 달린다', !walks('a', [row(30 * M, 'pend')]));
+  check('30분 전에 전달받음은 달린다', !walks('b', [row(100 * M, 'done', 30 * M)]));
+  check('해제된 것도 전달받았으면 달린다', !walks('b', [row(100 * M, 'rel', 30 * M)]));
+  check('90분 전 바통은 걷는다', walks('a', [row(90 * M, 'done', 90 * M)]) && walks('b', [row(90 * M, 'done', 90 * M)]));
+  check('전달 안 된 받은 쪽은 걷는다', walks('b', [row(30 * M, 'pend')]));
+  check('만료·거부는 받은 쪽에 치지 않고 보낸 쪽은 친다', walks('b', [row(30 * M, 'dead', 30 * M)]) && !walks('a', [row(30 * M, 'dead', 30 * M)]));
+  // 피드에서 빠진 행도 기억해 둔 시각은 남고, 옛 바통이 새 시각을 덮지 않는다.
+  const last = g.tkBatons(Object.create(null), [row(10 * M, 'pend')]);
+  g.tkBatons(last, []);
+  g.tkBatons(last, [row(90 * M, 'pend')]);
+  check('마지막 바통 시각은 남는다', last.a === now - 10 * M, last.a);
+});
+
 group('로그인 구도', () => {
   const near = (x, y) => Math.abs(x - y) < 1e-9;
   const fx = 1040, fy = 268, r = { left: 123, top: 329.5, width: 1194 };
