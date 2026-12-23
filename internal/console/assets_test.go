@@ -552,6 +552,9 @@ func TestTrackMotionWiring(t *testing.T) {
 	if !strings.Contains(body("function relayIngest(msgs) {", "  "), "tkBatons(TKM.bat,") {
 		t.Error("relayIngest 가 마지막 바통 시각을 기억하지 않는다")
 	}
+	if !strings.Contains(body("function relayIngest(msgs) {", "  "), "tkSent(TKM.bat, msgs, rlyMs)") {
+		t.Error("relayIngest 가 콘솔 수신함으로 보낸 시각을 기억하지 않는다")
+	}
 	if !strings.Contains(js, "rlyCli(TKM.bat[r.name])") || !strings.Contains(js, "[TKM.mo, TKM.st, TKM.run, TKM.off, TKM.bat]") {
 		t.Error("걷기 판정이나 기억 정리에 바통 시각이 빠졌다")
 	}

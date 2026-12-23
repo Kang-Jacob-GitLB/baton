@@ -5450,6 +5450,17 @@
     });
     return last;
   }
+  // 바통 목록 응답의 메시지(msgs)에서 보낸 세션의 마지막 시각을 last 에 더해 돌려준다. 받는 쪽이 콘솔이라 행이 없는 것도 보낸 것이다.
+  // system 과 콘솔(사람)이 보낸 것은 치지 않는다. ms 는 시각 문자열을 ms 로 바꾸는 함수다.
+  function tkSent(last, msgs, ms) {
+    msgs.forEach(function (e) {
+      var f = e && e.kind !== 'system' && e.from && e.from.session;
+      if (!f || /^[^.]+\.console$/.test(f)) return;
+      var t = ms(e.created_at);
+      if (t > (last[f] || 0)) last[f] = t;
+    });
+    return last;
+  }
   // 달리는 중이 아닌 상태가 이만큼 이어지면 쉰 것으로 본다. 더 짧은 working 은 long-poll 재연결 틈이다.
   var REST_MS = 60000;
   // 출발 판정 한 번. was: 직전에 본 상태(처음이면 undefined), off: 달리는 중이 아닌 것을 처음 본 시각(없으면 0).
@@ -5906,6 +5917,7 @@
       });
     });
     tkBatons(TKM.bat, Object.keys(RLY.rows).map(function (k) { return RLY.rows[k]; })); // 빠진 행을 지우기 전에
+    tkSent(TKM.bat, msgs, rlyMs);
     Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (!seen[k] && !r.sc && !r.want) delete RLY.rows[k]; });
     RLY.init = true;
     relayKick();
