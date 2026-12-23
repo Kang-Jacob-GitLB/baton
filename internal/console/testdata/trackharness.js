@@ -168,6 +168,19 @@ group('바통 출발', () => {
   check('마지막 바통 시각은 남는다', last.a === now - 10 * M, last.a);
 });
 
+// 받는 쪽이 콘솔 수신함이라 행이 없는 메시지도 보낸 것은 출발이다. system 과 콘솔(사람)이 보낸 것은 치지 않는다.
+group('보낸 메시지 출발', () => {
+  const M = 60000, now = 1e12, created = now - 120 * M;
+  const msg = (from, ago, kind) => ({ kind: kind || 'note', from: { session: from }, created_at: now - ago, recipients: [{ session: 'bob.console' }] });
+  const last = (msgs) => g.tkSent(Object.create(null), msgs, (v) => v);
+  const walks = (msgs) => g.tkWalks('waiting', created, last(msgs).a || 0, now);
+  check('30분 전에 콘솔 수신함으로 보냄은 달린다', !walks([msg('a', 30 * M)]));
+  check('90분 전에 보냄은 걷는다', walks([msg('a', 90 * M)]));
+  check('system 메시지는 걷는다', walks([msg('a', 30 * M, 'system')]));
+  check('콘솔에서 보낸 것은 넣지 않는다', Object.keys(last([msg('bob.console', 30 * M)])).length === 0);
+  check('옛 메시지가 새 시각을 덮지 않는다', last([msg('a', 10 * M), msg('a', 90 * M)]).a === now - 10 * M);
+});
+
 group('로그인 구도', () => {
   const near = (x, y) => Math.abs(x - y) < 1e-9;
   const fx = 1040, fy = 268, r = { left: 123, top: 329.5, width: 1194 };
