@@ -2426,6 +2426,8 @@
       });
     }
     function loadSessQuiet() { loadSess().then(null, function () {}); }
+    // 바통을 받은 뒤 걷던 주자가 바로 달리게 트랙을 다시 살핀다(서명이 같으면 시각만 고친다).
+    function loadRelay() { return relayLoad().then(function (ok) { if (live()) paintSess(); return ok; }); }
     // 걷기 전환은 폴링 변화가 없어도 시간이 흐르면 생긴다: paintSess 는 서명이 같으면 시각만 고친다.
     var agoTimer = setInterval(function () { if (!live()) { clearInterval(agoTimer); return; } tickAgo(sessBody); paintSess(); }, 20000);
 
@@ -2593,7 +2595,7 @@
       if (had && li.firstChild) li.firstChild.focus();
     }
     function refresh() {
-      var sp = key === 'team' ? Promise.all([loadSess(), relayLoad()]) : Promise.resolve();
+      var sp = key === 'team' ? Promise.all([loadSess(), loadRelay()]) : Promise.resolve();
       if (loading) { sp.then(null, function () {}); pendingRefresh = true; return Promise.resolve(false); }
       var my = lseq, rs = ++rseq;
       var fState = S.f.state, fQ = S.f.q, fPerson = S.f.person;
@@ -2995,7 +2997,7 @@
     pollStart(tk, refresh, function () {
       if (!live()) return;
       started = true;
-      if (key === 'team') { relayEnter(); loadSessQuiet(); relayLoad(); }
+      if (key === 'team') { relayEnter(); loadSessQuiet(); loadRelay(); }
       // 목록 로드가 끝난 뒤에 선택·KPI 를 받는다(무거운 요청 동시 1건). 그 사이 라우트가 바뀌었으면 현재 라우트(want) 기준.
       afterLoad = function () {
         if (!live()) return;
@@ -5436,9 +5438,17 @@
     if (mo.v !== v) return { lane: mo.lane, u: tkMoAt(mo, now), at: now, v: v };
     return mo;
   }
-  // 한 시간 넘게 달린 주자는 걷는다. runMs 는 이 탭이 본 출발 시각(없으면 0).
+  // 한 시간 넘게 달린 주자는 걷는다. runMs 는 마지막 출발 시각(이 탭이 본 출발과 바통을 주고받은 시각 중 늦은 것, 없으면 0).
   function tkWalks(status, createdMs, runMs, now) {
     return status === 'waiting' && createdMs > 0 && now - Math.max(createdMs, runMs || 0) >= WALK_MS;
+  }
+  // 바통 행(rows: {from,to,created,dl,ph}, 서버 시각 ms)의 세션별 마지막 시각을 last 에 더해 돌려준다. 보낸 쪽은 보낸 시각, 받은 쪽은 전달 시각(대기·만료·거부는 치지 않는다).
+  function tkBatons(last, rows) {
+    rows.forEach(function (r) {
+      if (r.created > (last[r.from] || 0)) last[r.from] = r.created;
+      if (r.ph !== 'pend' && r.ph !== 'dead' && r.dl > (last[r.to] || 0)) last[r.to] = r.dl;
+    });
+    return last;
   }
   // 달리는 중이 아닌 상태가 이만큼 이어지면 쉰 것으로 본다. 더 짧은 working 은 long-poll 재연결 틈이다.
   var REST_MS = 60000;
@@ -5520,8 +5530,8 @@
   }
   // 주자별 움직임 기억(세션 이름 → 값). 화면을 옮겨도 남고 로그아웃 때 비운다.
   //   mo: 달리는 주자의 기준점 {lane,u,at,v}, st: 마지막으로 선 자리 {lane,t,stood}, run: 이 탭이 본 출발 시각(ms),
-  //   off: 달리는 중이 아닌 것을 처음 본 시각(ms)
-  var TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null), off: Object.create(null) };
+  //   off: 달리는 중이 아닌 것을 처음 본 시각(ms), bat: 마지막 바통 시각(서버 ms. 행이 바통 목록에서 빠져도 남는다)
+  var TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null), off: Object.create(null), bat: Object.create(null) };
   // 이 주자가 지금 있는 자리. 장면 중이면 배우 자리, 달리면 기준점, 서 있었으면 그 자리.
   // 배우는 자기 레인(home)을 잇되, 제자리로 바뀌는(stop) 배우는 지금 달리던 레인에 선다: 남의 레인까지 쫓던 중이면 home 은 튄다.
   function tkHere(name, now, stop) {
@@ -5531,10 +5541,11 @@
     return TKM.st[name] || null;
   }
   // 한 시간 넘게 달린 주자인가. created 는 서버 시각 그대로 쓴다(시계 차 보정값은 첫 조회 뒤에 바뀌고, 1시간 기준에서 몇 초는 의미가 없다).
-  function runnerWalks(r, now) { return tkWalks(r.status, rlyMs(r.created), TKM.run[r.name] || 0, now); }
+  // 바통 시각은 여기서 이 브라우저 시계로 바꾼다.
+  function runnerWalks(r, now) { return tkWalks(r.status, rlyMs(r.created), Math.max(TKM.run[r.name] || 0, TKM.bat[r.name] ? rlyCli(TKM.bat[r.name]) : 0), now); }
   // 목록(이름 → 값)에 없는 세션의 기억을 지운다.
   function tkForget(names) {
-    [TKM.mo, TKM.st, TKM.run, TKM.off].forEach(function (map) { Object.keys(map).forEach(function (n) { if (!names[n]) delete map[n]; }); });
+    [TKM.mo, TKM.st, TKM.run, TKM.off, TKM.bat].forEach(function (map) { Object.keys(map).forEach(function (n) { if (!names[n]) delete map[n]; }); });
   }
   // 사람 칩에서 고른 사람의 것만 밝게 둔다.
   function tkFocusMark(el) {
@@ -5737,7 +5748,7 @@
   function relayLeave() { RLY.view = false; rlyGapOn(Date.now()); lifeLeave(); relayHalt(); }
   function relayReset() {
     RLY.rows = Object.create(null); RLY.init = false; RLY.gap = false; RLY.pollDone = false; RLY.view = false; RLY.ov = Object.create(null); RLY.cur = Object.create(null); RLY.busy = null; RLY.again = false;
-    TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null), off: Object.create(null) };
+    TKM = { mo: Object.create(null), st: Object.create(null), run: Object.create(null), off: Object.create(null), bat: Object.create(null) };
     relayHalt();
     LIFE.prev = null; LIFE.gap = false;
   }
@@ -5894,6 +5905,7 @@
         }
       });
     });
+    tkBatons(TKM.bat, Object.keys(RLY.rows).map(function (k) { return RLY.rows[k]; })); // 빠진 행을 지우기 전에
     Object.keys(RLY.rows).forEach(function (k) { var r = RLY.rows[k]; if (!seen[k] && !r.sc && !r.want) delete RLY.rows[k]; });
     RLY.init = true;
     relayKick();
@@ -6496,7 +6508,7 @@
       people.forEach(function (p) { chipEls[p].setAttribute('aria-pressed', f === p ? 'true' : 'false'); });
       Array.prototype.forEach.call(track.querySelectorAll('[data-p]'), tkFocusMark);
       clear(detail);
-      if (!f) { add(detail, h('p', { class: 'bt-hint', text: '사람을 누르면 그 사람의 주자만 밝게 남고, 세션별 활동·등록 시각과 복사 버튼이 여기 나옵니다. 달리는 중인 주자는 자기 레인을 돌고, 잠시 멈춤·신호 없음은 제자리에 있습니다. 바통은 최근 메시지입니다: 보내면 받을 주자 옆에서 나란히 달리다가 전달되면 건네고, 받은 주자는 처리할 때까지 들고 있습니다. 한 시간쯤 달린 주자는 걷습니다.' })); return; }
+      if (!f) { add(detail, h('p', { class: 'bt-hint', text: '사람을 누르면 그 사람의 주자만 밝게 남고, 세션별 활동·등록 시각과 복사 버튼이 여기 나옵니다. 달리는 중인 주자는 자기 레인을 돌고, 잠시 멈춤·신호 없음은 제자리에 있습니다. 바통은 최근 메시지입니다: 보내면 받을 주자 옆에서 나란히 달리다가 전달되면 건네고, 받은 주자는 처리할 때까지 들고 있습니다. 한 시간쯤 달린 주자는 걷고, 바통을 보내거나 받으면 다시 달립니다.' })); return; }
       by[f].forEach(function (r) {
         var nm = h('code', { class: 'sname', text: r.name });
         add(detail, h('div', { class: 'bt-sfrow' }, [

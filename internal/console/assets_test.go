@@ -548,6 +548,22 @@ func TestTrackMotionWiring(t *testing.T) {
 	if !strings.Contains(feed, "if (!prev) tkForget(next);") || !strings.Contains(feed, "tkStart(") {
 		t.Error("lifeFeed 가 기준 목록에서 기억을 정리하지 않거나 출발 시각을 tkStart 로 정하지 않는다")
 	}
+	// 바통 시각: 받은 목록에서 기억하고, 걷기 판정에 브라우저 시계로 바꿔 쓰고, 받은 뒤에는 트랙을 다시 살핀다.
+	if !strings.Contains(body("function relayIngest(msgs) {", "  "), "tkBatons(TKM.bat,") {
+		t.Error("relayIngest 가 마지막 바통 시각을 기억하지 않는다")
+	}
+	if !strings.Contains(js, "rlyCli(TKM.bat[r.name])") || !strings.Contains(js, "[TKM.mo, TKM.st, TKM.run, TKM.off, TKM.bat]") {
+		t.Error("걷기 판정이나 기억 정리에 바통 시각이 빠졌다")
+	}
+	// loadRelay 는 한 줄 함수라 그 줄만 본다.
+	relay, _, _ := strings.Cut(js[max(strings.Index(js, "function loadRelay() {"), 0):], "\n")
+	if load, paint := strings.Index(relay, "relayLoad("), strings.Index(relay, "paintSess()"); load < 0 || paint < load || strings.Count(js, "loadRelay()") < 3 {
+		t.Errorf("바통을 받은 뒤 트랙을 다시 살피지 않는다(loadRelay: relayLoad( %d, paintSess() %d)", load, paint)
+	}
+	// 서버 시각 → 브라우저 시계 부호: off 는 서버 - 브라우저다.
+	if !strings.Contains(js, "RLY.off = t - Date.now()") || !strings.Contains(js, "function rlyCli(ms) { return ms - RLY.off; }") {
+		t.Error("서버 시각을 브라우저 시계로 바꾸는 식이 달라졌다")
+	}
 	css := readAsset(t, "app.css")
 	for _, want := range []string{".spr.walk", ".bt-stage", "html.has-stage .bt-stadium::before"} {
 		if !strings.Contains(css, want) {
